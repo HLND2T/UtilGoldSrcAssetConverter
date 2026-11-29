@@ -124,23 +124,30 @@ static bool WriteLocalFile(const std::filesystem::path& path, const std::uint8_t
     return std::fclose(pFile.release()) == 0 && bWritten;
 }
 
+static void PrintUsage(std::ostream& stream)
+{
+    stream << "usage: GoldSrcAssetConverterCLI --help | -h\n"
+              "       GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
+              "                                [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift] [--external-textures]\n"
+              "                                [--visibility] [--collision] [--scale <factor>] [--emissive-scale <factor>]\n"
+              "                                [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]\n"
+              "                                [--environment-light-angular-size <degrees>]\n"
+              "                                [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]\n"
+              "  --emissive-scale: texture emission multiplier (default 4; 0 disables emission)\n"
+              "  --point-light-intensity-scale: point light multiplier (default 1; 0 keeps entities without lights)\n"
+              "  --environment-light-intensity-scale: light_environment sun multiplier in lux (default 0.2; 0 keeps entities without lights)\n"
+              "  --environment-light-angular-size: sun angular diameter in degrees, in [0, 180] (default 2; 0 requests hard shadows)\n"
+              "  --no-sky-environment-map: export neither the sky's cube map nor its environment light (sky images come from -basedir's gfx/env)\n"
+              "  --sky-box-geometry: also export the Sky_Box cube around the map, for glTF viewers\n"
+              "  --sky-radiance-scale: radiance of a white sky texel in the manifest's environment light (default 2)\n"
+              "  --no-area-lights: write an empty area light sidecar\n"
+              "  --area-lights-per-group <1-64>: rectangle budget per emitter (default 16)\n";
+}
+
+//Reports a malformed command line.
 static int Usage()
 {
-    std::cerr << "usage: GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
-                 "                                [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift] [--external-textures]\n"
-                 "                                [--visibility] [--collision] [--scale <factor>] [--emissive-scale <factor>]\n"
-                 "                                [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]\n"
-                 "                                [--environment-light-angular-size <degrees>]\n"
-                 "                                [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]\n"
-                 "  --emissive-scale: texture emission multiplier (default 4; 0 disables emission)\n"
-                 "  --point-light-intensity-scale: point light multiplier (default 1; 0 keeps entities without lights)\n"
-                 "  --environment-light-intensity-scale: light_environment sun multiplier in lux (default 0.2; 0 keeps entities without lights)\n"
-                 "  --environment-light-angular-size: sun angular diameter in degrees, in [0, 180] (default 2; 0 requests hard shadows)\n"
-                 "  --no-sky-environment-map: export neither the sky's cube map nor its environment light (sky images come from -basedir's gfx/env)\n"
-                 "  --sky-box-geometry: also export the Sky_Box cube around the map, for glTF viewers\n"
-                 "  --sky-radiance-scale: radiance of a white sky texel in the manifest's environment light (default 2)\n"
-                 "  --no-area-lights: write an empty area light sidecar\n"
-                 "  --area-lights-per-group <1-64>: rectangle budget per emitter (default 16)\n";
+    PrintUsage(std::cerr);
 
     return EXIT_FAILURE;
 }
@@ -578,6 +585,12 @@ int main(int argc, char** argv)
     {
         const std::string argument = argv[i];
         const bool        bValue   = i + 1 < argc;
+
+        if (argument == "--help" || argument == "-h")
+        {
+            PrintUsage(std::cout);
+            return EXIT_SUCCESS;
+        }
 
         if (argument == "-o" && bValue)
             outputDirectory = argv[++i];
