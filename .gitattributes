@@ -1,0 +1,2 @@
+# Normalize text files to LF in the repository and in every checkout (HLND2T/HLND2T-DiligentGraphics#2057).
+* text=auto eol=lf
