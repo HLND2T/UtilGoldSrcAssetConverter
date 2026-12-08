@@ -63,7 +63,8 @@ last.
 
 ## Building
 
-Requires CMake 3.20, Git and MSVC (Windows x86 or x64; continuous integration builds both). The first configuration
+Requires CMake 3.20, Git and MSVC (Windows x86 or x64) or GCC (Linux x86 or x64, x86 with `g++-multilib` and
+`-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32`); continuous integration builds all four. The first configuration
 downloads the dependencies (see below) unless their source trees are given:
 
 ```bash
@@ -74,6 +75,9 @@ cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 cmake --install build --config Debug --prefix install
 ```
+
+On Linux the modules are `UtilGoldSrcAssetConverter.so` and `filesystem_stdio.so`, which `Sys_LoadModule` looks up in
+the current directory: run the tool from its own directory.
 
 `UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS` runs the Khronos glTF-Validator and needs node and npm; leave it out
 otherwise. The tests build their BSP and MDL files in code and need no game data. The DiligentTools loader test is built only

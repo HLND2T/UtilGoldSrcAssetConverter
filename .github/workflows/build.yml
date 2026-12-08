@@ -37,3 +37,32 @@ jobs:
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
       - name: Install
         run: cmake --install build --config ${{ matrix.config }} --prefix install
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install the 32-bit toolchain
+        if: matrix.arch == 'x86'
+        run: sudo apt-get update && sudo apt-get install -y g++-multilib
+      - name: Configure
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DUTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON
+          ${{ matrix.arch == 'x86' && '-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32' || '' }}
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Install
+        run: cmake --install build --prefix install
