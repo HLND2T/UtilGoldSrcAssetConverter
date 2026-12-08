@@ -1,13 +1,17 @@
 # UtilGoldSrcAssetConverter
 
-Converts GoldSrc assets into glTF 2.0 scene assets on the CPU, without a render device or a running engine. This
-stage converts BSP30 maps (GoldSrc and Blue Shift) into `.glb` or `.gltf` documents that standard glTF tools and the
-DiligentTools `GLTF::Model` loader read, keeping the GoldSrc data glTF cannot express in a versioned `extras.goldsrc`
-schema.
+Converts GoldSrc assets into glTF 2.0 scene assets on the CPU, without a render device or a running engine: BSP30 maps
+(GoldSrc and Blue Shift) into `.glb` or `.gltf` documents, and studio models (MDL version 10) into skinned `.glb`
+packages with a manifest, which standard glTF tools and the DiligentTools `GLTF::Model` loader read. The GoldSrc data
+glTF cannot express is kept in versioned `extras.goldsrc` schemas.
 
 - [docs/BSPConversion.md](docs/BSPConversion.md): pipeline, scene graph, coordinates, faces, materials, lightmaps,
   optional spatial data, building, testing and limitations.
-- [docs/GoldSrcBSPExtrasSchema.md](docs/GoldSrcBSPExtrasSchema.md): every `extras.goldsrc` field.
+- [docs/GoldSrcBSPExtrasSchema.md](docs/GoldSrcBSPExtrasSchema.md): every `extras.goldsrc` field of maps.
+- [docs/MDLConversion.md](docs/MDLConversion.md): studio model pipeline, skeleton and skinning, geometry, materials,
+  package layout, testing and limitations.
+- [docs/GoldSrcStudioExtrasSchema.md](docs/GoldSrcStudioExtrasSchema.md): the studio package's manifest and
+  `extras.goldsrc` fields.
 
 The converter is a DLL (`UtilGoldSrcAssetConverter.dll`, C++17) with one public header,
 `include/Interface/IUtilGoldSrcAssetConverter.h`. Like `UtilAssetsIntegrity`, it publishes `IUtilGoldSrcAssetConverter`
@@ -15,7 +19,7 @@ only through `EXPOSE_SINGLE_INTERFACE`: callers load the module and resolve `UTI
 through `CreateInterface`, never linking its import library. The interface is ABI stable across modules and build
 configurations: requests and summaries are plain data, and the converted files, diagnostics and texture images go
 through `IConversionOutputSink`, `IDiagnosticSink` and `ITextureResolver`, which the caller implements. It reuses the
-BSP validation and world build of [GoldSrcRenderCore](https://github.com/HLND2T/GoldSrcRenderCore) (standard library
+BSP validation and world build and the MDL reading of [GoldSrcRenderCore](https://github.com/HLND2T/GoldSrcRenderCore) (standard library
 only) and writes documents with tinygltf.
 
 ```cpp
@@ -35,6 +39,9 @@ const auto summary = pConverter->ConvertBSP(request);
 // summary.error, summary.szErrorMessage, summary.warningCount, summary.szCacheKey
 ```
 
+`ConvertMDL` takes an `MDLConversionRequestView` with the model, its `T.mdl` when its textures are there, and its path
+in the game directory, which names the package (see "Usage" in `docs/MDLConversion.md`).
+
 `GoldSrcAssetConverterCLI` (`tools/GoldSrcAssetConverterCLI.cpp`) loads the DLL from its own directory and resolves
 textures from WAD files, given on the command line or, with `-basedir`, found through the game's search paths by
 `filesystem_stdio.dll` as the engine does:
@@ -44,11 +51,15 @@ GoldSrcAssetConverterCLI maps/c1a0.bsp -o out --wad-dir valve
 GoldSrcAssetConverterCLI c1a0 -basedir "D:/Half-Life" -o out
 GoldSrcAssetConverterCLI de_dust2 -basedir "D:/Half-Life" -game cstrike -o out
 GoldSrcAssetConverterCLI de_dust2 -basedir "D:/Half-Life" -game cstrike --environment-light-angular-size 5 -o out
+GoldSrcAssetConverterCLI models/player/gign/gign.mdl -basedir "D:/Half-Life" -game cstrike -o out
 ```
 
 Each map goes into a directory named after it, with its render manifest beside it: the first command writes
 `out/c1a0/c1a0.glb` and `out/c1a0.manifest.json`, and with `--gltf --external-textures` `out/c1a0/c1a0.gltf` and the
-images in `out/c1a0/textures/` (see "Output layout" in `docs/BSPConversion.md`).
+images in `out/c1a0/textures/` (see "Output layout" in `docs/BSPConversion.md`). A model goes into a directory named
+after it beside its game path: the last command writes `out/models/player/gign/gign/gign.glb` and
+`out/models/player/gign/gign.manifest.json`. Every file is written beside its path and renamed over it, the manifest
+last.
 
 ## Building
 
@@ -69,7 +80,7 @@ On Linux the modules are `UtilGoldSrcAssetConverter.so` and `filesystem_stdio.so
 the current directory: run the tool from its own directory.
 
 `UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS` runs the Khronos glTF-Validator and needs node and npm; leave it out
-otherwise. The tests build their BSP files in code and need no game data. The DiligentTools loader test is built only
+otherwise. The tests build their BSP and MDL files in code and need no game data. The DiligentTools loader test is built only
 when `DILIGENT_INCLUDE_DIRS`, `DILIGENT_LIBRARY_DIRS` and `DILIGENT_LIBRARIES` name a prebuilt DiligentEngine.
 
 | Dependency | Source tree (cache or environment variable) | Fetched when the variable is empty |

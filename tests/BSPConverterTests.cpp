@@ -1,10 +1,11 @@
 //Tests of UtilGoldSrcAssetConverter's BSP conversion. The converted documents are read back by an independent reader
-//(the GLB container and JSON parsed here with nlohmann::json, accessors decoded by hand), so that extras.goldsrc and
-//the binary data are checked as a custom runtime reader would see them. Every converted file is also written to the
+//(GLBTestReader.h: the GLB container and JSON parsed with nlohmann::json, accessors decoded by hand), so that
+//extras.goldsrc and the binary data are checked as a custom runtime reader would see them. Every converted file is also written to the
 //output directory given on the command line for the glTF-Validator and DiligentTools loader tests.
 #include "BSPConverterTestFile.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "BSPConverterInternal.h"
+#include "GLBTestReader.h"
 #include "TinyGLTF.h"
 
 #include <nlohmann/json.hpp>
@@ -33,33 +34,12 @@ using namespace GoldSrcAssetConverter;
 
 using json = nlohmann::json;
 
-static std::filesystem::path s_OutputDirectory;
-
-static void Require(bool bCondition, const char* pMessage)
-{
-    if (!bCondition)
-    {
-        std::cerr << "FAILED: " << pMessage << '\n';
-        std::exit(EXIT_FAILURE);
-    }
-}
-
 //Tolerances of positions reconstructed through node transforms, and of unit vectors.
 constexpr double s_PositionTolerance = 1e-3;
 constexpr double s_UnitTolerance     = 1e-5;
 
-//GLB container constants (glTF 2.0, section 4.4).
-constexpr std::uint32_t s_GLBHeaderBytes = 12;
-constexpr std::uint32_t s_GLBChunkHeader = 8;
-constexpr std::uint32_t s_GLBChunkJSON   = 0x4E4F534A;
-constexpr std::uint32_t s_GLBChunkBIN    = 0x004E4942;
-constexpr std::uint32_t s_GLBMagic       = 0x46546C67;
-
-//glTF component types and modes the converter writes.
-constexpr int s_ComponentUnsignedShort = 5123;
-constexpr int s_ComponentUnsignedInt   = 5125;
-constexpr int s_ComponentFloat         = 5126;
-constexpr int s_ModeTriangles          = 4;
+//The primitive mode the converter writes.
+constexpr int s_ModeTriangles = 4;
 
 //The directory of the external images, beside the asset.
 constexpr char s_ExternalImageDirectory[] = "textures/";
@@ -74,239 +54,9 @@ constexpr char s_TestLightProbeHeader[] = "converter_test/converter_test.sh9/run
 constexpr char s_TestLightProbeAtlas[]  = "converter_test/converter_test.sh9/atlas_rgba32f.bin";
 constexpr char s_TestManifestPath[]     = "converter_test.manifest.json";
 
-static void WriteOutput(const std::string& name, const std::vector<std::uint8_t>& bytes)
-{
-    if (s_OutputDirectory.empty())
-        return;
-
-    const auto path = s_OutputDirectory / name;
-    std::filesystem::create_directories(path.parent_path());
-
-    std::ofstream stream(path, std::ios::binary);
-    stream.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    Require(stream.good(), "write a test output");
-}
-
-static std::uint32_t ReadUInt32(const std::vector<std::uint8_t>& bytes, std::size_t offset)
-{
-    std::uint32_t value{};
-    std::memcpy(&value, bytes.data() + offset, sizeof(value));
-
-    return value;
-}
-
-//A converted document as a custom reader sees it.
-struct Document
-{
-    json                      gltf;
-    std::vector<std::uint8_t> bin;
-
-    const json& Goldsrc() const
-    {
-        return gltf["asset"]["extras"]["goldsrc"];
-    }
-};
-
-static Document ParseGLB(const std::vector<std::uint8_t>& file)
-{
-    Require(file.size() >= s_GLBHeaderBytes + s_GLBChunkHeader, "the GLB holds a header and a chunk");
-    Require(ReadUInt32(file, 0) == s_GLBMagic && ReadUInt32(file, sizeof(std::uint32_t)) == 2, "GLB magic and version 2");
-    Require(ReadUInt32(file, 2 * sizeof(std::uint32_t)) == file.size(), "GLB length is the file size");
-
-    const auto jsonLength = ReadUInt32(file, s_GLBHeaderBytes);
-    Require(ReadUInt32(file, s_GLBHeaderBytes + sizeof(std::uint32_t)) == s_GLBChunkJSON && jsonLength % 4 == 0, "the first chunk is the aligned JSON chunk");
-
-    Document    document;
-    const auto* pJSON = reinterpret_cast<const char*>(file.data() + s_GLBHeaderBytes + s_GLBChunkHeader);
-    document.gltf     = json::parse(pJSON, pJSON + jsonLength);
-
-    const auto binOffset = s_GLBHeaderBytes + s_GLBChunkHeader + jsonLength;
-
-    if (binOffset < file.size())
-    {
-        const auto binLength = ReadUInt32(file, binOffset);
-        Require(ReadUInt32(file, binOffset + sizeof(std::uint32_t)) == s_GLBChunkBIN && binLength % 4 == 0, "the second chunk is the aligned BIN chunk");
-        Require(binOffset + s_GLBChunkHeader + binLength == file.size(), "the BIN chunk ends the file");
-
-        document.bin.assign(file.begin() + binOffset + s_GLBChunkHeader, file.end());
-        Require(document.gltf["buffers"].size() == 1 && document.gltf["buffers"][0]["byteLength"].get<std::size_t>() <= document.bin.size(), "buffer 0 is the BIN chunk");
-    }
-
-    return document;
-}
-
-//The bytes of a buffer view, checked against the buffer.
-static const std::uint8_t* ViewBytes(const Document& document, int view, std::size_t& bytes)
-{
-    const auto& bufferView = document.gltf["bufferViews"][view];
-    const auto  offset     = bufferView.value("byteOffset", std::size_t{0});
-    bytes                  = bufferView["byteLength"].get<std::size_t>();
-
-    Require(bufferView["buffer"] == 0 && offset % 4 == 0 && bytes > 0 && offset + bytes <= document.bin.size(), "buffer views are aligned, non-empty and inside the buffer");
-
-    return document.bin.data() + offset;
-}
-
-static std::vector<float> ReadFloats(const Document& document, int accessorIndex, std::size_t components)
-{
-    const auto& accessor = document.gltf["accessors"][accessorIndex];
-    Require(accessor["componentType"] == s_ComponentFloat, "float accessor");
-
-    std::size_t bytes{};
-    const auto* pData = ViewBytes(document, accessor["bufferView"].get<int>(), bytes);
-    const auto  count = accessor["count"].get<std::size_t>();
-
-    Require(count * components * sizeof(float) <= bytes, "the accessor fits its buffer view");
-
-    std::vector<float> values(count * components);
-    std::memcpy(values.data(), pData, values.size() * sizeof(float));
-
-    for (const auto value : values)
-        Require(std::isfinite(value), "accessor values are finite");
-
-    return values;
-}
-
-static std::vector<std::uint32_t> ReadIndices(const Document& document, int accessorIndex)
-{
-    const auto& accessor = document.gltf["accessors"][accessorIndex];
-    const auto  type     = accessor["componentType"].get<int>();
-    const auto  count    = accessor["count"].get<std::size_t>();
-
-    std::size_t bytes{};
-    const auto* pData = ViewBytes(document, accessor["bufferView"].get<int>(), bytes);
-
-    std::vector<std::uint32_t> indices(count);
-
-    if (type == s_ComponentUnsignedShort)
-    {
-        Require(count * sizeof(std::uint16_t) <= bytes, "short indices fit their view");
-
-        for (std::size_t i = 0; i < count; ++i)
-        {
-            std::uint16_t index;
-            std::memcpy(&index, pData + i * sizeof(index), sizeof(index));
-            indices[i] = index;
-        }
-    }
-    else
-    {
-        Require(type == s_ComponentUnsignedInt && count * sizeof(std::uint32_t) <= bytes, "int indices fit their view");
-        std::memcpy(indices.data(), pData, count * sizeof(std::uint32_t));
-    }
-
-    return indices;
-}
-
-struct Vec3
-{
-    double x{};
-    double y{};
-    double z{};
-};
-
-//Column-major 4x4 matrix as glTF stores node matrices.
-using Matrix = std::array<double, 16>;
-
-static Matrix Identity()
-{
-    return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-}
-
-static Matrix Multiply(const Matrix& a, const Matrix& b)
-{
-    Matrix result{};
-
-    for (int column = 0; column < 4; ++column)
-    {
-        for (int row = 0; row < 4; ++row)
-        {
-            for (int k = 0; k < 4; ++k)
-                result[column * 4 + row] += a[k * 4 + row] * b[column * 4 + k];
-        }
-    }
-
-    return result;
-}
-
-static Matrix NodeMatrix(const json& node)
-{
-    std::array<double, 3> t{0, 0, 0};
-    std::array<double, 4> r{0, 0, 0, 1};
-    std::array<double, 3> s{1, 1, 1};
-
-    if (node.contains("translation"))
-        t = node["translation"].get<std::array<double, 3>>();
-
-    if (node.contains("rotation"))
-        r = node["rotation"].get<std::array<double, 4>>();
-
-    if (node.contains("scale"))
-        s = node["scale"].get<std::array<double, 3>>();
-
-    const auto [x, y, z, w] = r;
-
-    Matrix m = {
-        (1 - 2 * (y * y + z * z)) * s[0], (2 * (x * y + z * w)) * s[0], (2 * (x * z - y * w)) * s[0], 0,
-        (2 * (x * y - z * w)) * s[1], (1 - 2 * (x * x + z * z)) * s[1], (2 * (y * z + x * w)) * s[1], 0,
-        (2 * (x * z + y * w)) * s[2], (2 * (y * z - x * w)) * s[2], (1 - 2 * (x * x + y * y)) * s[2], 0,
-        t[0], t[1], t[2], 1};
-
-    return m;
-}
-
-static Vec3 Transform(const Matrix& m, const Vec3& v)
-{
-    return {m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12], m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13], m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14]};
-}
-
 static bool Near(const Vec3& a, const Vec3& b, double tolerance = s_PositionTolerance)
 {
     return std::fabs(a.x - b.x) <= tolerance && std::fabs(a.y - b.y) <= tolerance && std::fabs(a.z - b.z) <= tolerance;
-}
-
-//Parent of every node, -1 for roots.
-static std::vector<int> NodeParents(const Document& document)
-{
-    const auto& nodes = document.gltf["nodes"];
-
-    std::vector<int> parents(nodes.size(), -1);
-
-    for (std::size_t i = 0; i < nodes.size(); ++i)
-    {
-        for (const auto& child : nodes[i].value("children", json::array()))
-        {
-            Require(parents[child.get<int>()] == -1, "a node has one parent");
-            parents[child.get<int>()] = static_cast<int>(i);
-        }
-    }
-
-    return parents;
-}
-
-static Matrix GlobalMatrix(const Document& document, int node)
-{
-    const auto parents = NodeParents(document);
-
-    Matrix matrix = Identity();
-
-    for (; node >= 0; node = parents[node])
-        matrix = Multiply(NodeMatrix(document.gltf["nodes"][node]), matrix);
-
-    return matrix;
-}
-
-static int FindNode(const Document& document, const std::string& name)
-{
-    const auto& nodes = document.gltf["nodes"];
-
-    for (std::size_t i = 0; i < nodes.size(); ++i)
-    {
-        if (nodes[i].value("name", std::string()) == name)
-            return static_cast<int>(i);
-    }
-
-    return -1;
 }
 
 //Node of an entity, by its extras identity, -1 when it has none.
@@ -1232,6 +982,7 @@ static void TestEntityNodes()
     //Model 4 is shown by no entity: its mesh stays in the document, out of the scene, and is reported.
     const auto unused = ModelMesh(document, ConverterTestUnusedModel, "surface");
     Require(unused >= 0 && run.result.statistics.unreferencedSubmodelCount == 1 && HasDiagnostic(run.result, DiagnosticCode::UnreferencedSubmodel), "unreferenced submodels are kept and reported");
+    Require(document.Goldsrc()["models"][ConverterTestUnusedModel]["entities"] == json::array(), "an unreferenced model lists no entities, as an empty array");
 
     for (const auto& node : document.gltf["nodes"])
         Require(node.value("mesh", -1) != unused, "no node shows the unreferenced submodel");
@@ -2971,7 +2722,7 @@ static void TestStaticProps()
 int main(int argc, char** argv)
 {
     if (argc > 1)
-        s_OutputDirectory = argv[1];
+        TestOutputDirectory() = argv[1];
 
     TestWorldGeometry();
     TestTriangleWinding();

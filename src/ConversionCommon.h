@@ -1,0 +1,87 @@
+#if !defined(CONVERSION_COMMON_H)
+#    define CONVERSION_COMMON_H
+
+#    ifdef _WIN32
+#        pragma once
+#    endif
+
+#    include "IUtilGoldSrcAssetConverter.h"
+
+#    include <algorithm>
+#    include <cstddef>
+#    include <cstdint>
+#    include <cstring>
+#    include <string>
+#    include <string_view>
+
+//What the BSP and studio model conversions share: diagnostics, request strings, summaries and the keys of options.
+namespace GoldSrcAssetConverter
+{
+//The generator named by every converted asset.
+constexpr char GeneratorName[] = "UtilGoldSrcAssetConverter";
+
+//Bytes after the first of a UTF-8 character are 10xxxxxx.
+constexpr unsigned char UTF8ContinuationMask = 0xC0;
+constexpr unsigned char UTF8ContinuationBits = 0x80;
+
+//Counts the diagnostics of a conversion and forwards each to the request's sink, which may be null.
+class CConversionDiagnostics
+{
+public:
+    explicit CConversionDiagnostics(IDiagnosticSink* pSink) :
+        m_pSink(pSink)
+    {
+    }
+
+    void Report(DiagnosticSeverity severity, DiagnosticCode code, const std::string& message);
+
+    std::uint32_t GetCount() const
+    {
+        return m_Count;
+    }
+
+private:
+    IDiagnosticSink* m_pSink{};
+    std::uint32_t    m_Count{};
+};
+
+//Copies as much of source as szDestination holds with its terminator, without cutting a UTF-8 character.
+template <std::size_t Capacity>
+void CopyTruncatedString(char (&szDestination)[Capacity], std::string_view source)
+{
+    static_assert(Capacity > 0);
+
+    auto length = std::min(source.size(), Capacity - 1);
+
+    while (length && length < source.size() && (static_cast<unsigned char>(source[length]) & UTF8ContinuationMask) == UTF8ContinuationBits)
+        --length;
+
+    std::memcpy(szDestination, source.data(), length);
+    szDestination[length] = '\0';
+}
+
+//Sets the error of a conversion summary. Does not allocate, so that the exception handlers of the conversions can
+//report with it.
+template <typename Summary>
+void Fail(Summary& summary, ConversionError error, std::string_view message)
+{
+    summary.error = error;
+    CopyTruncatedString(summary.szErrorMessage, message);
+}
+
+//A request string may be null; otherwise it must end within MaxConversionStringLength bytes. No byte past the limit
+//is read.
+bool ValidRequestString(const char* szString);
+
+//The SHA-256 of bytes bytes at pData, as lowercase hexadecimal digits.
+std::string HashBytes(const void* pData, std::size_t bytes);
+
+//The bits of value as eight hexadecimal digits, so that an options key tells apart every float value.
+std::string MakeFloatBitsKey(float value);
+
+//UTF-8 text for JSON: the bytes themselves when they are UTF-8, otherwise each byte decoded as Latin-1 (U+0000 to
+//U+00FF, reversible) with bLatin1 set.
+std::string MakeJSONString(const std::string& bytes, bool& bLatin1);
+} // namespace GoldSrcAssetConverter
+
+#endif

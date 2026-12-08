@@ -38,7 +38,7 @@ set(UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdpa
   "Directory of interface.h and interface.cpp, and of filesystem.h for the command line tool")
 
 set(UTILGOLDSRCASSETCONVERTER_CORE_REPOSITORY https://github.com/HLND2T/GoldSrcRenderCore.git)
-set(UTILGOLDSRCASSETCONVERTER_CORE_COMMIT 7f97da178df63daef4d931f0e05278b504b42322)
+set(UTILGOLDSRCASSETCONVERTER_CORE_COMMIT 3a87142c14f334760479f98e72cbf7bbe4c2e36d)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_REPOSITORY https://github.com/syoyo/tinygltf.git)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_COMMIT 73b2d0926fbc7538d5329e728e45d475e12ef86a)
 set(UTILGOLDSRCASSETCONVERTER_STB_REPOSITORY https://github.com/DiligentGraphics/stb.git)
@@ -128,9 +128,11 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPSkyGeometryExtractor.cpp
   src/BSPSpatialDataWriter.cpp
   src/BSPTextureConverter.cpp
+  src/ConversionCommon.cpp
   src/CoordinateConverter.cpp
   src/GLTFBinaryWriter.cpp
   src/GLTFDocumentBuilder.cpp
+  src/MDLConverter.cpp
   src/PNGEncoder.cpp
   src/SHA256.cpp
   src/TinyGLTF.cpp)
@@ -191,6 +193,16 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   set(UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/test-output")
   add_test(NAME UtilGoldSrcAssetConverter.BSP COMMAND UtilGoldSrcAssetConverterTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
   set_tests_properties(UtilGoldSrcAssetConverter.BSP PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
+
+  add_executable(UtilGoldSrcAssetConverterMDLTests tests/MDLConverterTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterMDLTests PRIVATE UtilGoldSrcAssetConverterCore GoldSrcRenderCoreTestFiles)
+  target_include_directories(UtilGoldSrcAssetConverterMDLTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${STB_SOURCE_PATH}")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterMDLTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.MDL COMMAND UtilGoldSrcAssetConverterMDLTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
+  set_tests_properties(UtilGoldSrcAssetConverter.MDL PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
 
   # The DLL through its published interface only, loaded from the path given.
   add_executable(UtilGoldSrcAssetConverterDllTests

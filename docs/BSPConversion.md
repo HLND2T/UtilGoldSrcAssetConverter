@@ -157,9 +157,10 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 `bPreservePointEntities = false` omits both entities and their lights. `light_spot` and lights already removed
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
-physical equivalence to HLRAD. The parameter is included in the cache key. The current request layout requires
-`UtilGoldSrcAssetConverterAPI_008`; old interface versions are rejected. ConverterVersion is 18 and the extras schema
-is 5.
+physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 19 and the
+extras schema is 5. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
+unreferenced model, as `[]`; earlier versions wrote them as `null`.
 
 ## Environment light
 

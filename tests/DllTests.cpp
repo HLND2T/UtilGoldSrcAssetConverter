@@ -1,7 +1,9 @@
 //Tests of UtilGoldSrcAssetConverter.dll through its published interface only: the module given on the command line is
 //loaded as a game would load it, the interface resolved through CreateInterface, and a conversion run with
-//caller-implemented resolver and sinks. The conversion itself is covered by the BSP tests, which link the converter.
+//caller-implemented resolver and sinks. The conversion itself is covered by the BSP and MDL tests, which link the
+//converter.
 #include "BSPConverterTestFile.h"
+#include "GoldSrcRenderMDLTestFile.h"
 #include "IUtilGoldSrcAssetConverter.h"
 
 #include <cstdlib>
@@ -29,6 +31,9 @@ constexpr std::size_t s_SHA256HexLength = SHA256HexCapacity - 1;
 
 //Files of a conversion with embedded images: the asset, the area light descriptor and the render manifest.
 constexpr std::size_t s_ConvertedFileCount = 3;
+
+//Files of a studio model conversion: the asset and the render manifest.
+constexpr std::size_t s_ConvertedModelFileCount = 2;
 
 class CWADTextureResolver final : public ITextureResolver
 {
@@ -104,6 +109,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_005", nullptr), "the request layout without sky box options is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_006", nullptr), "the request layout with one option for the sky box and its cube map is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_007", nullptr), "the request layout without the sun angular size is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_008", nullptr), "the interface without studio model conversion is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -204,6 +210,34 @@ int main(int argc, char** argv)
 
     const auto rejected = pConverter->ConvertBSP(request);
     Require(rejected.error == ConversionError::OutputFailed && std::strlen(rejected.szErrorMessage) == ErrorMessageCapacity - 1, "a rejected file fails with a truncated message");
+
+    //A studio model converts through the interface into its asset and manifest.
+    const auto model = GoldSrcRenderTest::MakeTestMDL();
+
+    CCollectingOutputSink   modelSink(true);
+    CCountingDiagnosticSink modelDiagnosticSink;
+
+    MDLConversionRequestView modelRequest;
+    modelRequest.pModelFile        = model.bytes.data();
+    modelRequest.modelFileBytes    = static_cast<std::uint32_t>(model.bytes.size());
+    modelRequest.szSourceModelPath = "models/converter_test.mdl";
+    modelRequest.pOutputSink       = &modelSink;
+    modelRequest.pDiagnosticSink   = &modelDiagnosticSink;
+
+    const auto modelSummary = pConverter->ConvertMDL(modelRequest);
+    Require(modelSummary.error == ConversionError::None && !modelSummary.szErrorMessage[0], "the test model converts through the interface");
+    Require(modelSink.m_Names.size() == s_ConvertedModelFileCount && modelSink.m_Names.front() == "models/converter_test/converter_test.glb" && modelSink.m_Names.back() == "models/converter_test.manifest.json",
+            "the sink receives the asset, then the manifest");
+    std::memcpy(&magic, modelSink.m_Files.front().data(), sizeof(magic));
+    Require(magic == s_GLBMagic, "the model asset is a .glb file");
+    Require(modelSummary.warningCount == modelDiagnosticSink.m_Count && modelSummary.converterVersion > 0 && modelSummary.extrasSchemaVersion > 0, "the model summary carries diagnostics and versions");
+    Require(std::strlen(modelSummary.szSourceHash) == s_SHA256HexLength && std::strlen(modelSummary.szRenderAssetHash) == s_SHA256HexLength && std::strstr(modelSummary.szCacheKey, modelSummary.szSourceHash) != nullptr,
+            "the model summary carries the digests and cache key");
+    Require(modelSummary.statistics.boneCount == GoldSrcRenderTest::TestMDLBoneCount, "the model summary carries the statistics");
+
+    modelRequest.options.scaleFactor = 0;
+    const auto invalidScale          = pConverter->ConvertMDL(modelRequest);
+    Require(invalidScale.error == ConversionError::InvalidRequest && invalidScale.szErrorMessage[0], "the DLL validates the model scale");
 
     Sys_UnloadModule(hModule);
 
