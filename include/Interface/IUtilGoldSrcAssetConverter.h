@@ -10,13 +10,13 @@
 
 #    include <cstdint>
 
-//Converts GoldSrc assets into glTF 2.0 scene assets on the CPU, without a render device or a running engine.
-//This stage converts BSP30 maps (BSPLayout::GoldSrc and BSPLayout::BlueShift) only. The converter lives in
+//Converts GoldSrc assets into glTF 2.0 scene assets on the CPU, without a render device or a running engine: BSP30 maps
+//(BSPLayout::GoldSrc and BSPLayout::BlueShift) and studio models (MDL version 10). The converter lives in
 //UtilGoldSrcAssetConverter.dll and is published only through EXPOSE_SINGLE_INTERFACE; callers resolve
 //UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION through CreateInterface. Every type reachable from the interface is
 //ABI stable across modules and build configurations: nothing the converter allocates outlives a call, and the
 //converted files, diagnostics and texture images go through interfaces the caller implements.
-//The glTF layout and the extras.goldsrc schema are described in UtilGoldSrcAssetConverter/docs.
+//The glTF layouts and the extras.goldsrc schemas are described in UtilGoldSrcAssetConverter/docs.
 namespace GoldSrcAssetConverter
 {
 //The largest BSPConversionOptions::environmentLightAngularSizeDegrees: a sun disk that covers a hemisphere.
@@ -112,7 +112,9 @@ enum class ConversionError : std::uint32_t
     LimitExceeded,
     OutOfMemory,
     OutputFailed,
-    InternalError
+    InternalError,
+    //The studio model or its texture model failed validation, or its bones cannot be chained.
+    InvalidMDL
 };
 
 enum class DiagnosticSeverity : std::uint32_t
@@ -143,7 +145,11 @@ enum class DiagnosticCode : std::uint32_t
     //first is converted.
     DuplicateEnvironmentLight,
     //A BSP submodel has both static prop and runtime references; all references remain runtime-owned.
-    MixedRenderOwnership
+    MixedRenderOwnership,
+    //A studio model without textures of its own was converted without its texture model: its meshes have no material.
+    MissingTextureModel,
+    //A mesh of a studio model that no skin family draws: its skin reference names no texture of the texture header.
+    UndrawnMesh
 };
 
 //szMessage is borrowed for the duration of the sink call.
@@ -212,12 +218,13 @@ public:
     virtual bool ResolveTexture(const TextureRequest& request, ResolvedTexture* pTexture) noexcept = 0;
 };
 
-//Receives the converted files, on the converting thread, with paths relative to the sink's root: the asset itself first,
-//<resource>/<resource>.glb or .gltf, then its external images under <resource>/textures/, the sky's cube map
+//Receives the converted files, on the converting thread, with paths relative to the sink's root. A map: the asset itself
+//first, <resource>/<resource>.glb or .gltf, then its external images under <resource>/textures/, the sky's cube map
 //<resource>/<resource>.sky.dds when it is exported, the area light descriptor
 //<resource>/<resource>.sh9/area-lights.json, and last the render manifest <resource>.manifest.json, which names the
-//others relative to the root. szRelativePath and pData are borrowed for the call. Assets written to one root need
-//distinct resource names.
+//others relative to the root. Assets written to one root need distinct resource names. A studio model, whose source
+//model path <directory>/<name>.mdl places it: the render asset <directory>/<name>/<name>.glb, then the package's
+//manifest <directory>/<name>.manifest.json (docs/MDLConversion.md). szRelativePath and pData are borrowed for the call.
 class IConversionOutputSink : public IBaseInterface
 {
 public:
@@ -306,6 +313,75 @@ static_assert(GoldSrcRender::IsABIStable<BSPConversionOptions> && GoldSrcRender:
 static_assert(GoldSrcRender::IsABIStable<TextureRequest> && GoldSrcRender::IsABIStable<ResolvedTexture>);
 static_assert(GoldSrcRender::IsABIStable<BSPConversionRequestView> && GoldSrcRender::IsABIStable<ConversionStatistics>);
 static_assert(GoldSrcRender::IsABIStable<BSPConversionSummary>);
+
+//What a studio model conversion writes besides the model itself, which it always converts whole: every bodypart,
+//submodel, bone and texture.
+struct MDLConversionOptions
+{
+    //Uniform scale applied by the Studio_Root node, in glTF units per GoldSrc unit; finite and above 0.
+    float scaleFactor{1.0f};
+};
+
+//Everything is borrowed for the call. pModelFile is the main studio model as stored on disk. pTextureModelFile is its
+//texture model "<model>T.mdl", which the engine loads for a main file without textures of its own; null otherwise, and
+//InvalidRequest for a main file that has textures. szSourceModelPath, required, is the main file's path relative to the
+//game directory, such as "models/player/gign/gign.mdl": components separated by '/' or '\', none empty, "." or "..",
+//not absolute, without control characters or any of <>:"|?*, ending in ".mdl" in any case. It places the package
+//(see IConversionOutputSink), keeping its case, and the manifest records it with '/' separators. It is null-terminated
+//UTF-8 of at most MaxConversionStringLength bytes. pOutputSink is required; pDiagnosticSink may be null.
+struct MDLConversionRequestView
+{
+    const std::uint8_t*    pModelFile{};
+    std::uint32_t          modelFileBytes{};
+    const std::uint8_t*    pTextureModelFile{};
+    std::uint32_t          textureModelFileBytes{};
+    MDLConversionOptions   options;
+    const char*            szSourceModelPath{};
+    IConversionOutputSink* pOutputSink{};
+    IDiagnosticSink*       pDiagnosticSink{};
+};
+
+//Counts of a converted studio model. sourceVertexCount counts the points of the triangle commands, vertexCount the
+//vertices written once equal ones are merged. emptySubmodelCount counts the submodels without triangles, which have no
+//mesh; undrawnMeshCount the meshes no skin family draws.
+struct MDLConversionStatistics
+{
+    std::uint32_t boneCount{};
+    std::uint32_t bodyPartCount{};
+    std::uint32_t submodelCount{};
+    std::uint32_t emptySubmodelCount{};
+    std::uint32_t meshCount{};
+    std::uint32_t primitiveCount{};
+    std::uint32_t triangleCount{};
+    std::uint32_t sourceVertexCount{};
+    std::uint32_t vertexCount{};
+    std::uint32_t textureCount{};
+    std::uint32_t skinFamilyCount{};
+    std::uint32_t undrawnMeshCount{};
+};
+
+//As BSPConversionSummary. converterVersion and extrasSchemaVersion are the studio model conversion's, which change
+//independently of the map conversion's. szSourceHash and szTextureModelHash are SHA-256 digests of the main file and of
+//the texture model (empty without one), szSkeletonSignature that of the skeleton signature (see
+//GoldSrcRender::SerializeMDLSkeletonSignature) and szRenderAssetHash that of the GLB written; szCacheKey combines the
+//inputs' digests with both versions and the options.
+struct MDLConversionSummary
+{
+    ConversionError         error{ConversionError::None};
+    char                    szErrorMessage[ErrorMessageCapacity]{};
+    std::uint32_t           warningCount{};
+    MDLConversionStatistics statistics;
+    std::uint32_t           converterVersion{};
+    std::uint32_t           extrasSchemaVersion{};
+    char                    szSourceHash[SHA256HexCapacity]{};
+    char                    szTextureModelHash[SHA256HexCapacity]{};
+    char                    szSkeletonSignature[SHA256HexCapacity]{};
+    char                    szRenderAssetHash[SHA256HexCapacity]{};
+    char                    szCacheKey[CacheKeyCapacity]{};
+};
+
+static_assert(GoldSrcRender::IsABIStable<MDLConversionOptions> && GoldSrcRender::IsABIStable<MDLConversionRequestView>);
+static_assert(GoldSrcRender::IsABIStable<MDLConversionStatistics> && GoldSrcRender::IsABIStable<MDLConversionSummary>);
 } // namespace GoldSrcAssetConverter
 
 //Stateless: conversions may run on several threads at once, each calling back on its own thread.
@@ -319,8 +395,12 @@ public:
     //in memory and returns it as a ResolvedTextureFormat::Miptex texture borrowing the file's bytes. Returns false when
     //the file is not a valid WAD3 or has no such miptex lump. A helper for texture resolvers.
     virtual bool FindWAD3Texture(const std::uint8_t* pWad, std::uint64_t wadBytes, const char* szName, GoldSrcAssetConverter::ResolvedTexture* pTexture) noexcept = 0;
+
+    //Converts one studio model into a Studio Runtime Replacement package: a self-contained GLB with every bodypart,
+    //submodel, skin family and bone of the model, and the manifest naming it (see docs/MDLConversion.md).
+    virtual GoldSrcAssetConverter::MDLConversionSummary ConvertMDL(const GoldSrcAssetConverter::MDLConversionRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_008"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_009"
 
 #endif

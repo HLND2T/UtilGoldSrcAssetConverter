@@ -40,6 +40,10 @@ public:
     //Appends bytes to the buffer as a new buffer view; target is TINYGLTF_TARGET_* or 0.
     int AddBufferView(const void* pData, std::size_t bytes, int target);
 
+    //An accessor of count elements of type (TINYGLTF_TYPE_*), each elementBytes bytes of componentType
+    //(TINYGLTF_COMPONENT_TYPE_*), packed at pData, over a new buffer view; target is TINYGLTF_TARGET_* or 0.
+    int AddAccessor(const void* pData, std::size_t count, std::size_t elementBytes, int componentType, int type, int target);
+
     //Accessors over new buffer views. Positions get the min and max the specification requires.
     int AddVec3Accessor(const std::vector<GoldSrcRender::Vector3>& values, bool bBounds);
     int AddVec2Accessor(const std::vector<GoldSrcRender::Vector2>& values);

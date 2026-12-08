@@ -33,6 +33,10 @@ Quaternion MakeAxisRotation(double angle, double axisX, double axisY, double axi
 //y, then roll about x, each as glRotatef, in that order of matrix products.
 Quaternion MakeGoldSrcAnglesRotation(const GoldSrcRender::Vector3& angles);
 
+//The rotation of a studio model bone with default rotation angles in radians about x, y and z, as GoldSrc's
+//AngleQuaternion builds it: Rz(z) * Ry(y) * Rx(x).
+Quaternion MakeStudioBoneRotation(const GoldSrcRender::Vector3& angles);
+
 //The root node's rotation from GoldSrc to glTF coordinates.
 Quaternion MakeGoldSrcToGLTFRotation();
 

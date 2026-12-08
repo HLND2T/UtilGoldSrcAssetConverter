@@ -1,0 +1,189 @@
+# MDL conversion
+
+`IUtilGoldSrcAssetConverter::ConvertMDL` converts a GoldSrc studio model (MDL version 10), with its `<model>T.mdl` when
+its textures are there, into a Studio Runtime Replacement package: one self-contained `.glb` and a manifest naming it.
+The GLB holds the model's geometry in the bind pose, skinned to a skeleton of its bones, with every bodypart, submodel
+and texture. Animations are not converted: the package's `animationSource` is the original MDL, whose sequences drive
+the skeleton by bone index. Every field of `extras.goldsrc` and of the manifest is described in
+[GoldSrcStudioExtrasSchema.md](GoldSrcStudioExtrasSchema.md).
+
+Studio output has its own versions, independent of BSP output: `StudioConverterVersion`, `StudioExtrasSchemaVersion`
+and `StudioManifestSchemaVersion` (`src/GoldSrcAssetConverterCore.h`). A change of studio output leaves BSP cache keys
+valid, and the other way round.
+
+## Pipeline
+
+1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
+   are checked (`InvalidRequest`). The source model path names the package (see "Output layout").
+2. **Model.** `GoldSrcRender::BuildMDLModel`, the code the renderer uses, validates the whole file and triangulates
+   every submodel as GoldSrc draws its triangle commands (`InvalidMDL` on failure). A file without bodyparts, a texture
+   model or a sequence group, is `InvalidRequest`. A texture model given with a main file that has textures of its own
+   is `InvalidRequest`, as the engine reads `T.mdl` only for a main file without textures; it is otherwise validated
+   with the main file. A main file without textures, with meshes and without texture model, converts with a
+   `MissingTextureModel` warning: its meshes have no material.
+3. **Skeleton.** `GoldSrcRender::BuildMDLSkeleton` chains the bones in their default pose (`mstudiobone_t::value`) into
+   bind matrices, as `StudioSetupBones` does without animation. A parent after its child, or values or matrices that
+   are not finite, are `InvalidMDL`.
+4. **Materials.** A material per texture of the texture header (see "Materials").
+5. **Geometry.** A glTF mesh per submodel with triangles, a primitive per source mesh with triangles (see "Geometry").
+6. **Nodes and scenes.** `Studio_Root`, the bone nodes, the skin and a node per submodel mesh (see "Scene graph").
+7. **Output.** tinygltf writes the GLB; the output sink receives it, then the manifest, which records its SHA-256.
+
+The same files and options always give the same bytes.
+
+## Coordinates
+
+Vertices, normals and bone transforms are in GoldSrc model coordinates (z up, GoldSrc units). `Studio_Root` turns them
+into glTF's: `(x, y, z)` becomes `(x, z, -y)`, then scales them by `scaleFactor`. Bone nodes sit below it with the
+bone's default position and rotation; the rotation is GoldSrc's `AngleQuaternion` of the radians the file stores, the
+rotation `Rz(z) * Ry(y) * Rx(x)`.
+
+## Scene graph
+
+```text
+scene 0 "Default"                    scene 1 "AllVariants"
+├── Studio_Root                      ├── Studio_Root
+│   └── bone nodes (by parent)       ├── every submodel mesh node
+└── submodel 0 of each bodypart
+```
+
+- `Studio_Root` holds the root bones; every bone node is a child of its parent's, by `mstudiobone_t::parent`.
+- Mesh nodes are scene roots with the identity transform, as glTF requires of skinned meshes: the skin's joints place
+  them. Every mesh node uses the one skin, `Studio_Skeleton`, whose joints are the bone nodes in bone order and whose
+  `skeleton` is `Studio_Root`.
+- `Default` shows what body value 0 selects, the first submodel of every bodypart; `AllVariants` shows every submodel at
+  once. Submodels without triangles have no mesh and no node.
+
+## Geometry
+
+GoldSrc stores each point in the coordinates of one bone and its normal in those of another. The GLB stores both in
+model coordinates of the bind pose: the position is `B_positionBone * p`, the normal `rotation(B_normalBone) * n`,
+normalized; a normal without direction is written as `(0, 0, 1)` with a `ZeroLengthNormal` warning. Skinning a vertex
+with `JointMatrix = GlobalBone * InverseBind` then moves it as GoldSrc's `StudioSetupBones` and `StudioDrawPoints` do,
+for any pose.
+
+| Attribute | Type | Content |
+| --- | --- | --- |
+| `POSITION` | float VEC3 | position in the bind pose, with bounds |
+| `NORMAL` | float VEC3 | unit normal in the bind pose |
+| `TEXCOORD_0` | float VEC2 | texel coordinates divided by the size of the texture the mesh draws |
+| `JOINTS_0` | ubyte VEC4 | `{positionBone, 0, 0, 0}`: the joint of a bone is its index |
+| `WEIGHTS_0` | float VEC4 | `{1, 0, 0, 0}`: GoldSrc skinning is rigid |
+| `_GOLDSRC_BONES` | ubyte VEC4 | `{positionBone, normalBone, 0, 0}` |
+| `_GOLDSRC_TEXEL_UV` | float VEC2 | texel coordinates as the file stores them |
+
+- **Winding.** GoldSrc draws studio models culling counterclockwise triangles, so the front faces of its triangle
+  commands are clockwise. glTF's front faces are counterclockwise: every triangle `(a, b, c)` is written `(a, c, b)`.
+- **Texture coordinates.** A mesh's skin reference picks a texture per skin family. `TEXCOORD_0` is normalized by the
+  size of the texture of the first family, else of the first family that has one; a mesh no family draws keeps texel
+  coordinates and is reported as `UndrawnMesh`. The engine normalizes by the size of the texture it draws, so a family
+  whose texture differs in size from the first family's needs `_GOLDSRC_TEXEL_UV`.
+- **Vertices.** The points of a submodel's meshes are merged when every attribute is bit-identical; the primitives of a
+  submodel share its vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
+  file order, so a primitive's skin reference and the source mesh index stay known.
+- **Normal bones.** Rigid skinning moves a normal with its position's bone. Normals of points whose normal bone differs
+  from their position bone move with the wrong bone in a generic glTF viewer; `_GOLDSRC_BONES` lets a GoldSrc-aware
+  renderer use the right one.
+
+## Materials
+
+A material per texture of the texture header, in texture order, including textures no mesh draws:
+
+- The base color is the texture's image, palette colors and opaque alpha, embedded as PNG. Palette index 255 of a
+  `MDLTextureMasked` texture is transparent black, and the material is `MASK` with cutoff 0.5.
+- Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
+- `MDLTextureDoubleFace` makes the material double sided.
+- Samplers repeat; textures are mipmapped (`LINEAR_MIPMAP_LINEAR`) unless they have `MDLTextureNoMips` (`LINEAR`).
+- Images keep their size. GoldSrc resamples textures to powers of two when uploading them; glTF does not need it, and
+  glTF-Validator reports the sizes as `IMAGE_NPOT_DIMENSIONS` infos.
+- Other flags (chrome, additive, fullbright, flat shade and the renderer's extensions) have no glTF counterpart and are
+  kept in `extras.goldsrc.textures[].flags`.
+
+Primitives use the material of skin family 0. Other families are listed in `extras.goldsrc.skinFamilies`; materials
+only they use are not referenced by any primitive, which glTF-Validator reports as `UNUSED_OBJECT` infos.
+
+## Output layout
+
+The source model path is the main file's path relative to the game directory, as the engine names models:
+`models/scientist.mdl`, `models/player/gign/gign.mdl`. Its directory and file name name the package:
+
+```text
+models/scientist.mdl  ->  models/scientist/scientist.glb
+                          models/scientist.manifest.json
+```
+
+- `\` separators become `/`; the path keeps its case. Its file name must end with `.mdl`, whatever the case.
+- Absolute paths, empty components, `.` and `..`, control characters, `<>:"|?*` and components ending with `.` or a
+  space are `InvalidRequest`, so every package is a valid relative path on Windows and Linux.
+- The GLB is written first, then the manifest. A caller that publishes files atomically (as `GoldSrcAssetConverterCLI`
+  does, by renaming) never exposes a manifest whose render asset is missing; a reader checks `renderAssetSHA256`
+  against the GLB to detect a render asset from another conversion.
+
+## Diagnostics and errors
+
+| Diagnostic | Severity | When |
+| --- | --- | --- |
+| `MissingTextureModel` | warning | the main file has no textures, has meshes and no texture model was given |
+| `UndrawnMesh` | warning | a mesh with triangles whose skin reference names no texture in any family |
+| `ZeroLengthNormal` | warning | points whose normal has no direction (one diagnostic per conversion) |
+| `NonUTF8Text` | info | a bone, bodypart, submodel or texture name that is not UTF-8, stored decoded as Latin-1 |
+
+| Error | When |
+| --- | --- |
+| `InvalidRequest` | bad options, files, sink or source model path; a file without bodyparts; a texture model for a textured file |
+| `InvalidMDL` | the main or texture model fails validation; bones that cannot be chained; a vertex not finite in the bind pose |
+| `OutputFailed` | the sink rejects a file |
+| `OutOfMemory`, `InternalError` | as for BSP conversion |
+
+## Usage
+
+```cpp
+GoldSrcAssetConverter::MDLConversionRequestView request;
+request.pModelFile            = model.data();
+request.modelFileBytes        = static_cast<std::uint32_t>(model.size());
+request.pTextureModelFile     = textureModel.empty() ? nullptr : textureModel.data(); // <model>T.mdl
+request.textureModelFileBytes = static_cast<std::uint32_t>(textureModel.size());
+request.szSourceModelPath     = "models/scientist.mdl";
+request.pOutputSink           = &outputSink;     // models/scientist/scientist.glb, then models/scientist.manifest.json
+request.pDiagnosticSink       = &diagnosticSink; // optional
+
+const auto summary = pConverter->ConvertMDL(request);
+// summary.error, summary.statistics, summary.szSkeletonSignature, summary.szRenderAssetHash, summary.szCacheKey
+```
+
+`GoldSrcAssetConverterCLI` converts an input with the `.mdl` extension as a model:
+
+```text
+GoldSrcAssetConverterCLI "D:/Half-Life/valve/models/scientist.mdl" -o out
+GoldSrcAssetConverterCLI models/player/gign/gign.mdl -basedir "D:/Half-Life" -game cstrike -o out
+GoldSrcAssetConverterCLI crowbar.mdl --source-model models/w_crowbar.mdl --scale 0.0254 -o out
+```
+
+A local file's source model path starts at its last `models` directory, whatever its case, or is given with
+`--source-model`. With `-basedir` the input is the game path and the file is read through the game's search paths,
+`_hd` directories included unless `-nohdmodels` is given. A model without textures takes them from `<model>T.mdl`
+beside it, found whatever its case as the game's file system does. Map options are refused for models.
+
+## Building and testing
+
+`UtilGoldSrcAssetConverter.MDL` (`tests/MDLConverterTests.cpp`) builds its models in code with GoldSrcRenderCore's
+`MakeTestMDL` and reads back the GLB the converter wrote, with its own GLB reader (`tests/GLBTestReader.h`):
+
+- **Skinning oracle.** For 16 random poses, every triangle of every source mesh, skinned from the GLB's accessors,
+  joints and inverse bind matrices, lands where GoldSrc draws it: positions within 1e-4, normals of their normal bone
+  with a dot product of at least 0.99999, texel coordinates and bones as stored, in the swapped winding. The joint
+  world matrices times their inverse bind matrices are checked against `Studio_Root` in the bind pose.
+- Joint mapping, package paths and digests, scenes and bodyparts, materials, texture models, diagnostics, rejected
+  requests and determinism.
+
+`UtilGoldSrcAssetConverter.DLL` converts a model through the published interface, and
+`UtilGoldSrcAssetConverter.GLTFValidator` validates the GLBs the MDL tests write.
+
+## Limitations
+
+These are left to later stages:
+
+- The material file `<model>_external.txt` (texture replacements, shading parameters), `Packed_` textures, texture
+  remapping and skin families as `KHR_materials_variants`.
+- Texture coordinates of families whose textures differ in size from the first family's.
+- Animations, bone controllers, hitboxes and attachments, which the original MDL keeps providing.

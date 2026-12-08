@@ -47,6 +47,18 @@ Quaternion MakeGoldSrcAnglesRotation(const GoldSrcRender::Vector3& angles)
     return MultiplyQuaternions(MultiplyQuaternions(yaw, pitch), roll);
 }
 
+Quaternion MakeStudioBoneRotation(const GoldSrcRender::Vector3& angles)
+{
+    const auto sr = std::sin(angles.x * s_Half);
+    const auto cr = std::cos(angles.x * s_Half);
+    const auto sp = std::sin(angles.y * s_Half);
+    const auto cp = std::cos(angles.y * s_Half);
+    const auto sy = std::sin(angles.z * s_Half);
+    const auto cy = std::cos(angles.z * s_Half);
+
+    return {PositiveZero(sr * cp * cy - cr * sp * sy), PositiveZero(cr * sp * cy + sr * cp * sy), PositiveZero(cr * cp * sy - sr * sp * cy), PositiveZero(cr * cp * cy + sr * sp * sy)};
+}
+
 Quaternion MakeGoldSrcToGLTFRotation()
 {
     return MakeAxisRotation(s_GLTFRotationX, 1, 0, 0);

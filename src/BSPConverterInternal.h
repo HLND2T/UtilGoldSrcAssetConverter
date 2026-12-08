@@ -8,6 +8,7 @@
 #    include "GoldSrcAssetConverterCore.h"
 #    include "BSPEntityLumpParser.h"
 #    include "BSPFileReader.h"
+#    include "ConversionCommon.h"
 #    include "GLTFDocumentBuilder.h"
 #    include "SHA256.h"
 
@@ -25,27 +26,6 @@
 namespace GoldSrcAssetConverter
 {
 using GoldSrcRender::BSPNoSurface;
-
-//Counts the diagnostics of a conversion and forwards each to the request's sink, which may be null.
-class CConversionDiagnostics
-{
-public:
-    explicit CConversionDiagnostics(IDiagnosticSink* pSink) :
-        m_pSink(pSink)
-    {
-    }
-
-    void Report(DiagnosticSeverity severity, DiagnosticCode code, const std::string& message);
-
-    std::uint32_t GetCount() const
-    {
-        return m_Count;
-    }
-
-private:
-    IDiagnosticSink* m_pSink{};
-    std::uint32_t    m_Count{};
-};
 
 //The kind of geometry a primitive holds. Each kind of each model is a glTF mesh of its own.
 enum class BSPGeometryKind : std::uint32_t
@@ -291,10 +271,6 @@ nlohmann::json MakeEntityExtras(const BSPConversionSource& source, std::uint32_t
 nlohmann::json MakeLightExtras(const BSPConversionSource& source, std::uint32_t entity, CConversionDiagnostics& diagnostics);
 nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint32_t model, BSPGeometryKind kind, const BSPPrimitive& primitive);
 nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMaterialKey& key, CBSPTextureConverter& textures);
-
-//UTF-8 text for JSON: the bytes themselves when they are UTF-8, otherwise each byte decoded as Latin-1 (U+0000 to
-//U+00FF, reversible) with bLatin1 set.
-std::string MakeJSONString(const std::string& bytes, bool& bLatin1);
 
 //Display name of a miptex slot, or "missing" without one.
 std::string GetMiptexName(const BSPConversionSource& source, std::uint32_t miptex);

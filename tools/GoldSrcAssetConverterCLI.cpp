@@ -1,5 +1,5 @@
-//Command line tool of UtilGoldSrcAssetConverter: converts a BSP map to .glb or .gltf through UtilGoldSrcAssetConverter.dll,
-//which is loaded from beside the executable.
+//Command line tool of UtilGoldSrcAssetConverter: converts a BSP map to .glb or .gltf, or a studio model to .glb, through
+//UtilGoldSrcAssetConverter.dll, which is loaded from beside the executable.
 //
 //  GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift] [--external-textures]
@@ -7,6 +7,8 @@
 //                           [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]
 //                           [--environment-light-angular-size <degrees>]
 //                           [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]
+//  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
+//                           [--source-model <models/...mdl>] [--scale <factor>]
 //
 //Without -basedir, <map> and the WAD files are paths of the local file system. With -basedir, the tool loads
 //filesystem_stdio.dll from beside the executable and mounts the game's search paths as the engine does (see
@@ -16,6 +18,15 @@
 //(every *.wad of --wad-dir, in name order), searched in order. Outputs are written into a directory named after the map
 //in the output directory (the current one by default), with the render manifest beside it: maps/c1a0.bsp gives
 //c1a0/c1a0.glb, c1a0/textures/ with --external-textures, and c1a0.manifest.json.
+//
+//An input with the .mdl extension is a studio model. Its game path names its outputs: models/scientist.mdl gives
+//models/scientist/scientist.glb and models/scientist.manifest.json in the output directory. With -basedir the input is
+//that game path; otherwise it is a local file whose game path starts at its last "models" directory, or is given with
+//--source-model. A model without textures takes them from <model>T.mdl beside it, as the engine does. Only -o, --scale
+//and the file system options apply to models.
+//
+//Every file is written beside its final path, then renamed over it, so a reader never sees a partly written file; the
+//manifest, written last, is replaced only once the asset it names is in place.
 #include "IUtilGoldSrcAssetConverter.h"
 #include "filesystem.h"
 
@@ -38,6 +49,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace GoldSrcAssetConverter;
@@ -68,6 +80,19 @@ constexpr std::uint32_t s_BlueShiftEntityLump   = 1;
 constexpr std::size_t   s_BSPEntityLumpEndBytes = s_BSPLumpTableOffset + (s_BlueShiftEntityLump + 1) * s_BSPLumpEntryBytes;
 
 constexpr std::size_t s_ReadChunkBytes = 64 * 1024;
+
+//studiohdr_t::numtextures, which is zero in a model whose textures are in its T.mdl.
+constexpr std::size_t s_MDLTextureCountOffset = 180;
+
+static const char s_ModelExtension[]          = ".mdl";
+static const char s_TextureModelSuffix[]      = "T";
+static const char s_ModelDirectory[]          = "models";
+static const char s_TemporaryFileExtension[]  = ".tmp";
+
+//Options of map conversions, which a model conversion refuses.
+static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
+                                           "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
+                                           "--sky-radiance-scale", "--environment-light-angular-size"};
 
 struct FileCloser
 {
@@ -124,6 +149,85 @@ static bool WriteLocalFile(const std::filesystem::path& path, const std::uint8_t
     return std::fclose(pFile.release()) == 0 && bWritten;
 }
 
+static bool EqualIgnoringCase(std::string_view a, std::string_view b)
+{
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); });
+}
+
+static bool IsModelPath(std::string_view path)
+{
+    constexpr auto extensionLength = sizeof(s_ModelExtension) - 1;
+
+    return path.size() > extensionLength && EqualIgnoringCase(path.substr(path.size() - extensionLength), s_ModelExtension);
+}
+
+//<model>T.mdl, the file of a model's textures, as the engine names it: the suffix goes before the extension.
+static std::string GetTextureModelPath(const std::string& modelPath)
+{
+    const auto stemLength = modelPath.size() - (sizeof(s_ModelExtension) - 1);
+
+    return modelPath.substr(0, stemLength) + s_TextureModelSuffix + modelPath.substr(stemLength);
+}
+
+//The game path of a local model file: from its last "models" directory on, whatever its case. Empty when no directory
+//is named so.
+static std::string FindSourceModelPath(const std::filesystem::path& path)
+{
+    std::vector<std::string> components;
+
+    for (const auto& component : path)
+        components.push_back(component.u8string());
+
+    for (auto i = components.size(); i-- > 1;)
+    {
+        if (!EqualIgnoringCase(components[i - 1], s_ModelDirectory))
+            continue;
+
+        std::string sourcePath = components[i - 1];
+
+        for (auto j = i; j < components.size(); ++j)
+            sourcePath += '/' + components[j];
+
+        return sourcePath;
+    }
+
+    return {};
+}
+
+//The file of a directory whose name equals path's whatever its case, as the game's file system finds files: path
+//itself when it exists, empty when no file matches.
+static std::filesystem::path FindLocalFileIgnoringCase(const std::filesystem::path& path)
+{
+    std::error_code error;
+
+    if (std::filesystem::is_regular_file(path, error))
+        return path;
+
+    const auto directory = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+    const auto name      = path.filename().u8string();
+
+    for (std::filesystem::directory_iterator entry(directory, error), end; !error && entry != end; entry.increment(error))
+    {
+        if (entry->is_regular_file(error) && EqualIgnoringCase(entry->path().filename().u8string(), name))
+            return entry->path();
+    }
+
+    return {};
+}
+
+//A model whose header lists no textures, whose textures the engine reads from its T.mdl.
+static bool HasNoTextures(const std::vector<std::uint8_t>& model)
+{
+    std::int32_t textureCount{};
+
+    if (model.size() < s_MDLTextureCountOffset + sizeof(textureCount))
+        return false;
+
+    std::memcpy(&textureCount, model.data() + s_MDLTextureCountOffset, sizeof(textureCount));
+
+    return textureCount == 0;
+}
+
 static void PrintUsage(std::ostream& stream)
 {
     stream << "usage: GoldSrcAssetConverterCLI --help | -h\n"
@@ -133,6 +237,9 @@ static void PrintUsage(std::ostream& stream)
               "                                [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]\n"
               "                                [--environment-light-angular-size <degrees>]\n"
               "                                [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]\n"
+              "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
+              "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
+              "  --source-model: the game path of a local model outside a models directory, which names its outputs\n"
               "  --emissive-scale: texture emission multiplier (default 4; 0 disables emission)\n"
               "  --point-light-intensity-scale: point light multiplier (default 1; 0 keeps entities without lights)\n"
               "  --environment-light-intensity-scale: light_environment sun multiplier in lux (default 0.2; 0 keeps entities without lights)\n"
@@ -510,7 +617,7 @@ private:
     std::vector<std::uint8_t>                     m_Texels;
 };
 
-//Writes every file under the output directory and remembers the asset's path, the first file written, and the
+//Writes every file under the output directory, beside its path and then renamed over it, and remembers the asset's path, the first file written, and the
 //manifest's, the last.
 class CDirectoryOutputSink final : public IConversionOutputSink
 {
@@ -529,8 +636,22 @@ public:
             std::error_code error;
             std::filesystem::create_directories(path.parent_path(), error);
 
-            if (!WriteLocalFile(path, pData, bytes))
+            auto temporaryPath = path;
+            temporaryPath += s_TemporaryFileExtension;
+
+            if (!WriteLocalFile(temporaryPath, pData, bytes))
+            {
+                std::filesystem::remove(temporaryPath, error);
                 return false;
+            }
+
+            std::filesystem::rename(temporaryPath, path, error);
+
+            if (error)
+            {
+                std::filesystem::remove(temporaryPath, error);
+                return false;
+            }
 
             if (m_AssetPath.empty())
                 m_AssetPath = path;
@@ -570,6 +691,73 @@ public:
     }
 };
 
+//Converts the model at modelPath, a game path with the file system and a local path without, into the output directory.
+static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFileSystem, const std::string& modelPath, std::string sourceModelPath, float scaleFactor,
+                        const std::filesystem::path& outputDirectory)
+{
+    std::vector<std::uint8_t> model;
+
+    if (pFileSystem ? !ReadGameFile(pFileSystem, modelPath, model) : !ReadLocalFile(std::filesystem::u8path(modelPath), model))
+    {
+        std::cerr << "cannot read " << modelPath << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (sourceModelPath.empty())
+        sourceModelPath = pFileSystem ? std::filesystem::u8path(modelPath).generic_u8string() : FindSourceModelPath(std::filesystem::u8path(modelPath));
+
+    if (sourceModelPath.empty())
+    {
+        std::cerr << modelPath << " is not in a models directory: give its game path with --source-model\n";
+        return EXIT_FAILURE;
+    }
+
+    std::vector<std::uint8_t> textureModel;
+
+    if (HasNoTextures(model))
+    {
+        const auto textureModelPath = GetTextureModelPath(modelPath);
+
+        const auto localTextureModelPath = pFileSystem ? std::filesystem::path() : FindLocalFileIgnoringCase(std::filesystem::u8path(textureModelPath));
+
+        if (pFileSystem ? !ReadGameFile(pFileSystem, textureModelPath, textureModel) : localTextureModelPath.empty() || !ReadLocalFile(localTextureModelPath, textureModel))
+            std::cerr << "cannot read " << textureModelPath << ", the model's textures\n";
+    }
+
+    CDirectoryOutputSink   outputSink(outputDirectory);
+    CConsoleDiagnosticSink diagnosticSink;
+
+    MDLConversionRequestView request;
+    request.pModelFile            = model.data();
+    request.modelFileBytes        = static_cast<std::uint32_t>(model.size());
+    request.pTextureModelFile     = textureModel.empty() ? nullptr : textureModel.data();
+    request.textureModelFileBytes = static_cast<std::uint32_t>(textureModel.size());
+    request.options.scaleFactor   = scaleFactor;
+    request.szSourceModelPath     = sourceModelPath.c_str();
+    request.pOutputSink           = &outputSink;
+    request.pDiagnosticSink       = &diagnosticSink;
+
+    const auto summary = pConverter->ConvertMDL(request);
+
+    if (summary.error != ConversionError::None)
+    {
+        std::cerr << "conversion failed: " << summary.szErrorMessage << '\n';
+        return EXIT_FAILURE;
+    }
+
+    const auto& statistics = summary.statistics;
+
+    std::cout << outputSink.GetAssetPath().string() << '\n'
+              << "  manifest " << outputSink.GetLastPath().string() << '\n'
+              << "  bones " << statistics.boneCount << ", bodyparts " << statistics.bodyPartCount << ", submodels " << statistics.submodelCount << " (" << statistics.emptySubmodelCount << " empty)\n"
+              << "  meshes " << statistics.meshCount << " (" << statistics.undrawnMeshCount << " undrawn), primitives " << statistics.primitiveCount << ", triangles " << statistics.triangleCount
+              << ", vertices " << statistics.vertexCount << " of " << statistics.sourceVertexCount << '\n'
+              << "  textures " << statistics.textureCount << ", skin families " << statistics.skinFamilyCount << '\n'
+              << "  warnings " << summary.warningCount << ", cache key " << summary.szCacheKey << '\n';
+
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
     std::string                        input;
@@ -579,6 +767,8 @@ int main(int argc, char** argv)
     bool                               bAddons{};
     bool                               bHDModels{true};
     std::vector<std::filesystem::path> wadPaths;
+    std::string                        sourceModelPath;
+    bool                               bMapOptions{};
     BSPConversionRequestView           request;
 
     for (int i = 1; i < argc; ++i)
@@ -592,6 +782,9 @@ int main(int argc, char** argv)
             return EXIT_SUCCESS;
         }
 
+        if (std::find(std::begin(s_MapOptions), std::end(s_MapOptions), argument) != std::end(s_MapOptions))
+            bMapOptions = true;
+
         if (argument == "-o" && bValue)
             outputDirectory = argv[++i];
         else if (argument == "-basedir" && bValue)
@@ -602,6 +795,8 @@ int main(int argc, char** argv)
             bAddons = true;
         else if (argument == "-nohdmodels")
             bHDModels = false;
+        else if (argument == "--source-model" && bValue)
+            sourceModelPath = argv[++i];
         else if (argument == "--wad" && bValue)
             wadPaths.emplace_back(argv[++i]);
         else if (argument == "--wad-dir" && bValue)
@@ -690,6 +885,17 @@ int main(int argc, char** argv)
     if (input.empty())
         return Usage();
 
+    const bool bModel = IsModelPath(input);
+
+    if (bModel && bMapOptions)
+    {
+        std::cerr << "only -o, --scale, --source-model and the file system options apply to models\n";
+        return EXIT_FAILURE;
+    }
+
+    if (!bModel && !sourceModelPath.empty())
+        return Usage();
+
     auto* pConverter = LoadConverter();
 
     if (!pConverter)
@@ -706,6 +912,9 @@ int main(int argc, char** argv)
 
         MountGameSearchPaths(pFileSystem, std::filesystem::absolute(baseDirectory), game, bAddons, bHDModels);
     }
+
+    if (bModel)
+        return ConvertModel(pConverter, pFileSystem, input, sourceModelPath, request.options.scaleFactor, outputDirectory);
 
     const auto mapPath = pFileSystem ? GetGameMapPath(input) : input;
 

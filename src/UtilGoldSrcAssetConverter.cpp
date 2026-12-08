@@ -14,6 +14,11 @@ public:
     {
         return GoldSrcAssetConverter::FindWAD3Texture(pWad, wadBytes, szName, pTexture);
     }
+
+    MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcept override
+    {
+        return GoldSrcAssetConverter::ConvertMDL(request);
+    }
 };
 
 EXPOSE_SINGLE_INTERFACE(CUtilGoldSrcAssetConverter, IUtilGoldSrcAssetConverter, UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION);

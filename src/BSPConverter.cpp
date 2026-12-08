@@ -52,7 +52,6 @@ constexpr float s_MinNormalLength = 1e-6f;
 
 constexpr char s_DefaultResourceName[]       = "map";
 constexpr char s_ExternalImageDirectory[]    = "textures/";
-constexpr char s_GeneratorName[]             = "UtilGoldSrcAssetConverter";
 constexpr char s_UnlitExtension[]            = "KHR_materials_unlit";
 constexpr char s_EmissiveStrengthExtension[] = "KHR_materials_emissive_strength";
 constexpr int  s_NodeNameIndexDigits         = 4;
@@ -71,28 +70,9 @@ constexpr char s_ManifestSkyNodeName[]          = "Sky";
 constexpr char s_ManifestEnvironmentLightType[] = "EnvironmentLight";
 constexpr char s_SkyEnvironmentMapExtension[]   = ".sky.dds";
 
-//Bytes after the first of a UTF-8 character are 10xxxxxx.
-constexpr unsigned char s_UTF8ContinuationMask = 0xC0;
-constexpr unsigned char s_UTF8ContinuationBits = 0x80;
-
 //Columns of a face record (MakePrimitiveExtras), named in the asset's extras.
 static const char* const s_FaceRecordFields[] = {"face", "firstIndex", "indexCount", "texInfo", "sourceSurface", "lightmapPage", "lightmapX", "lightmapY", "lightmapWidth",
                                                  "lightmapHeight", "style0", "style1", "style2", "style3", "lightOffset", "textureMinS", "textureMinT"};
-
-void CConversionDiagnostics::Report(DiagnosticSeverity severity, DiagnosticCode code, const std::string& message)
-{
-    ++m_Count;
-
-    if (!m_pSink)
-        return;
-
-    DiagnosticView diagnostic;
-    diagnostic.severity  = severity;
-    diagnostic.code      = code;
-    diagnostic.szMessage = message.c_str();
-
-    m_pSink->OnDiagnostic(diagnostic);
-}
 
 const char* GetGeometryKindName(BSPGeometryKind kind)
 {
@@ -138,44 +118,6 @@ std::uint32_t CBSPMaterialRegistry::Register(const BSPMaterialKey& key)
     m_Keys.push_back(key);
 
     return index;
-}
-
-//Copies as much of source as szDestination holds with its terminator, without cutting a UTF-8 character.
-template <std::size_t Capacity>
-static void CopyTruncatedString(char (&szDestination)[Capacity], std::string_view source)
-{
-    static_assert(Capacity > 0);
-
-    auto length = std::min(source.size(), Capacity - 1);
-
-    while (length && length < source.size() && (static_cast<unsigned char>(source[length]) & s_UTF8ContinuationMask) == s_UTF8ContinuationBits)
-        --length;
-
-    std::memcpy(szDestination, source.data(), length);
-    szDestination[length] = '\0';
-}
-
-//Does not allocate, so that the exception handlers of ConvertBSP can report with it.
-static void Fail(BSPConversionSummary& summary, ConversionError error, std::string_view message)
-{
-    summary.error = error;
-    CopyTruncatedString(summary.szErrorMessage, message);
-}
-
-//A request string may be null; otherwise it must end within MaxConversionStringLength bytes. No byte past the limit
-//is read.
-static bool ValidRequestString(const char* szString)
-{
-    if (!szString)
-        return true;
-
-    for (std::uint32_t i = 0; i <= MaxConversionStringLength; ++i)
-    {
-        if (!szString[i])
-            return true;
-    }
-
-    return false;
 }
 
 //Characters of output file names: letters, digits, '-', '_' and '.'.
@@ -1159,16 +1101,6 @@ static nlohmann::json MakeVectorJSON(const Vector3& vector)
     return nlohmann::json::array({vector.x, vector.y, vector.z});
 }
 
-//The bits of value as eight hexadecimal digits, so that the options key tells apart every float value.
-static std::string MakeFloatBitsKey(float value)
-{
-    std::uint32_t bits{};
-    std::memcpy(&bits, &value, sizeof(bits));
-    char szBits[sizeof(bits) * 2 + 1]{};
-    std::snprintf(szBits, sizeof(szBits), "%08x", bits);
-    return szBits;
-}
-
 static std::string MakeOptionsKey(const BSPConversionOptions& options)
 {
     const bool flags[] = {options.bPreserveSkyGeometry, options.bPreserveBrushEntities, options.bPreservePointEntities, options.bPreserveLightmaps, options.bPreserveLightstyles,
@@ -1438,7 +1370,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
 
     auto& gltf           = document.GetModel();
     gltf.asset.version   = "2.0";
-    gltf.asset.generator = std::string(s_GeneratorName) + " " + std::to_string(ConverterVersion);
+    gltf.asset.generator = std::string(GeneratorName) + " " + std::to_string(ConverterVersion);
 
     nlohmann::json assetExtras;
     assetExtras["goldsrc"] = std::move(goldsrc);

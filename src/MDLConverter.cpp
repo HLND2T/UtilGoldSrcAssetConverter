@@ -1,0 +1,1018 @@
+//Studio model (MDL version 10) to Studio Runtime Replacement package: a self-contained GLB holding the model's
+//geometry in the bind pose, skinned to a skeleton of its bones, with every bodypart, submodel and texture, and the
+//manifest naming it. See docs/MDLConversion.md and docs/GoldSrcStudioExtrasSchema.md.
+#include "ConversionCommon.h"
+#include "CoordinateConverter.h"
+#include "GLTFDocumentBuilder.h"
+#include "GoldSrcAssetConverterCore.h"
+#include "GoldSrcRenderMDL.h"
+#include "PNGEncoder.h"
+#include "SHA256.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace GoldSrcAssetConverter
+{
+using GoldSrcRender::MDLModel;
+using GoldSrcRender::MDLSkeleton;
+using GoldSrcRender::Vector2;
+using GoldSrcRender::Vector3;
+
+//Paths of a package (see MakeStudioPackagePaths): the extension of a studio model and of the package's files, the
+//separators a source model path may use and the characters no path component may hold, as Windows file names forbid
+//them.
+constexpr char        s_ModelExtension[]           = ".mdl";
+constexpr char        s_ManifestExtension[]        = ".manifest.json";
+constexpr char        s_RenderAssetExtension[]     = ".glb";
+constexpr char        s_PathSeparator              = '/';
+constexpr char        s_WindowsPathSeparator       = '\\';
+constexpr char        s_ReservedPathCharacters[]   = "<>:\"|?*";
+constexpr char        s_TrimmedPathEndCharacters[] = ". ";
+constexpr std::size_t s_ModelExtensionLength       = sizeof(s_ModelExtension) - 1;
+constexpr unsigned    s_FirstPrintableCharacter    = 0x20;
+
+//Names of the document's objects and the values of extras.goldsrc and the manifest that name the package's kind.
+constexpr char s_RootNodeName[]           = "Studio_Root";
+constexpr char s_SkinName[]               = "Studio_Skeleton";
+constexpr char s_DefaultSceneName[]       = "Default";
+constexpr char s_AllVariantsSceneName[]   = "AllVariants";
+constexpr char s_AssetType[]              = "studio";
+constexpr char s_SourceFormat[]           = "MDL10";
+constexpr char s_CoordinateSystem[]       = "GoldSrc_Z_UP";
+constexpr char s_SkinningProfile[]        = "GoldSrcRigid";
+constexpr char s_AnimationSource[]        = "originalMDL";
+constexpr char s_BonesAttribute[]         = "_GOLDSRC_BONES";
+constexpr char s_TexelTexcoordAttribute[] = "_GOLDSRC_TEXEL_UV";
+
+//Scene 0 shows the default variant of the model, scene 1 every submodel at once.
+constexpr int s_DefaultScene     = 0;
+constexpr int s_AllVariantsScene = 1;
+
+//Skinning attributes: JOINTS_0, WEIGHTS_0 and _GOLDSRC_BONES hold four components, of which GoldSrcRigid uses the first.
+constexpr std::size_t s_InfluenceComponents = 4;
+
+//Inverse bind matrices are 4x4 matrices, stored column by column.
+constexpr std::size_t s_MatrixDimension = 4;
+constexpr std::size_t s_MatrixElements  = s_MatrixDimension * s_MatrixDimension;
+
+//Points of a triangle, of which the converter swaps the last two (see AddMeshTriangles).
+constexpr std::size_t s_TriangleVertices = 3;
+
+//Masked textures are alpha tested at this cutoff; palette index 255 of a masked texture is transparent.
+constexpr double       s_AlphaCutoff     = 0.5;
+constexpr std::uint8_t s_MaskedIndex     = 255;
+constexpr std::uint8_t s_OpaqueAlpha     = 255;
+constexpr std::size_t  s_PaletteChannels = 3;
+
+//Normals shorter than this have no direction; they are written as the model's up axis.
+constexpr double  s_MinNormalLength = 1e-6;
+constexpr Vector3 s_ZeroNormalReplacement{0, 0, 1};
+
+//Where a package goes: the source model path as given, with '/' separators, the name of its file without extension, and
+//the render asset and the manifest, the render asset also relative to the manifest's directory.
+struct StudioPackagePaths
+{
+    std::string sourceModel;
+    std::string name;
+    std::string renderAsset;
+    std::string renderAssetPath;
+    std::string manifestPath;
+};
+
+//A component of a source model path: not empty, "." or "..", none of the reserved or control characters, and no '.' or
+//' ' at its end, which Windows drops from file names.
+static bool IsValidPathComponent(const std::string& component)
+{
+    const auto IsReserved = [](char c) {
+        return static_cast<unsigned char>(c) < s_FirstPrintableCharacter || std::strchr(s_ReservedPathCharacters, c);
+    };
+
+    return !component.empty() && std::none_of(component.begin(), component.end(), IsReserved) && !std::strchr(s_TrimmedPathEndCharacters, component.back());
+}
+
+static bool HasModelExtension(const std::string& fileName)
+{
+    if (fileName.size() <= s_ModelExtensionLength)
+        return false;
+
+    const auto IsSameLetter = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+
+    return std::equal(s_ModelExtension, s_ModelExtension + s_ModelExtensionLength, fileName.end() - s_ModelExtensionLength, IsSameLetter);
+}
+
+//The paths of the package of a studio model at szSourceModelPath (see MDLConversionRequestView): the render asset
+//<directory>/<name>/<name>.glb and the manifest <directory>/<name>.manifest.json. False for a path that cannot name one.
+static bool MakeStudioPackagePaths(const char* szSourceModelPath, StudioPackagePaths& paths)
+{
+    std::string path = szSourceModelPath;
+    std::replace(path.begin(), path.end(), s_WindowsPathSeparator, s_PathSeparator);
+
+    std::vector<std::string> components;
+
+    for (std::size_t start = 0;;)
+    {
+        const auto end = path.find(s_PathSeparator, start);
+
+        components.push_back(path.substr(start, end == std::string::npos ? std::string::npos : end - start));
+
+        if (end == std::string::npos)
+            break;
+
+        start = end + 1;
+    }
+
+    const auto& fileName = components.back();
+
+    if (!std::all_of(components.begin(), components.end(), IsValidPathComponent) || !HasModelExtension(fileName))
+        return false;
+
+    const auto name      = fileName.substr(0, fileName.size() - s_ModelExtensionLength);
+    const auto directory = path.substr(0, path.size() - fileName.size());
+
+    if (!IsValidPathComponent(name))
+        return false;
+
+    paths.sourceModel     = path;
+    paths.name            = name;
+    paths.renderAsset     = name + s_PathSeparator + name + s_RenderAssetExtension;
+    paths.renderAssetPath = directory + paths.renderAsset;
+    paths.manifestPath    = directory + name + s_ManifestExtension;
+
+    return true;
+}
+
+static bool ValidateOptions(const MDLConversionOptions& options, std::string& error)
+{
+    if (!std::isfinite(options.scaleFactor) || options.scaleFactor <= 0)
+    {
+        error = "the scale factor must be finite and above 0";
+        return false;
+    }
+
+    return true;
+}
+
+//extras.goldsrc name of a record: the name itself, decoded as Latin-1 and marked when it is not UTF-8, which is
+//reported.
+static void SetRecordName(nlohmann::json& record, const std::string& name, const std::string& source, CConversionDiagnostics& diagnostics)
+{
+    bool bLatin1{};
+    record["name"] = MakeJSONString(name, bLatin1);
+
+    if (bLatin1)
+    {
+        record["nameLatin1"] = true;
+        diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::NonUTF8Text, source + ": the name is not UTF-8 and is stored decoded as Latin-1");
+    }
+}
+
+//The point p of the coordinates of a bone in model coordinates, through the bone's bind matrix (row-major, translation
+//in the last column).
+static std::array<double, 3> TransformPoint(const GoldSrcRender::Matrix4& matrix, const Vector3& p, bool bTranslate)
+{
+    std::array<double, 3> result{};
+
+    for (std::size_t row = 0; row < result.size(); ++row)
+    {
+        const auto* pRow = &matrix.values[row * s_MatrixDimension];
+
+        result[row] = double(pRow[0]) * p.x + double(pRow[1]) * p.y + double(pRow[2]) * p.z + (bTranslate ? pRow[3] : 0.0);
+    }
+
+    return result;
+}
+
+static bool IsFinite(const Vector3& vector)
+{
+    return std::isfinite(vector.x) && std::isfinite(vector.y) && std::isfinite(vector.z);
+}
+
+//RGBA8 texels of a texture as GoldSrc's renderer shows it: the palette color of every index, opaque, except palette
+//index 255 of a masked texture, which is transparent black.
+static std::vector<std::uint8_t> MakeTextureTexels(const GoldSrcRender::MDLTextureImage& image, bool bMasked)
+{
+    std::vector<std::uint8_t> texels;
+    texels.reserve(image.indices.size() * GoldSrcRender::RGBABytes);
+
+    for (const auto index : image.indices)
+    {
+        if (bMasked && index == s_MaskedIndex)
+        {
+            texels.insert(texels.end(), GoldSrcRender::RGBABytes, 0);
+            continue;
+        }
+
+        const auto* pColor = &image.palette[std::size_t(index) * s_PaletteChannels];
+
+        texels.insert(texels.end(), pColor, pColor + s_PaletteChannels);
+        texels.push_back(s_OpaqueAlpha);
+    }
+
+    return texels;
+}
+
+//The material of every texture of the texture header, in texture order, and the textures' extras.goldsrc records.
+struct StudioMaterials
+{
+    std::vector<int> materials;
+    nlohmann::json   textures = nlohmann::json::array();
+};
+
+//A material per texture: the texture's image, embedded as PNG, as base color; masked textures alpha tested, textures
+//with MDLTextureDoubleFace double sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular
+//reflection; the flags glTF has no counterpart for are only kept in extras.goldsrc.
+static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLModel& model, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials)
+{
+    auto& gltf = document.GetModel();
+
+    int mipmappedSampler{-1};
+    int unmipmappedSampler{-1};
+
+    for (std::uint32_t i = 0; i < model.textures.size(); ++i)
+    {
+        const auto& texture = model.textures[i];
+
+        GoldSrcRender::MDLTextureImage image;
+
+        if (!GoldSrcRender::Succeeded(GoldSrcRender::ReadMDLTextureImage(asset, i, image)))
+            throw std::runtime_error("texture " + std::to_string(i) + " of a validated model cannot be read");
+
+        const bool bMasked = texture.flags & GoldSrcRender::MDLTextureMasked;
+        const auto texels  = MakeTextureTexels(image, bMasked);
+
+        std::vector<std::uint8_t> png;
+
+        if (!EncodePNG(texels.data(), image.width, image.height, GoldSrcRender::RGBABytes, png))
+            throw std::runtime_error("texture " + std::to_string(i) + " cannot be encoded");
+
+        nlohmann::json record;
+        SetRecordName(record, texture.name, "texture " + std::to_string(i), diagnostics);
+
+        const auto name = record["name"].get<std::string>();
+
+        //GoldSrc repeats studio textures and mipmaps them unless they have MDLTextureNoMips.
+        const bool bMipmapped = !(texture.flags & GoldSrcRender::MDLTextureNoMips);
+        auto&      sampler    = bMipmapped ? mipmappedSampler : unmipmappedSampler;
+
+        if (sampler < 0)
+            sampler = document.AddSampler(TINYGLTF_TEXTURE_FILTER_LINEAR, bMipmapped ? TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_LINEAR : TINYGLTF_TEXTURE_FILTER_LINEAR, TINYGLTF_TEXTURE_WRAP_REPEAT, TINYGLTF_TEXTURE_WRAP_REPEAT);
+
+        const auto imageIndex  = document.AddPNGImage(name, std::move(png));
+        const auto gltfTexture = document.AddTexture(imageIndex, sampler, name);
+
+        tinygltf::Material material;
+        material.name                                        = name;
+        material.pbrMetallicRoughness.baseColorTexture.index = gltfTexture;
+        material.pbrMetallicRoughness.metallicFactor         = 0;
+        material.pbrMetallicRoughness.roughnessFactor        = 1;
+        material.doubleSided                                 = texture.flags & GoldSrcRender::MDLTextureDoubleFace;
+
+        if (bMasked)
+        {
+            material.alphaMode   = "MASK";
+            material.alphaCutoff = s_AlphaCutoff;
+        }
+
+        nlohmann::json materialExtras;
+        materialExtras["goldsrc"]["textureIndex"] = i;
+        material.extras                           = ToGLTFValue(materialExtras);
+
+        gltf.materials.push_back(std::move(material));
+        materials.materials.push_back(static_cast<int>(gltf.materials.size()) - 1);
+
+        record["flags"]    = texture.flags;
+        record["width"]    = texture.width;
+        record["height"]   = texture.height;
+        record["material"] = materials.materials.back();
+        record["image"]    = imageIndex;
+
+        materials.textures.push_back(std::move(record));
+    }
+}
+
+//A vertex as the GLB stores it: position and normal in model coordinates of the bind pose, the texture coordinates
+//normalized by the size of the texture the mesh draws and as the file stores them, in texels, and the bones of the
+//position and of the normal.
+struct StudioVertex
+{
+    Vector3      position;
+    Vector3      normal;
+    Vector2      texcoord;
+    Vector2      texelTexcoord;
+    std::uint8_t positionBone{};
+    std::uint8_t normalBone{};
+};
+
+//The bits of every value of a vertex, which tell equal vertices apart from different ones for merging.
+using StudioVertexKey = std::array<std::uint32_t, 12>;
+
+static StudioVertexKey MakeVertexKey(const StudioVertex& vertex)
+{
+    const float values[] = {vertex.position.x, vertex.position.y, vertex.position.z, vertex.normal.x, vertex.normal.y, vertex.normal.z, vertex.texcoord.x, vertex.texcoord.y, vertex.texelTexcoord.x, vertex.texelTexcoord.y};
+    static_assert(std::size(values) + 2 == std::tuple_size_v<StudioVertexKey>, "a key holds every value and both bones");
+
+    StudioVertexKey key{};
+    std::memcpy(key.data(), values, sizeof(values));
+    key[std::size(values)]     = vertex.positionBone;
+    key[std::size(values) + 1] = vertex.normalBone;
+
+    return key;
+}
+
+//A mesh of a submodel as a primitive: its index in the submodel and skin reference, the material of the texture the
+//first skin family draws it with (-1 for none), and its triangles over the submodel's vertices.
+struct StudioPrimitive
+{
+    std::uint32_t              sourceMesh{};
+    std::int32_t               skinRef{};
+    int                        material{-1};
+    std::vector<std::uint32_t> indices;
+};
+
+//The vertices of a submodel, every equal vertex merged, and its primitives.
+class CStudioSubmodelGeometry
+{
+public:
+    //Index of vertex, added unless an equal vertex was.
+    std::uint32_t AddVertex(const StudioVertex& vertex)
+    {
+        const auto [found, bAdded] = m_Indices.emplace(MakeVertexKey(vertex), static_cast<std::uint32_t>(m_Vertices.size()));
+
+        if (bAdded)
+            m_Vertices.push_back(vertex);
+
+        return found->second;
+    }
+
+    const std::vector<StudioVertex>& GetVertices() const
+    {
+        return m_Vertices;
+    }
+
+    std::vector<StudioPrimitive> primitives;
+
+private:
+    std::vector<StudioVertex>                m_Vertices;
+    std::map<StudioVertexKey, std::uint32_t> m_Indices;
+};
+
+//The texture a mesh with skinref shows: that of the first skin family, else of the first family that draws it, -1 when
+//none does.
+static std::int32_t FindDrawnTexture(const MDLModel& model, std::int32_t skinref)
+{
+    for (std::uint32_t skin = 0; skin < std::max(model.skinFamilyCount, 1u); ++skin)
+    {
+        const auto texture = GoldSrcRender::ResolveMDLTexture(model, skin, skinref);
+
+        if (texture >= 0)
+            return texture;
+    }
+
+    return -1;
+}
+
+//What building a conversion's geometry found: points whose normals have no direction, and whether every vertex is
+//finite in the bind pose.
+struct StudioGeometryCounts
+{
+    std::uint32_t zeroLengthNormals{};
+    bool          bFinite{true};
+};
+
+//The vertex of point i of model in the bind pose: position and normal through the bind matrices of their bones, the
+//normal normalized, texture coordinates divided by the drawn texture's size (left in texels without one).
+static StudioVertex MakeVertex(const MDLModel& model, const MDLSkeleton& skeleton, std::uint32_t i, std::int32_t texture, StudioGeometryCounts& counts)
+{
+    const auto& point = model.vertices[i];
+
+    const auto position = TransformPoint(skeleton.bones[point.positionBone].bindMatrix, point.position, true);
+    const auto normal   = TransformPoint(skeleton.bones[point.normalBone].bindMatrix, point.normal, false);
+    const auto length   = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+
+    StudioVertex vertex;
+    vertex.position      = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])};
+    vertex.normal        = s_ZeroNormalReplacement;
+    vertex.texcoord      = point.texcoord;
+    vertex.texelTexcoord = point.texcoord;
+    vertex.positionBone  = point.positionBone;
+    vertex.normalBone    = point.normalBone;
+
+    if (length >= s_MinNormalLength)
+        vertex.normal = {static_cast<float>(normal[0] / length), static_cast<float>(normal[1] / length), static_cast<float>(normal[2] / length)};
+    else
+        ++counts.zeroLengthNormals;
+
+    if (texture >= 0)
+    {
+        const auto& drawn = model.textures[static_cast<std::size_t>(texture)];
+
+        vertex.texcoord = {point.texcoord.x / static_cast<float>(drawn.width), point.texcoord.y / static_cast<float>(drawn.height)};
+    }
+
+    counts.bFinite = counts.bFinite && IsFinite(vertex.position) && IsFinite(vertex.normal);
+
+    return vertex;
+}
+
+//Appends the triangles of mesh to primitive. GoldSrc draws studio models culling counterclockwise triangles, so the
+//front faces of its triangle commands are clockwise; glTF's are counterclockwise, and every triangle has its last two
+//points swapped.
+static void AddMeshTriangles(const MDLModel& model, const MDLSkeleton& skeleton, const GoldSrcRender::MDLMesh& mesh, std::int32_t texture, CStudioSubmodelGeometry& geometry, StudioPrimitive& primitive, StudioGeometryCounts& counts)
+{
+    for (std::uint32_t i = 0; i + s_TriangleVertices <= mesh.indexCount; i += s_TriangleVertices)
+    {
+        std::uint32_t triangle[s_TriangleVertices];
+
+        for (std::size_t j = 0; j < s_TriangleVertices; ++j)
+            triangle[j] = geometry.AddVertex(MakeVertex(model, skeleton, model.indices[mesh.firstIndex + i + j], texture, counts));
+
+        primitive.indices.insert(primitive.indices.end(), {triangle[0], triangle[2], triangle[1]});
+    }
+}
+
+//The accessors every primitive of a submodel shares.
+struct StudioAttributeAccessors
+{
+    int position{};
+    int normal{};
+    int texcoord{};
+    int joints{};
+    int weights{};
+    int bones{};
+    int texelTexcoord{};
+};
+
+//Writes the vertices of a submodel. JOINTS_0 holds the skin joint of the position's bone, which is its bone index:
+//the skin's joints are the bones in file order (see AddSkeleton). GoldSrcRigid skinning gives it the whole weight.
+static StudioAttributeAccessors AddVertexAccessors(const std::vector<StudioVertex>& vertices, CGLTFDocumentBuilder& document)
+{
+    std::vector<Vector3> positions;
+    std::vector<Vector3> normals;
+    std::vector<Vector2> texcoords;
+    std::vector<Vector2> texelTexcoords;
+
+    std::vector<std::array<std::uint8_t, s_InfluenceComponents>> joints;
+    std::vector<std::array<float, s_InfluenceComponents>>        weights;
+    std::vector<std::array<std::uint8_t, s_InfluenceComponents>> bones;
+
+    for (const auto& vertex : vertices)
+    {
+        positions.push_back(vertex.position);
+        normals.push_back(vertex.normal);
+        texcoords.push_back(vertex.texcoord);
+        texelTexcoords.push_back(vertex.texelTexcoord);
+        joints.push_back({vertex.positionBone, 0, 0, 0});
+        weights.push_back({1, 0, 0, 0});
+        bones.push_back({vertex.positionBone, vertex.normalBone, 0, 0});
+    }
+
+    StudioAttributeAccessors accessors;
+    accessors.position      = document.AddVec3Accessor(positions, true);
+    accessors.normal        = document.AddVec3Accessor(normals, false);
+    accessors.texcoord      = document.AddVec2Accessor(texcoords);
+    accessors.joints        = document.AddAccessor(joints.data(), joints.size(), sizeof(joints[0]), TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
+    accessors.weights       = document.AddAccessor(weights.data(), weights.size(), sizeof(weights[0]), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
+    accessors.bones         = document.AddAccessor(bones.data(), bones.size(), sizeof(bones[0]), TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
+    accessors.texelTexcoord = document.AddVec2Accessor(texelTexcoords);
+
+    return accessors;
+}
+
+//What the document holds of the model's bodyparts: every submodel's mesh and node, -1 for a submodel without triangles,
+//and the extras.goldsrc records of the bodyparts, whose indices of nothing are -1 too.
+struct StudioSubmodelMeshes
+{
+    std::vector<int> meshes;
+    std::vector<int> nodes;
+    nlohmann::json   bodyParts = nlohmann::json::array();
+};
+
+//A mesh per submodel with triangles, a primitive per mesh of it with triangles (in file order, none merged, so that
+//every primitive keeps its mesh's skin reference), over vertices the primitives share.
+static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& skeleton, const StudioMaterials& materials, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, MDLConversionStatistics& statistics, StudioGeometryCounts& counts)
+{
+    auto& gltf = document.GetModel();
+
+    StudioSubmodelMeshes result;
+
+    for (std::uint32_t part = 0; part < model.bodyParts.size(); ++part)
+    {
+        const auto& bodyPart = model.bodyParts[part];
+
+        nlohmann::json bodyPartRecord;
+        SetRecordName(bodyPartRecord, bodyPart.name, "bodypart " + std::to_string(part), diagnostics);
+        bodyPartRecord["base"]      = bodyPart.base;
+        bodyPartRecord["submodels"] = nlohmann::json::array();
+
+        for (std::uint32_t j = 0; j < bodyPart.submodelCount; ++j)
+        {
+            const auto  submodelIndex = bodyPart.firstSubmodel + j;
+            const auto& submodel      = model.submodels[submodelIndex];
+
+            CStudioSubmodelGeometry geometry;
+
+            for (std::uint32_t k = 0; k < submodel.meshCount; ++k)
+            {
+                const auto& mesh    = model.meshes[submodel.firstMesh + k];
+                const auto  texture = FindDrawnTexture(model, mesh.skinref);
+
+                StudioPrimitive primitive;
+                primitive.sourceMesh = k;
+                primitive.skinRef    = mesh.skinref;
+
+                const auto defaultTexture = GoldSrcRender::ResolveMDLTexture(model, 0, mesh.skinref);
+
+                if (defaultTexture >= 0)
+                    primitive.material = materials.materials[static_cast<std::size_t>(defaultTexture)];
+
+                if (texture < 0 && mesh.indexCount)
+                {
+                    ++statistics.undrawnMeshCount;
+                    diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UndrawnMesh, "bodypart " + std::to_string(part) + " submodel " + std::to_string(j) + " mesh " + std::to_string(k) + ": skin reference " + std::to_string(mesh.skinref) + " names no texture");
+                }
+
+                AddMeshTriangles(model, skeleton, mesh, texture, geometry, primitive, counts);
+
+                geometry.primitives.push_back(std::move(primitive));
+            }
+
+            statistics.meshCount += submodel.meshCount;
+
+            nlohmann::json submodelRecord;
+            SetRecordName(submodelRecord, submodel.name, "bodypart " + std::to_string(part) + " submodel " + std::to_string(j), diagnostics);
+
+            nlohmann::json primitiveRecords = nlohmann::json::array();
+
+            tinygltf::Mesh gltfMesh;
+            gltfMesh.name = submodelRecord["name"].get<std::string>();
+
+            const bool bTriangles = std::any_of(geometry.primitives.begin(), geometry.primitives.end(), [](const StudioPrimitive& primitive) { return !primitive.indices.empty(); });
+            const auto accessors  = bTriangles ? AddVertexAccessors(geometry.GetVertices(), document) : StudioAttributeAccessors();
+            const auto vertices   = static_cast<std::uint32_t>(geometry.GetVertices().size());
+
+            for (const auto& primitive : geometry.primitives)
+            {
+                nlohmann::json record;
+                record["sourceMesh"] = primitive.sourceMesh;
+                record["skinRef"]    = primitive.skinRef;
+                record["primitive"]  = -1;
+
+                if (!primitive.indices.empty())
+                {
+                    tinygltf::Primitive gltfPrimitive;
+                    gltfPrimitive.mode                                 = TINYGLTF_MODE_TRIANGLES;
+                    gltfPrimitive.material                             = primitive.material;
+                    gltfPrimitive.indices                              = document.AddIndexAccessor(primitive.indices, vertices);
+                    gltfPrimitive.attributes["POSITION"]               = accessors.position;
+                    gltfPrimitive.attributes["NORMAL"]                 = accessors.normal;
+                    gltfPrimitive.attributes["TEXCOORD_0"]             = accessors.texcoord;
+                    gltfPrimitive.attributes["JOINTS_0"]               = accessors.joints;
+                    gltfPrimitive.attributes["WEIGHTS_0"]              = accessors.weights;
+                    gltfPrimitive.attributes[s_BonesAttribute]         = accessors.bones;
+                    gltfPrimitive.attributes[s_TexelTexcoordAttribute] = accessors.texelTexcoord;
+
+                    record["primitive"] = gltfMesh.primitives.size();
+                    statistics.triangleCount += static_cast<std::uint32_t>(primitive.indices.size() / s_TriangleVertices);
+
+                    gltfMesh.primitives.push_back(std::move(gltfPrimitive));
+                }
+
+                primitiveRecords.push_back(std::move(record));
+            }
+
+            int meshIndex{-1};
+
+            if (bTriangles)
+            {
+                statistics.vertexCount += vertices;
+                statistics.primitiveCount += static_cast<std::uint32_t>(gltfMesh.primitives.size());
+
+                gltf.meshes.push_back(std::move(gltfMesh));
+                meshIndex = static_cast<int>(gltf.meshes.size()) - 1;
+            }
+            else
+                ++statistics.emptySubmodelCount;
+
+            submodelRecord["mesh"]       = meshIndex;
+            submodelRecord["node"]       = -1;
+            submodelRecord["primitives"] = std::move(primitiveRecords);
+
+            bodyPartRecord["submodels"].push_back(std::move(submodelRecord));
+            result.meshes.push_back(meshIndex);
+        }
+
+        result.bodyParts.push_back(std::move(bodyPartRecord));
+    }
+
+    if (counts.zeroLengthNormals)
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::ZeroLengthNormal, std::to_string(counts.zeroLengthNormals) + " points have normals without direction, written as the model's up axis");
+
+    return result;
+}
+
+static int AddNode(tinygltf::Model& gltf, tinygltf::Node&& node)
+{
+    gltf.nodes.push_back(std::move(node));
+
+    return static_cast<int>(gltf.nodes.size()) - 1;
+}
+
+static void SetNodeRotation(tinygltf::Node& node, const Quaternion& rotation)
+{
+    if (!IsIdentityRotation(rotation))
+        node.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
+}
+
+//The skeleton's nodes and records: Studio_Root, which turns GoldSrc coordinates into glTF's and scales them, holds the
+//root bones; every bone's node is a child of its parent's, with the bone's default position and rotation. Returns the
+//node of every bone, in bone order.
+static std::vector<int> AddSkeletonNodes(const MDLSkeleton& skeleton, float scaleFactor, tinygltf::Model& gltf, int& rootNode)
+{
+    tinygltf::Node root;
+    root.name = s_RootNodeName;
+    SetNodeRotation(root, MakeGoldSrcToGLTFRotation());
+
+    if (scaleFactor != 1)
+        root.scale = {scaleFactor, scaleFactor, scaleFactor};
+
+    rootNode = AddNode(gltf, std::move(root));
+
+    std::vector<int> boneNodes;
+
+    for (const auto& bone : skeleton.bones)
+    {
+        bool bLatin1{};
+
+        tinygltf::Node node;
+        node.name = MakeJSONString(bone.name, bLatin1);
+        SetNodeRotation(node, MakeStudioBoneRotation(bone.rotation));
+
+        if (bone.position.x != 0 || bone.position.y != 0 || bone.position.z != 0)
+            node.translation = {bone.position.x, bone.position.y, bone.position.z};
+
+        boneNodes.push_back(AddNode(gltf, std::move(node)));
+
+        //Parents come before their children (see GoldSrcRender::BuildMDLSkeleton).
+        const auto parent = bone.parent < 0 ? rootNode : boneNodes[static_cast<std::size_t>(bone.parent)];
+
+        gltf.nodes[static_cast<std::size_t>(parent)].children.push_back(boneNodes.back());
+    }
+
+    return boneNodes;
+}
+
+//The skin of every submodel node: the bones' nodes as joints, in bone order, and their inverse bind matrices.
+static int AddSkin(const MDLSkeleton& skeleton, const std::vector<int>& boneNodes, int rootNode, CGLTFDocumentBuilder& document)
+{
+    std::vector<std::array<float, s_MatrixElements>> inverseBindMatrices;
+
+    for (const auto& bone : skeleton.bones)
+    {
+        std::array<float, s_MatrixElements> matrix{};
+
+        for (std::size_t row = 0; row < s_MatrixDimension; ++row)
+        {
+            for (std::size_t column = 0; column < s_MatrixDimension; ++column)
+                matrix[column * s_MatrixDimension + row] = bone.inverseBindMatrix.values[row * s_MatrixDimension + column];
+        }
+
+        inverseBindMatrices.push_back(matrix);
+    }
+
+    tinygltf::Skin skin;
+    skin.name                = s_SkinName;
+    skin.skeleton            = rootNode;
+    skin.joints              = boneNodes;
+    skin.inverseBindMatrices = document.AddAccessor(inverseBindMatrices.data(), inverseBindMatrices.size(), sizeof(inverseBindMatrices[0]), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_MAT4, 0);
+
+    auto& gltf = document.GetModel();
+    gltf.skins.push_back(std::move(skin));
+
+    return static_cast<int>(gltf.skins.size()) - 1;
+}
+
+//extras.goldsrc records of the bones: name, parent and flags as the file stores them, node and skin joint.
+static nlohmann::json MakeBoneRecords(const MDLSkeleton& skeleton, const std::vector<int>& boneNodes, CConversionDiagnostics& diagnostics)
+{
+    auto bones = nlohmann::json::array();
+
+    for (std::size_t i = 0; i < skeleton.bones.size(); ++i)
+    {
+        const auto& bone = skeleton.bones[i];
+
+        nlohmann::json record;
+        SetRecordName(record, bone.name, "bone " + std::to_string(i), diagnostics);
+        record["parent"] = bone.parent;
+        record["flags"]  = bone.flags;
+        record["node"]   = boneNodes[i];
+        record["joint"]  = i;
+
+        bones.push_back(std::move(record));
+    }
+
+    return bones;
+}
+
+//A node per submodel mesh, a scene root as glTF requires of skinned mesh nodes, and the scenes: Default with each
+//bodypart's first submodel, which body 0 selects, and AllVariants with every submodel; both hold Studio_Root.
+static void AddSubmodelNodes(const MDLModel& model, int skin, int rootNode, StudioSubmodelMeshes& meshes, tinygltf::Model& gltf)
+{
+    tinygltf::Scene defaultScene;
+    defaultScene.name  = s_DefaultSceneName;
+    defaultScene.nodes = {rootNode};
+
+    tinygltf::Scene allVariants;
+    allVariants.name  = s_AllVariantsSceneName;
+    allVariants.nodes = {rootNode};
+
+    std::size_t submodel{};
+
+    for (std::size_t part = 0; part < model.bodyParts.size(); ++part)
+    {
+        for (std::uint32_t j = 0; j < model.bodyParts[part].submodelCount; ++j, ++submodel)
+        {
+            const auto mesh = meshes.meshes[submodel];
+            auto       node = -1;
+
+            if (mesh >= 0)
+            {
+                tinygltf::Node meshNode;
+                meshNode.name = gltf.meshes[static_cast<std::size_t>(mesh)].name;
+                meshNode.mesh = mesh;
+                meshNode.skin = skin;
+
+                node = AddNode(gltf, std::move(meshNode));
+
+                allVariants.nodes.push_back(node);
+
+                if (j == 0)
+                    defaultScene.nodes.push_back(node);
+            }
+
+            meshes.nodes.push_back(node);
+            meshes.bodyParts[part]["submodels"][j]["node"] = node;
+        }
+    }
+
+    gltf.scenes       = {std::move(defaultScene), std::move(allVariants)};
+    gltf.defaultScene = s_DefaultScene;
+}
+
+//The skin families as the texture header stores them: skinFamilyCount lists of skinRefCount texture indices.
+static nlohmann::json MakeSkinFamilies(const MDLModel& model)
+{
+    auto families = nlohmann::json::array();
+
+    for (std::uint32_t family = 0; family < model.skinFamilyCount; ++family)
+    {
+        const auto first = model.skinRefs.begin() + std::size_t(family) * model.skinRefCount;
+
+        families.push_back(std::vector<std::int16_t>(first, first + model.skinRefCount));
+    }
+
+    return families;
+}
+
+static std::string HashBytes(const void* pData, std::size_t bytes)
+{
+    CSHA256 hash;
+    hash.Update(pData, bytes);
+
+    return hash.FinishHex();
+}
+
+//The package manifest (docs/GoldSrcStudioExtrasSchema.md, "Manifest"): the package's identity, sources, render asset
+//and the digests that tie them together.
+static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const MDLConversionOptions& options, const std::string& sourceDigest, const std::string& textureModelDigest, const std::string& skeletonSignature, const std::string& renderAssetDigest, const std::string& cacheKey)
+{
+    nlohmann::json manifest;
+    manifest["schemaVersion"]             = StudioManifestSchemaVersion;
+    manifest["assetType"]                 = s_AssetType;
+    manifest["sourceModel"]               = paths.sourceModel;
+    manifest["renderAsset"]               = paths.renderAsset;
+    manifest["animationSource"]           = s_AnimationSource;
+    manifest["coordinateSystem"]          = s_CoordinateSystem;
+    manifest["unitScale"]                 = options.scaleFactor;
+    manifest["skeletonSignature"]         = skeletonSignature;
+    manifest["sourceMDLSHA256"]           = sourceDigest;
+    manifest["sourceTextureMDLSHA256"]    = textureModelDigest.empty() ? nlohmann::json(nullptr) : nlohmann::json(textureModelDigest);
+    manifest["converterVersion"]          = StudioConverterVersion;
+    manifest["studioExtrasSchemaVersion"] = StudioExtrasSchemaVersion;
+    manifest["renderAssetSHA256"]         = renderAssetDigest;
+    manifest["cacheKey"]                  = cacheKey;
+
+    return manifest;
+}
+
+static void ConvertMDLInternal(const MDLConversionRequestView& request, CConversionDiagnostics& diagnostics, MDLConversionSummary& result)
+{
+    std::string error;
+
+    if (!ValidateOptions(request.options, error))
+        return Fail(result, ConversionError::InvalidRequest, error);
+
+    if (!request.pModelFile || !request.modelFileBytes)
+        return Fail(result, ConversionError::InvalidRequest, "the request has no studio model");
+
+    if (!request.pTextureModelFile != !request.textureModelFileBytes)
+        return Fail(result, ConversionError::InvalidRequest, "the texture model has no bytes or no data");
+
+    if (!request.pOutputSink)
+        return Fail(result, ConversionError::InvalidRequest, "the request has no output sink");
+
+    if (!request.szSourceModelPath || !ValidRequestString(request.szSourceModelPath))
+        return Fail(result, ConversionError::InvalidRequest, "the request needs a source model path of at most " + std::to_string(MaxConversionStringLength) + " bytes");
+
+    StudioPackagePaths paths;
+
+    if (!MakeStudioPackagePaths(request.szSourceModelPath, paths))
+        return Fail(result, ConversionError::InvalidRequest, std::string("the source model path \"") + request.szSourceModelPath + "\" is not a relative path of a .mdl file in the game directory");
+
+    GoldSrcRender::MDLAssetView asset;
+    asset.szIdentifier = paths.sourceModel.c_str();
+    asset.pFile        = request.pModelFile;
+    asset.fileBytes    = request.modelFileBytes;
+
+    //The whole file is checked before anything is read from it (see GoldSrcRender::ValidateMDLFile).
+    MDLModel model;
+
+    if (!GoldSrcRender::Succeeded(GoldSrcRender::BuildMDLModel(asset, model)))
+        return Fail(result, ConversionError::InvalidMDL, "the studio model failed validation (not an IDST version 10 file, truncated, or an index or offset out of range)");
+
+    //Texture models and sequence groups ("<model>T.mdl", "<model>01.mdl") are not models of their own.
+    if (model.bodyParts.empty())
+        return Fail(result, ConversionError::InvalidRequest, "the studio model has no bodyparts: a texture model is converted with its main model");
+
+    if (request.pTextureModelFile)
+    {
+        if (!model.textures.empty())
+            return Fail(result, ConversionError::InvalidRequest, "the studio model has textures of its own, so its texture model is not used");
+
+        asset.pTextureFile     = request.pTextureModelFile;
+        asset.textureFileBytes = request.textureModelFileBytes;
+
+        if (!GoldSrcRender::Succeeded(GoldSrcRender::BuildMDLModel(asset, model)))
+            return Fail(result, ConversionError::InvalidMDL, "the texture model failed validation");
+    }
+    else if (model.textures.empty() && !model.meshes.empty())
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::MissingTextureModel, paths.sourceModel + ": the model has no textures of its own and no texture model was given");
+
+    MDLSkeleton skeleton;
+
+    if (!GoldSrcRender::Succeeded(GoldSrcRender::BuildMDLSkeleton(asset, skeleton)))
+        return Fail(result, ConversionError::InvalidMDL, "the bones cannot be chained: a parent after its child, or default values or bind matrices that are not finite");
+
+    const auto signatureBytes     = GoldSrcRender::SerializeMDLSkeletonSignature(skeleton);
+    const auto skeletonSignature  = HashBytes(signatureBytes.data(), signatureBytes.size());
+    const auto sourceDigest       = HashBytes(request.pModelFile, request.modelFileBytes);
+    const auto textureModelDigest = request.pTextureModelFile ? HashBytes(request.pTextureModelFile, request.textureModelFileBytes) : std::string();
+    const auto cacheKey           = "mdl:" + sourceDigest + ":" + (textureModelDigest.empty() ? std::string("none") : textureModelDigest) + ":converter" + std::to_string(StudioConverterVersion) + ":schema" + std::to_string(StudioExtrasSchemaVersion) +
+        ":scale=" + MakeFloatBitsKey(request.options.scaleFactor);
+
+    auto& statistics           = result.statistics;
+    statistics.boneCount       = static_cast<std::uint32_t>(skeleton.bones.size());
+    statistics.bodyPartCount   = static_cast<std::uint32_t>(model.bodyParts.size());
+    statistics.submodelCount   = static_cast<std::uint32_t>(model.submodels.size());
+    statistics.textureCount    = static_cast<std::uint32_t>(model.textures.size());
+    statistics.skinFamilyCount = model.skinFamilyCount;
+
+    //GoldSrcRender::BuildMDLModel gives every point of the triangle commands a vertex of its own.
+    statistics.sourceVertexCount = static_cast<std::uint32_t>(model.vertices.size());
+
+    CGLTFDocumentBuilder document(true, std::string());
+    auto&                gltf = document.GetModel();
+
+    StudioMaterials materials;
+    AddMaterials(asset, model, document, diagnostics, materials);
+
+    StudioGeometryCounts counts;
+    auto                 meshes = AddMeshes(model, skeleton, materials, document, diagnostics, statistics, counts);
+
+    if (!counts.bFinite)
+        return Fail(result, ConversionError::InvalidMDL, "a vertex is not finite in the bind pose");
+
+    int  rootNode{};
+    auto boneNodes = AddSkeletonNodes(skeleton, request.options.scaleFactor, gltf, rootNode);
+
+    //Every vertex has a bone, so a model with meshes has bones; a skin needs at least one joint.
+    const auto skin = skeleton.bones.empty() ? -1 : AddSkin(skeleton, boneNodes, rootNode, document);
+
+    AddSubmodelNodes(model, skin, rootNode, meshes, gltf);
+
+    nlohmann::json skeletonRecord;
+    skeletonRecord["signature"]        = skeletonSignature;
+    skeletonRecord["signatureVersion"] = GoldSrcRender::MDLSkeletonSignatureVersion;
+    skeletonRecord["rootNode"]         = rootNode;
+    skeletonRecord["skin"]             = skin;
+    skeletonRecord["bones"]            = MakeBoneRecords(skeleton, boneNodes, diagnostics);
+
+    nlohmann::json attributes;
+    attributes["bones"]         = s_BonesAttribute;
+    attributes["texelTexcoord"] = s_TexelTexcoordAttribute;
+
+    nlohmann::json scenes;
+    scenes["default"]     = s_DefaultScene;
+    scenes["allVariants"] = s_AllVariantsScene;
+
+    nlohmann::json goldsrc;
+    goldsrc["schemaVersion"]    = StudioExtrasSchemaVersion;
+    goldsrc["converterVersion"] = StudioConverterVersion;
+    goldsrc["assetType"]        = s_AssetType;
+    goldsrc["sourceFormat"]     = s_SourceFormat;
+    goldsrc["sourceModel"]      = paths.sourceModel;
+    goldsrc["coordinateSystem"] = s_CoordinateSystem;
+    goldsrc["unitScale"]        = request.options.scaleFactor;
+    goldsrc["skinningProfile"]  = s_SkinningProfile;
+    goldsrc["sourceHash"]       = sourceDigest;
+    goldsrc["cacheKey"]         = cacheKey;
+
+    //glTF extras have no null: values that may be absent are left out, and indices of nothing are -1.
+    if (!textureModelDigest.empty())
+        goldsrc["textureModelHash"] = textureModelDigest;
+
+    goldsrc["modelFlags"]   = model.flags;
+    goldsrc["scenes"]       = std::move(scenes);
+    goldsrc["attributes"]   = std::move(attributes);
+    goldsrc["skeleton"]     = std::move(skeletonRecord);
+    goldsrc["bodyParts"]    = std::move(meshes.bodyParts);
+    goldsrc["textures"]     = std::move(materials.textures);
+    goldsrc["skinFamilies"] = MakeSkinFamilies(model);
+
+    nlohmann::json assetExtras;
+    assetExtras["goldsrc"] = std::move(goldsrc);
+
+    gltf.asset.version   = "2.0";
+    gltf.asset.generator = std::string(GeneratorName) + " studio " + std::to_string(StudioConverterVersion);
+    gltf.asset.extras    = ToGLTFValue(assetExtras);
+
+    std::vector<std::uint8_t> file;
+
+    if (!document.Write(OutputFormat::GLB, file, error))
+        return Fail(result, ConversionError::InternalError, error);
+
+    const auto renderAssetDigest = HashBytes(file.data(), file.size());
+
+    if (cacheKey.size() >= CacheKeyCapacity)
+        return Fail(result, ConversionError::InternalError, "the cache key does not fit the summary");
+
+    CopyTruncatedString(result.szSourceHash, sourceDigest);
+    CopyTruncatedString(result.szTextureModelHash, textureModelDigest);
+    CopyTruncatedString(result.szSkeletonSignature, skeletonSignature);
+    CopyTruncatedString(result.szRenderAssetHash, renderAssetDigest);
+    CopyTruncatedString(result.szCacheKey, cacheKey);
+
+    //The manifest goes last: it is only written once the render asset it names has been accepted.
+    const auto manifestText = MakeStudioManifest(paths, request.options, sourceDigest, textureModelDigest, skeletonSignature, renderAssetDigest, cacheKey).dump(2);
+
+    if (!request.pOutputSink->WriteFile(paths.renderAssetPath.c_str(), file.data(), file.size()))
+        return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + paths.renderAssetPath);
+
+    if (!request.pOutputSink->WriteFile(paths.manifestPath.c_str(), reinterpret_cast<const std::uint8_t*>(manifestText.data()), manifestText.size()))
+        return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + paths.manifestPath);
+
+    result.error = ConversionError::None;
+}
+
+MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcept
+{
+    MDLConversionSummary   summary;
+    CConversionDiagnostics diagnostics(request.pDiagnosticSink);
+
+    summary.converterVersion    = StudioConverterVersion;
+    summary.extrasSchemaVersion = StudioExtrasSchemaVersion;
+
+    try
+    {
+        ConvertMDLInternal(request, diagnostics, summary);
+    }
+    catch (const std::bad_alloc&)
+    {
+        Fail(summary, ConversionError::OutOfMemory, "out of memory");
+    }
+    catch (const std::exception& exception)
+    {
+        Fail(summary, ConversionError::InternalError, exception.what());
+    }
+    catch (...)
+    {
+        Fail(summary, ConversionError::InternalError, "unknown exception");
+    }
+
+    summary.warningCount = diagnostics.GetCount();
+
+    return summary;
+}
+} // namespace GoldSrcAssetConverter

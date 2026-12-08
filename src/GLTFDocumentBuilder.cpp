@@ -36,15 +36,25 @@ int CGLTFDocumentBuilder::AddBufferView(const void* pData, std::size_t bytes, in
     return static_cast<int>(m_Model.bufferViews.size()) - 1;
 }
 
+int CGLTFDocumentBuilder::AddAccessor(const void* pData, std::size_t count, std::size_t elementBytes, int componentType, int type, int target)
+{
+    tinygltf::Accessor accessor;
+    accessor.bufferView    = AddBufferView(pData, count * elementBytes, target);
+    accessor.componentType = componentType;
+    accessor.count         = count;
+    accessor.type          = type;
+
+    m_Model.accessors.push_back(accessor);
+
+    return static_cast<int>(m_Model.accessors.size()) - 1;
+}
+
 int CGLTFDocumentBuilder::AddVec3Accessor(const std::vector<GoldSrcRender::Vector3>& values, bool bBounds)
 {
     static_assert(sizeof(GoldSrcRender::Vector3) == s_Vec3Components * sizeof(float), "Vector3 is three packed floats");
 
-    tinygltf::Accessor accessor;
-    accessor.bufferView    = AddBufferView(values.data(), values.size() * sizeof(GoldSrcRender::Vector3), TINYGLTF_TARGET_ARRAY_BUFFER);
-    accessor.componentType = TINYGLTF_COMPONENT_TYPE_FLOAT;
-    accessor.count         = values.size();
-    accessor.type          = TINYGLTF_TYPE_VEC3;
+    const auto index    = AddAccessor(values.data(), values.size(), sizeof(GoldSrcRender::Vector3), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_VEC3, TINYGLTF_TARGET_ARRAY_BUFFER);
+    auto&      accessor = m_Model.accessors[index];
 
     if (bBounds && !values.empty())
     {
@@ -61,24 +71,14 @@ int CGLTFDocumentBuilder::AddVec3Accessor(const std::vector<GoldSrcRender::Vecto
         accessor.maxValues = {maxs.x, maxs.y, maxs.z};
     }
 
-    m_Model.accessors.push_back(accessor);
-
-    return static_cast<int>(m_Model.accessors.size()) - 1;
+    return index;
 }
 
 int CGLTFDocumentBuilder::AddVec2Accessor(const std::vector<GoldSrcRender::Vector2>& values)
 {
     static_assert(sizeof(GoldSrcRender::Vector2) == s_Vec2Components * sizeof(float), "Vector2 is two packed floats");
 
-    tinygltf::Accessor accessor;
-    accessor.bufferView    = AddBufferView(values.data(), values.size() * sizeof(GoldSrcRender::Vector2), TINYGLTF_TARGET_ARRAY_BUFFER);
-    accessor.componentType = TINYGLTF_COMPONENT_TYPE_FLOAT;
-    accessor.count         = values.size();
-    accessor.type          = TINYGLTF_TYPE_VEC2;
-
-    m_Model.accessors.push_back(accessor);
-
-    return static_cast<int>(m_Model.accessors.size()) - 1;
+    return AddAccessor(values.data(), values.size(), sizeof(GoldSrcRender::Vector2), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_VEC2, TINYGLTF_TARGET_ARRAY_BUFFER);
 }
 
 int CGLTFDocumentBuilder::AddIndexAccessor(const std::vector<std::uint32_t>& indices, std::uint32_t vertexCount)

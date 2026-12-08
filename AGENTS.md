@@ -1,14 +1,15 @@
 # Repository guidance
 
-UtilGoldSrcAssetConverter converts GoldSrc BSP maps into glTF 2.0 / GLB on the CPU. Read `README.md` for the build,
-the dependencies and the interface, then `docs/BSPConversion.md` (pipeline, scene graph, materials, lightmaps, tests)
-and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) instead of reading the sources first.
+UtilGoldSrcAssetConverter converts GoldSrc BSP maps and studio models into glTF 2.0 / GLB on the CPU. Read `README.md`
+for the build, the dependencies and the interface, then `docs/BSPConversion.md` (pipeline, scene graph, materials,
+lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for maps, or `docs/MDLConversion.md` and
+`docs/GoldSrcStudioExtrasSchema.md` (manifest and `extras.goldsrc`) for models, instead of reading the sources first.
 
 ## Layout
 
 - `include/Interface/IUtilGoldSrcAssetConverter.h`: the only public header. `src/`: the converter (the static
-  `UtilGoldSrcAssetConverterCore`) and the DLL entry. `tools/`: `GoldSrcAssetConverterCLI`. `tests/`: BSP, DLL,
-  glTF-Validator and DiligentTools loader tests.
+  `UtilGoldSrcAssetConverterCore`) and the DLL entry. `tools/`: `GoldSrcAssetConverterCLI`. `tests/`: BSP, MDL, DLL,
+  glTF-Validator and DiligentTools loader tests; `tests/GLBTestReader.h` reads back the GLBs the tests write.
 - `thirdparty/ValveSDK`: the Valve SDK interface files, under their original terms. Keep them identical to the
   HLND2T-DiligentGraphics copies.
 - No submodules. GoldSrcRenderCore, tinygltf, stb and nlohmann/json come from source trees given in
@@ -24,7 +25,9 @@ and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) instead of reading the s
 - The interface is ABI stable across modules and build configurations: plain data only, views borrowed for the call,
   `noexcept` methods, `std::bad_alloc` turned into error codes.
 - A change of the converted output raises `ConverterVersion` (`src/GoldSrcAssetConverterCore.h`), which invalidates
-  cache keys; a change of `extras.goldsrc` raises `ExtrasSchemaVersion` and updates the schema document.
+  cache keys; a change of `extras.goldsrc` raises `ExtrasSchemaVersion` and updates the schema document. Studio output
+  has its own `StudioConverterVersion`, `StudioExtrasSchemaVersion` and `StudioManifestSchemaVersion`: a change of one
+  kind of output leaves the other's versions and cache keys alone.
 - tinygltf and stb stay pinned to the DiligentTools versions; updating them changes output bytes.
 
 ## Code style
@@ -32,13 +35,13 @@ and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) instead of reading the s
 - Follow the surrounding code: `p` prefix for pointers, `b` for bools, `sz` for C strings, `m_` for members, `s_` for
   file statics; file-local helpers are `static`, not in an anonymous namespace. No magic numbers, tests included.
 - Comments that name GoldSrc engine functions describe the behavior being reproduced; never copy engine code.
-- Tests generate their BSP files in code. Do not commit real maps, WADs or other game data.
+- Tests generate their BSP and MDL files in code. Do not commit real maps, models, WADs or other game data.
 - Format with clang-format 23.1.3 through the `format` / `format-check` targets. Line endings are normalized before
   formatting; do not pass CRLF files to clang-format directly.
 
 ## Verification
 
-Build and run CTest (`UtilGoldSrcAssetConverter.BSP`, `.DLL`, and `.GLTFValidator` with
+Build and run CTest (`UtilGoldSrcAssetConverter.BSP`, `.MDL`, `.DLL`, and `.GLTFValidator` with
 `UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`) on x64, and x86 when the change can differ between them; run
-`format-check`. For output changes, also convert real maps locally and compare. Do not commit, push or publish without
+`format-check`. For output changes, also convert real maps or models locally and compare. Do not commit, push or publish without
 authorization.
