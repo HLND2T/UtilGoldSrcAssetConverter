@@ -1101,6 +1101,23 @@ static nlohmann::json MakeVectorJSON(const Vector3& vector)
     return nlohmann::json::array({vector.x, vector.y, vector.z});
 }
 
+//extras.goldsrc sourceFormat of a layout, which also tells the layouts apart in the cache key: the same bytes convert
+//differently in each, as their extents and water bounds differ.
+static const char* GetSourceFormat(GoldSrcRender::BSPLayout layout)
+{
+    switch (layout)
+    {
+        case GoldSrcRender::BSPLayout::BlueShift:
+            return "BSP30_BlueShift";
+        case GoldSrcRender::BSPLayout::SvEngine:
+            return "BSP30_SvEngine";
+        case GoldSrcRender::BSPLayout::GoldSrc:
+            break;
+    }
+
+    return "BSP30";
+}
+
 static std::string MakeOptionsKey(const BSPConversionOptions& options)
 {
     const bool flags[] = {options.bPreserveSkyGeometry, options.bPreserveBrushEntities, options.bPreservePointEntities, options.bPreserveLightmaps, options.bPreserveLightstyles,
@@ -1318,7 +1335,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     goldsrc["schemaVersion"]    = ExtrasSchemaVersion;
     goldsrc["converterVersion"] = ConverterVersion;
     goldsrc["assetType"]        = "BSP";
-    goldsrc["sourceFormat"]     = request.asset.layout == GoldSrcRender::BSPLayout::BlueShift ? "BSP30_BlueShift" : "BSP30";
+    goldsrc["sourceFormat"]     = GetSourceFormat(request.asset.layout);
     goldsrc["coordinateSystem"] = "GoldSrc_Z_UP";
     goldsrc["unitScale"]        = request.options.scaleFactor;
     goldsrc["resourceName"]     = resourceName;
@@ -1356,7 +1373,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //The lightmaps derive from the BSP itself; the texture digest covers the resolved images only.
     const auto sourceDigest  = sourceHash.FinishHex();
     const auto textureDigest = textures.FinishHash();
-    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options);
+    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ":layout=" + GetSourceFormat(request.asset.layout);
 
     if (sourceDigest.size() >= SHA256HexCapacity || textureDigest.size() >= SHA256HexCapacity || cacheKey.size() >= CacheKeyCapacity)
         return Fail(result, ConversionError::InternalError, "the digests or the cache key do not fit the summary");

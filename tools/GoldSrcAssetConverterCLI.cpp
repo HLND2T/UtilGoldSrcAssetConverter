@@ -2,7 +2,8 @@
 //UtilGoldSrcAssetConverter.dll, which is loaded from beside the executable.
 //
 //  GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
-//                           [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift] [--external-textures]
+//                           [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift | --svengine]
+//                           [--external-textures]
 //                           [--visibility] [--collision] [--scale <factor>] [--emissive-scale <factor>]
 //                           [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]
 //                           [--environment-light-angular-size <degrees>]
@@ -91,7 +92,7 @@ static const char s_ModelDirectory[]          = "models";
 static const char s_TemporaryFileExtension[]  = ".tmp";
 
 //Options of map conversions, which a model conversion refuses.
-static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
+static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--svengine", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
                                            "--sky-radiance-scale", "--environment-light-angular-size"};
 
@@ -237,13 +238,16 @@ static void PrintUsage(std::ostream& stream)
 {
     stream << "usage: GoldSrcAssetConverterCLI --help | -h\n"
               "       GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
-              "                                [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift] [--external-textures]\n"
+              "                                [--wad <file.wad>]... [--wad-dir <directory>] [--gltf] [--blueshift | --svengine]\n"
+              "                                [--external-textures]\n"
               "                                [--visibility] [--collision] [--scale <factor>] [--emissive-scale <factor>]\n"
               "                                [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]\n"
               "                                [--environment-light-angular-size <degrees>]\n"
               "                                [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
+              "  --blueshift, --svengine: the map is a Blue Shift map (entity and plane lumps swapped) or a Sven Co-op map (SvEngine's\n"
+              "      wider face extents and water bounds); GoldSrc otherwise\n"
               "  --source-model: the game path of a local model outside a models directory, which names its outputs\n"
               "  --emissive-scale: texture emission multiplier (default 4; 0 disables emission)\n"
               "  --point-light-intensity-scale: point light multiplier (default 1; 0 keeps entities without lights)\n"
@@ -835,8 +839,14 @@ int main(int argc, char** argv)
         }
         else if (argument == "--gltf")
             request.options.format = OutputFormat::GLTF;
-        else if (argument == "--blueshift")
-            request.asset.layout = GoldSrcRender::BSPLayout::BlueShift;
+        else if (argument == "--blueshift" || argument == "--svengine")
+        {
+            //A map has one layout.
+            if (request.asset.layout != GoldSrcRender::BSPLayout::GoldSrc)
+                return Usage();
+
+            request.asset.layout = argument == "--blueshift" ? GoldSrcRender::BSPLayout::BlueShift : GoldSrcRender::BSPLayout::SvEngine;
+        }
         else if (argument == "--external-textures")
             request.options.bEmbedTextures = false;
         else if (argument == "--visibility")

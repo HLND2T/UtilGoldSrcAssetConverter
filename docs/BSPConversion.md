@@ -1,8 +1,11 @@
 # BSP conversion
 
-`IUtilGoldSrcAssetConverter::ConvertBSP` converts a GoldSrc BSP30 map (`BSPLayout::GoldSrc`, or Blue Shift's
-`BSPLayout::BlueShift` with the entity and plane lumps swapped) into one glTF 2.0 scene asset, `.glb` or `.gltf`, on the
-CPU. It needs no render device and no running engine. The output loads in standard glTF viewers and in the DiligentTools
+`IUtilGoldSrcAssetConverter::ConvertBSP` converts a GoldSrc BSP30 map (`BSPLayout::GoldSrc`, Blue Shift's
+`BSPLayout::BlueShift` with the entity and plane lumps swapped, or Sven Co-op's `BSPLayout::SvEngine`) into one glTF 2.0
+scene asset, `.glb` or `.gltf`, on the CPU. The layout is not stored in the file: the caller gives it. SvEngine maps use
+GoldSrc's lump table with SvEngine's rules, which GoldSrcRenderCore applies when it validates and builds the world:
+face lightmap extents up to 1024 texels, wider initial bounds for face texture coordinates, and water cut from
++-131072. The face records keep the lightmap size the atlas packs, which GoldSrcRenderCore computes with these rules. It needs no render device and no running engine. The output loads in standard glTF viewers and in the DiligentTools
 `GLTF::Model` loader; the GoldSrc information standard glTF cannot express is kept in `extras.goldsrc`, described in
 [GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md).
 
@@ -158,9 +161,10 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 19 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 20 and the
 extras schema is 5. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
-unreferenced model, as `[]`; earlier versions wrote them as `null`.
+unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
+their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout.
 
 ## Environment light
 
@@ -570,7 +574,8 @@ ctest --test-dir build -C Debug --output-on-failure
 
 ## Limitations
 
-- Only BSP30 maps; `.mdl` and `.spr` assets are not converted (their entities are point entities naming the model).
+- Only BSP30 maps; the `.mdl` and `.spr` assets entities name stay point entities naming them. Studio models convert on
+  their own with `ConvertMDL` (see [MDLConversion.md](MDLConversion.md)).
 - Lightmaps are kept as metadata and are not applied to the PBR materials; scene lights or texture emission provide lighting.
 - Sky geometry is kept with a placeholder material. The optional `Sky_Box` node has a fixed size around the map's
   origin, not the view; renderers draw the sky from the cube map instead.

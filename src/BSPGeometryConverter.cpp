@@ -165,15 +165,14 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 record.textureMins[0] = entry.textureMins[0];
                 record.textureMins[1] = entry.textureMins[1];
 
+                //The lightmap rectangle as the atlas packs it, with the extents rules of the file's layout.
                 if (key.bLightmapped)
                 {
-                    const auto extents = reader.ComputeLightmapExtents(data, reader.ReadTexInfo(data.texInfo));
-
                     record.lightmapPage   = surface.lightmapPage;
                     record.lightmapX      = entry.lightmapX;
                     record.lightmapY      = entry.lightmapY;
-                    record.lightmapWidth  = extents.luxelWidth;
-                    record.lightmapHeight = extents.luxelHeight;
+                    record.lightmapWidth  = entry.lightmapWidth;
+                    record.lightmapHeight = entry.lightmapHeight;
                 }
 
                 AppendWorldTriangles(world, surface.firstIndex, surface.indexCount, key.bLightmapped ? &atlas : nullptr, surface.lightmapPage, *pPrimitive);

@@ -1,7 +1,7 @@
 # UtilGoldSrcAssetConverter
 
 Converts GoldSrc assets into glTF 2.0 scene assets on the CPU, without a render device or a running engine: BSP30 maps
-(GoldSrc and Blue Shift) into `.glb` or `.gltf` documents, and studio models (MDL version 10) into skinned `.glb`
+(GoldSrc, Blue Shift and Sven Co-op) into `.glb` or `.gltf` documents, and studio models (MDL version 10) into skinned `.glb`
 packages with a manifest, which standard glTF tools and the DiligentTools `GLTF::Model` loader read. The GoldSrc data
 glTF cannot express is kept in versioned `extras.goldsrc` schemas.
 
