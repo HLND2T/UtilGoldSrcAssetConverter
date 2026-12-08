@@ -12,6 +12,8 @@
 #endif
 
 #include "interface.h"
+#include <cstddef>
+#include <cstdint>
 
 //-----------------------------------------------------------------------------
 // Forward declarations
