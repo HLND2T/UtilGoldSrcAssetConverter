@@ -100,14 +100,6 @@ struct BSPRawModel
     std::uint32_t                         faceCount{};
 };
 
-//Lightmap rectangle of a face in luxels, as GoldSrc's CalcSurfaceExtents computes it.
-struct BSPFaceLightmapExtents
-{
-    std::int32_t  textureMins[GoldSrcRender::BSPTextureAxes]{};
-    std::uint32_t luxelWidth{};
-    std::uint32_t luxelHeight{};
-};
-
 class CBSPFileReader
 {
 public:
@@ -140,8 +132,6 @@ public:
 
     //Plane normal of the face's vertices, turned around for faces on the back of their plane.
     Vector3 ReadFaceNormal(const BSPRawFace& face) const;
-
-    BSPFaceLightmapExtents ComputeLightmapExtents(const BSPRawFace& face, const BSPRawTexInfo& texInfo) const;
 
     //Every entry of the texture lump; empty without one.
     const std::vector<BSPRawMiptex>& GetMiptexes() const

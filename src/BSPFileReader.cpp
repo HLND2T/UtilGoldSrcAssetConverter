@@ -1,7 +1,6 @@
 #include "BSPFileReader.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -32,11 +31,6 @@ constexpr std::int32_t  BSPAbsentOffset           = -1;
 
 //GoldSrc blanks this character of miptex names containing '~' when it loads them.
 constexpr std::size_t BSPTildeBlankedCharacter = 2;
-
-//Initial texture coordinate bounds of GoldSrc's CalcSurfaceExtents; kept because they change the extents of faces
-//lying entirely beyond them.
-constexpr float BSPExtentsInitialMin = 999999.0f;
-constexpr float BSPExtentsInitialMax = -99999.0f;
 
 static std::uint16_t ReadUInt16(const std::uint8_t* pBytes, std::size_t offset)
 {
@@ -204,44 +198,6 @@ double ComputeTextureCoordinate(const BSPRawTexInfo& texInfo, std::uint32_t axis
     const auto* vector = texInfo.vectors[axis];
 
     return static_cast<double>(position.x) * vector[0] + static_cast<double>(position.y) * vector[1] + static_cast<double>(position.z) * vector[2] + vector[3];
-}
-
-BSPFaceLightmapExtents CBSPFileReader::ComputeLightmapExtents(const BSPRawFace& face, const BSPRawTexInfo& texInfo) const
-{
-    float mins[GoldSrcRender::BSPTextureAxes] = {BSPExtentsInitialMin, BSPExtentsInitialMin};
-    float maxs[GoldSrcRender::BSPTextureAxes] = {BSPExtentsInitialMax, BSPExtentsInitialMax};
-
-    std::vector<Vector3> polygon;
-    ReadFacePolygon(face, polygon);
-
-    for (const auto& position : polygon)
-    {
-        for (std::uint32_t axis = 0; axis < GoldSrcRender::BSPTextureAxes; ++axis)
-        {
-            //GoldSrc keeps the extremes as floats.
-            const auto value = static_cast<float>(ComputeTextureCoordinate(texInfo, axis, position));
-
-            mins[axis] = std::min(mins[axis], value);
-            maxs[axis] = std::max(maxs[axis], value);
-        }
-    }
-
-    BSPFaceLightmapExtents extents;
-    std::uint32_t          sizes[GoldSrcRender::BSPTextureAxes]{};
-
-    for (std::uint32_t axis = 0; axis < GoldSrcRender::BSPTextureAxes; ++axis)
-    {
-        const auto luxelMin = static_cast<std::int32_t>(std::floor(mins[axis] / BSPLuxelSize));
-        const auto luxelMax = static_cast<std::int32_t>(std::ceil(maxs[axis] / BSPLuxelSize));
-
-        extents.textureMins[axis] = luxelMin * static_cast<std::int32_t>(BSPLuxelSize);
-        sizes[axis]               = static_cast<std::uint32_t>(luxelMax - luxelMin) + 1;
-    }
-
-    extents.luxelWidth  = sizes[0];
-    extents.luxelHeight = sizes[1];
-
-    return extents;
 }
 
 void CBSPFileReader::ReadMiptexes()

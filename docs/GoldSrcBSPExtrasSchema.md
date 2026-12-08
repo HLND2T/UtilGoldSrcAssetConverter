@@ -33,7 +33,7 @@ General rules:
 | `schemaVersion` | integer | `5` |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
-| `sourceFormat` | string | `"BSP30"` or `"BSP30_BlueShift"` (entity and plane lumps swapped) |
+| `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
 | `coordinateSystem` | string | `"GoldSrc_Z_UP"`: the coordinates below the root node |
 | `unitScale` | number | the root node's uniform scale, glTF units per GoldSrc unit (`scaleFactor`, default 1) |
 | `resourceName` | string | base name of the output files |

@@ -2412,6 +2412,7 @@ static void TestBlueShift()
     WriteOutput("converter_blueshift.glb", blueShiftRun.result.data);
 
     Require(blueShift.Goldsrc()["sourceFormat"] == "BSP30_BlueShift", "the layout is recorded");
+    Require(goldsrcRun.result.cacheKey != blueShiftRun.result.cacheKey, "the layout is part of the cache key");
 
     for (auto* pDocument : {&goldsrc, &blueShift})
     {
@@ -2421,6 +2422,33 @@ static void TestBlueShift()
     }
 
     Require(goldsrc.gltf == blueShift.gltf && goldsrc.bin == blueShift.bin, "both layouts convert to the same document");
+}
+
+//16.13 A Sven Co-op map keeps SvEngine's extents: its floor's T axis starts at -192384 and spans 128 texture units,
+//which GoldSrc rejects. GoldSrc's CalcSurfaceExtents, which starts the largest T at -99999, would give the floor
+//thousands of lightmap rows; SvEngine's bounds give 9, and the face record has the size the atlas packs.
+static void TestSvEngine()
+{
+    constexpr float         s_TMinimum  = -192384.0f;
+    constexpr float         s_TExtent   = 128.0f;
+    constexpr std::uint32_t s_LuxelSize = 16;
+    const float             tVector[GoldSrcRender::BSPTextureVectorSize]{0, s_TExtent / TestBSPQuadSize, 0, s_TMinimum};
+
+    auto lumps = MakeConverterTestLumps();
+    std::memcpy(lumps[GoldSrcRender::BSPTexInfoLump].data() + TestBSPFloorSlot * TestBSPTexInfoBytes + sizeof(tVector), tVector, sizeof(tVector));
+
+    const auto file = AssembleTestBSP(lumps, BSPLayout::SvEngine);
+    Require(Convert(file, {}).result.error == ConversionError::InvalidBSP, "GoldSrc rejects the face past its bounds");
+
+    ConversionRun run;
+    const auto    document = ConvertAndParse(file, {}, run, BSPLayout::SvEngine);
+    WriteOutput("converter_svengine.glb", run.result.data);
+
+    Require(document.Goldsrc()["sourceFormat"] == "BSP30_SvEngine" && run.result.cacheKey.find("BSP30_SvEngine") != std::string::npos, "the layout is recorded and keyed");
+
+    //Columns: textureMinT 16, lightmapHeight 9.
+    const auto floor = MeshFaces(document, ModelMesh(document, 0, "surface")).find(TestBSPFloorFace)->second.record;
+    Require(floor[16] == static_cast<std::int32_t>(s_TMinimum) && floor[9] == static_cast<std::uint32_t>(s_TExtent) / s_LuxelSize + 1, "the floor keeps SvEngine's extents and lightmap height");
 }
 
 //16.13 Invalid input fails with an explicit error.
@@ -2750,6 +2778,7 @@ int main(int argc, char** argv)
     TestVisibilityExport();
     TestCollisionExport();
     TestBlueShift();
+    TestSvEngine();
     TestInvalidInput();
     TestOutputs();
     TestRenderManifest();
