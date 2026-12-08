@@ -20,7 +20,9 @@ valid, and the other way round.
    model or a sequence group, is `InvalidRequest`. A texture model given with a main file that has textures of its own
    is `InvalidRequest`, as the engine reads `T.mdl` only for a main file without textures; it is otherwise validated
    with the main file. A main file without textures, with meshes and without texture model, converts with a
-   `MissingTextureModel` warning: its meshes have no material.
+   `MissingTextureModel` warning: its meshes have no material. A texture whose width or height is 0, which GoldSrc's
+   loader accepts, is `InvalidMDL`: it has no image and no size to normalize texture coordinates by. A header without
+   skin references has no skin table, whatever family count it stores.
 3. **Skeleton.** `GoldSrcRender::BuildMDLSkeleton` chains the bones in their default pose (`mstudiobone_t::value`) into
    bind matrices, as `StudioSetupBones` does without animation. A parent after its child, or values or matrices that
    are not finite, are `InvalidMDL`.
@@ -113,11 +115,13 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
 ```
 
 - `\` separators become `/`; the path keeps its case. Its file name must end with `.mdl`, whatever the case.
-- Absolute paths, empty components, `.` and `..`, control characters, `<>:"|?*` and components ending with `.` or a
-  space are `InvalidRequest`, so every package is a valid relative path on Windows and Linux.
+- Absolute paths, empty components, `.` and `..`, control characters, `<>:"|?*`, components ending with `.` or a
+  space and device names Windows reserves (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, whatever
+  their case and extension) are `InvalidRequest`, so every package is a valid relative path on Windows and Linux.
 - The GLB is written first, then the manifest. A caller that publishes files atomically (as `GoldSrcAssetConverterCLI`
   does, by renaming) never exposes a manifest whose render asset is missing; a reader checks `renderAssetSHA256`
-  against the GLB to detect a render asset from another conversion.
+  against the GLB to detect a render asset from another conversion. Two conversions writing the same package at once
+  may interleave their files: run one conversion per package at a time.
 
 ## Diagnostics and errors
 
@@ -131,7 +135,7 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
 | Error | When |
 | --- | --- |
 | `InvalidRequest` | bad options, files, sink or source model path; a file without bodyparts; a texture model for a textured file |
-| `InvalidMDL` | the main or texture model fails validation; bones that cannot be chained; a vertex not finite in the bind pose |
+| `InvalidMDL` | the main or texture model fails validation; a texture without texels; bones that cannot be chained; a vertex not finite in the bind pose |
 | `OutputFailed` | the sink rejects a file |
 | `OutOfMemory`, `InternalError` | as for BSP conversion |
 
@@ -162,7 +166,8 @@ GoldSrcAssetConverterCLI crowbar.mdl --source-model models/w_crowbar.mdl --scale
 A local file's source model path starts at its last `models` directory, whatever its case, or is given with
 `--source-model`. With `-basedir` the input is the game path and the file is read through the game's search paths,
 `_hd` directories included unless `-nohdmodels` is given. A model without textures takes them from `<model>T.mdl`
-beside it, found whatever its case as the game's file system does. Map options are refused for models.
+beside it, found whatever its case as the game's file system does; a missing one leaves the model untextured, and one
+that exists but cannot be read, or is empty, fails the conversion. Map options are refused for models.
 
 ## Building and testing
 

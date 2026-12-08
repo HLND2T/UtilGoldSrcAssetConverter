@@ -11,7 +11,7 @@ General rules:
 
 - Vectors and matrices are in GoldSrc model coordinates and units (z up), below `Studio_Root`'s rotation and scale.
 - Indices into glTF arrays (`nodes`, `meshes`, `materials`, `images`, `skins`, primitives) are integers. glTF extras
-  cannot hold `null`, so an index of nothing is `-1` and a value that may be absent is left out.
+  cannot hold `null`, so an index of nothing is `-1` and a value that may be absent is left out. An empty list is `[]`.
 - MDL indices (bones, bodyparts, submodels, meshes, textures, skin references) are the file's own indices.
 - Strings are UTF-8. GoldSrc names are bytes: a name that is not valid UTF-8 is decoded as Latin-1 (each byte one code
   point), its record has `nameLatin1: true` and a `NonUTF8Text` diagnostic is reported.
@@ -49,8 +49,9 @@ Hashes are lowercase hex. A reader of the package checks, before using the rende
 - `schemaVersion`, `studioExtrasSchemaVersion` and `coordinateSystem` against what it supports.
 
 The cache key is
-`mdl:<sourceMDLSHA256>:<sourceTextureMDLSHA256 or none>:converter<converterVersion>:schema<studioExtrasSchemaVersion>:scale=<bits>`,
-`<bits>` being the IEEE 754 bits of `scaleFactor` as 8 lowercase hex digits.
+`mdl:<sourceMDLSHA256>:<sourceTextureMDLSHA256 or none>:converter<converterVersion>:schema<studioExtrasSchemaVersion>:scale=<bits>:source=<path digest>`,
+`<bits>` being the IEEE 754 bits of `scaleFactor` as 8 lowercase hex digits and `<path digest>` the SHA-256 of
+`sourceModel`, which the GLB holds.
 
 ### Skeleton signature
 
@@ -79,7 +80,7 @@ IEEE 754 bits of its default position and rotation (`mstudiobone_t::value[0..5]`
 | `skeleton` | object | see below |
 | `bodyParts` | object[] | every bodypart, in file order (see below) |
 | `textures` | object[] | every texture of the texture header, in file order (see below) |
-| `skinFamilies` | integer[][] | the skin table: per family, the texture index of each skin reference; empty without a table |
+| `skinFamilies` | integer[][] | the skin table: per family, the texture index of each skin reference; empty without a table, as for a header without skin references |
 
 The render asset's hash is not in the GLB, which cannot hold its own digest; it is in the manifest.
 

@@ -85,6 +85,7 @@ constexpr std::size_t s_ReadChunkBytes = 64 * 1024;
 constexpr std::size_t s_MDLTextureCountOffset = 180;
 
 static const char s_ModelExtension[]          = ".mdl";
+constexpr std::size_t s_ModelExtensionLength  = sizeof(s_ModelExtension) - 1;
 static const char s_TextureModelSuffix[]      = "T";
 static const char s_ModelDirectory[]          = "models";
 static const char s_TemporaryFileExtension[]  = ".tmp";
@@ -156,15 +157,13 @@ static bool EqualIgnoringCase(std::string_view a, std::string_view b)
 
 static bool IsModelPath(std::string_view path)
 {
-    constexpr auto extensionLength = sizeof(s_ModelExtension) - 1;
-
-    return path.size() > extensionLength && EqualIgnoringCase(path.substr(path.size() - extensionLength), s_ModelExtension);
+    return path.size() > s_ModelExtensionLength && EqualIgnoringCase(path.substr(path.size() - s_ModelExtensionLength), s_ModelExtension);
 }
 
 //<model>T.mdl, the file of a model's textures, as the engine names it: the suffix goes before the extension.
 static std::string GetTextureModelPath(const std::string& modelPath)
 {
-    const auto stemLength = modelPath.size() - (sizeof(s_ModelExtension) - 1);
+    const auto stemLength = modelPath.size() - s_ModelExtensionLength;
 
     return modelPath.substr(0, stemLength) + s_TextureModelSuffix + modelPath.substr(stemLength);
 }
@@ -226,6 +225,12 @@ static bool HasNoTextures(const std::vector<std::uint8_t>& model)
     std::memcpy(&textureCount, model.data() + s_MDLTextureCountOffset, sizeof(textureCount));
 
     return textureCount == 0;
+}
+
+//Requests give file sizes as 32-bit counts: a larger file would be cut to its first bytes.
+static bool FitsRequest(const std::vector<std::uint8_t>& bytes)
+{
+    return bytes.size() <= std::numeric_limits<std::uint32_t>::max();
 }
 
 static void PrintUsage(std::ostream& stream)
@@ -703,6 +708,12 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
         return EXIT_FAILURE;
     }
 
+    if (!FitsRequest(model))
+    {
+        std::cerr << modelPath << " is too large\n";
+        return EXIT_FAILURE;
+    }
+
     if (sourceModelPath.empty())
         sourceModelPath = pFileSystem ? std::filesystem::u8path(modelPath).generic_u8string() : FindSourceModelPath(std::filesystem::u8path(modelPath));
 
@@ -719,9 +730,16 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
         const auto textureModelPath = GetTextureModelPath(modelPath);
 
         const auto localTextureModelPath = pFileSystem ? std::filesystem::path() : FindLocalFileIgnoringCase(std::filesystem::u8path(textureModelPath));
+        const bool bFound                = pFileSystem ? pFileSystem->FileExists(textureModelPath.c_str()) : !localTextureModelPath.empty();
 
-        if (pFileSystem ? !ReadGameFile(pFileSystem, textureModelPath, textureModel) : localTextureModelPath.empty() || !ReadLocalFile(localTextureModelPath, textureModel))
+        //A missing T.mdl leaves the model untextured, which the converter reports; one that exists must be read.
+        if (!bFound)
+            std::cerr << "cannot find " << textureModelPath << ", the model's textures\n";
+        else if ((pFileSystem ? !ReadGameFile(pFileSystem, textureModelPath, textureModel) : !ReadLocalFile(localTextureModelPath, textureModel)) || textureModel.empty() || !FitsRequest(textureModel))
+        {
             std::cerr << "cannot read " << textureModelPath << ", the model's textures\n";
+            return EXIT_FAILURE;
+        }
     }
 
     CDirectoryOutputSink   outputSink(outputDirectory);
@@ -923,6 +941,12 @@ int main(int argc, char** argv)
     if (pFileSystem ? !ReadGameFile(pFileSystem, mapPath, file) : !ReadLocalFile(std::filesystem::u8path(mapPath), file))
     {
         std::cerr << "cannot read " << mapPath << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!FitsRequest(file))
+    {
+        std::cerr << mapPath << " is too large\n";
         return EXIT_FAILURE;
     }
 

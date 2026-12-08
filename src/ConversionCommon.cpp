@@ -1,4 +1,5 @@
 #include "ConversionCommon.h"
+#include "SHA256.h"
 
 #include <cstdio>
 
@@ -123,6 +124,14 @@ bool ValidRequestString(const char* szString)
     }
 
     return false;
+}
+
+std::string HashBytes(const void* pData, std::size_t bytes)
+{
+    CSHA256 hash;
+    hash.Update(pData, bytes);
+
+    return hash.FinishHex();
 }
 
 std::string MakeFloatBitsKey(float value)

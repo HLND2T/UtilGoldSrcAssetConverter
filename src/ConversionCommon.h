@@ -73,6 +73,9 @@ void Fail(Summary& summary, ConversionError error, std::string_view message)
 //is read.
 bool ValidRequestString(const char* szString);
 
+//The SHA-256 of bytes bytes at pData, as lowercase hexadecimal digits.
+std::string HashBytes(const void* pData, std::size_t bytes);
+
 //The bits of value as eight hexadecimal digits, so that an options key tells apart every float value.
 std::string MakeFloatBitsKey(float value);
 

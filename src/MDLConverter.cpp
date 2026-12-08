@@ -7,7 +7,6 @@
 #include "GoldSrcAssetConverterCore.h"
 #include "GoldSrcRenderMDL.h"
 #include "PNGEncoder.h"
-#include "SHA256.h"
 
 #include <nlohmann/json.hpp>
 
@@ -42,6 +41,10 @@ constexpr char        s_TrimmedPathEndCharacters[] = ". ";
 constexpr std::size_t s_ModelExtensionLength       = sizeof(s_ModelExtension) - 1;
 constexpr unsigned    s_FirstPrintableCharacter    = 0x20;
 
+//Device names Windows reserves, whatever their case and extension: a file or directory cannot be named so.
+constexpr const char* s_ReservedDeviceNames[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+                                                 "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+
 //Names of the document's objects and the values of extras.goldsrc and the manifest that name the package's kind.
 constexpr char s_RootNodeName[]           = "Studio_Root";
 constexpr char s_SkinName[]               = "Studio_Skeleton";
@@ -55,12 +58,20 @@ constexpr char s_AnimationSource[]        = "originalMDL";
 constexpr char s_BonesAttribute[]         = "_GOLDSRC_BONES";
 constexpr char s_TexelTexcoordAttribute[] = "_GOLDSRC_TEXEL_UV";
 
+//The manifest is written indented, for people to read.
+constexpr int s_ManifestIndent = 2;
+
 //Scene 0 shows the default variant of the model, scene 1 every submodel at once.
 constexpr int s_DefaultScene     = 0;
 constexpr int s_AllVariantsScene = 1;
 
-//Skinning attributes: JOINTS_0, WEIGHTS_0 and _GOLDSRC_BONES hold four components, of which GoldSrcRigid uses the first.
-constexpr std::size_t s_InfluenceComponents = 4;
+//Skinning attributes: JOINTS_0, WEIGHTS_0 and _GOLDSRC_BONES hold four components, of which GoldSrcRigid uses the first,
+//with the whole weight.
+constexpr std::size_t                              s_InfluenceComponents = 4;
+constexpr std::array<float, s_InfluenceComponents> s_RigidWeights{1, 0, 0, 0};
+
+//The scale Studio_Root leaves out.
+constexpr float s_UnitScale = 1.0f;
 
 //Inverse bind matrices are 4x4 matrices, stored column by column.
 constexpr std::size_t s_MatrixDimension = 4;
@@ -90,25 +101,38 @@ struct StudioPackagePaths
     std::string manifestPath;
 };
 
-//A component of a source model path: not empty, "." or "..", none of the reserved or control characters, and no '.' or
-//' ' at its end, which Windows drops from file names.
+static bool IsSameLetter(char a, char b)
+{
+    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+}
+
+//A component whose name before its first '.' is a device name Windows reserves.
+static bool IsReservedDeviceName(const std::string& component)
+{
+    const auto stem         = component.substr(0, component.find('.'));
+    const auto IsDeviceName = [&stem](const char* szName) {
+        return stem.size() == std::strlen(szName) && std::equal(stem.begin(), stem.end(), szName, IsSameLetter);
+    };
+
+    return std::any_of(std::begin(s_ReservedDeviceNames), std::end(s_ReservedDeviceNames), IsDeviceName);
+}
+
+//A component of a source model path: not empty, "." or "..", none of the reserved or control characters, no '.' or
+//' ' at its end, which Windows drops from file names, and no device name Windows reserves.
 static bool IsValidPathComponent(const std::string& component)
 {
     const auto IsReserved = [](char c) {
         return static_cast<unsigned char>(c) < s_FirstPrintableCharacter || std::strchr(s_ReservedPathCharacters, c);
     };
 
-    return !component.empty() && std::none_of(component.begin(), component.end(), IsReserved) && !std::strchr(s_TrimmedPathEndCharacters, component.back());
+    return !component.empty() && std::none_of(component.begin(), component.end(), IsReserved) && !std::strchr(s_TrimmedPathEndCharacters, component.back()) &&
+        !IsReservedDeviceName(component);
 }
 
 static bool HasModelExtension(const std::string& fileName)
 {
     if (fileName.size() <= s_ModelExtensionLength)
         return false;
-
-    const auto IsSameLetter = [](char a, char b) {
-        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-    };
 
     return std::equal(s_ModelExtension, s_ModelExtension + s_ModelExtensionLength, fileName.end() - s_ModelExtensionLength, IsSameLetter);
 }
@@ -316,18 +340,22 @@ struct StudioVertex
     std::uint8_t normalBone{};
 };
 
-//The bits of every value of a vertex, which tell equal vertices apart from different ones for merging.
-using StudioVertexKey = std::array<std::uint32_t, 12>;
+//The bits of every value of a vertex, which tell equal vertices apart from different ones for merging: the ten floats of
+//its position, normal and both texture coordinates, then its two bones.
+constexpr std::size_t s_VertexKeyValues = 10;
+constexpr std::size_t s_VertexKeyBones  = 2;
+
+using StudioVertexKey = std::array<std::uint32_t, s_VertexKeyValues + s_VertexKeyBones>;
 
 static StudioVertexKey MakeVertexKey(const StudioVertex& vertex)
 {
     const float values[] = {vertex.position.x, vertex.position.y, vertex.position.z, vertex.normal.x, vertex.normal.y, vertex.normal.z, vertex.texcoord.x, vertex.texcoord.y, vertex.texelTexcoord.x, vertex.texelTexcoord.y};
-    static_assert(std::size(values) + 2 == std::tuple_size_v<StudioVertexKey>, "a key holds every value and both bones");
+    static_assert(std::size(values) == s_VertexKeyValues, "a key holds every value and both bones");
 
     StudioVertexKey key{};
     std::memcpy(key.data(), values, sizeof(values));
-    key[std::size(values)]     = vertex.positionBone;
-    key[std::size(values) + 1] = vertex.normalBone;
+    key[s_VertexKeyValues]     = vertex.positionBone;
+    key[s_VertexKeyValues + 1] = vertex.normalBone;
 
     return key;
 }
@@ -369,11 +397,18 @@ private:
     std::map<StudioVertexKey, std::uint32_t> m_Indices;
 };
 
+//The families of the model's skin table. A header without skin references has no table, whatever family count it
+//stores: GoldSrcRender::ValidateMDLFile leaves that count unbounded, and GoldSrc reads no family of it.
+static std::uint32_t CountSkinFamilies(const MDLModel& model)
+{
+    return model.skinRefCount ? model.skinFamilyCount : 0;
+}
+
 //The texture a mesh with skinref shows: that of the first skin family, else of the first family that draws it, -1 when
 //none does.
 static std::int32_t FindDrawnTexture(const MDLModel& model, std::int32_t skinref)
 {
-    for (std::uint32_t skin = 0; skin < std::max(model.skinFamilyCount, 1u); ++skin)
+    for (std::uint32_t skin = 0; skin < std::max(CountSkinFamilies(model), 1u); ++skin)
     {
         const auto texture = GoldSrcRender::ResolveMDLTexture(model, skin, skinref);
 
@@ -475,7 +510,7 @@ static StudioAttributeAccessors AddVertexAccessors(const std::vector<StudioVerte
         texcoords.push_back(vertex.texcoord);
         texelTexcoords.push_back(vertex.texelTexcoord);
         joints.push_back({vertex.positionBone, 0, 0, 0});
-        weights.push_back({1, 0, 0, 0});
+        weights.push_back(s_RigidWeights);
         bones.push_back({vertex.positionBone, vertex.normalBone, 0, 0});
     }
 
@@ -645,7 +680,7 @@ static std::vector<int> AddSkeletonNodes(const MDLSkeleton& skeleton, float scal
     root.name = s_RootNodeName;
     SetNodeRotation(root, MakeGoldSrcToGLTFRotation());
 
-    if (scaleFactor != 1)
+    if (scaleFactor != s_UnitScale)
         root.scale = {scaleFactor, scaleFactor, scaleFactor};
 
     rootNode = AddNode(gltf, std::move(root));
@@ -771,12 +806,12 @@ static void AddSubmodelNodes(const MDLModel& model, int skin, int rootNode, Stud
     gltf.defaultScene = s_DefaultScene;
 }
 
-//The skin families as the texture header stores them: skinFamilyCount lists of skinRefCount texture indices.
+//The skin families as the texture header stores them: lists of skinRefCount texture indices (see CountSkinFamilies).
 static nlohmann::json MakeSkinFamilies(const MDLModel& model)
 {
     auto families = nlohmann::json::array();
 
-    for (std::uint32_t family = 0; family < model.skinFamilyCount; ++family)
+    for (std::uint32_t family = 0; family < CountSkinFamilies(model); ++family)
     {
         const auto first = model.skinRefs.begin() + std::size_t(family) * model.skinRefCount;
 
@@ -786,17 +821,20 @@ static nlohmann::json MakeSkinFamilies(const MDLModel& model)
     return families;
 }
 
-static std::string HashBytes(const void* pData, std::size_t bytes)
+//The SHA-256 digests that identify a package's sources and render asset (empty for a texture model the request has not),
+//and its cache key.
+struct StudioDigests
 {
-    CSHA256 hash;
-    hash.Update(pData, bytes);
-
-    return hash.FinishHex();
-}
+    std::string source;
+    std::string textureModel;
+    std::string skeletonSignature;
+    std::string renderAsset;
+    std::string cacheKey;
+};
 
 //The package manifest (docs/GoldSrcStudioExtrasSchema.md, "Manifest"): the package's identity, sources, render asset
 //and the digests that tie them together.
-static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const MDLConversionOptions& options, const std::string& sourceDigest, const std::string& textureModelDigest, const std::string& skeletonSignature, const std::string& renderAssetDigest, const std::string& cacheKey)
+static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const MDLConversionOptions& options, const StudioDigests& digests)
 {
     nlohmann::json manifest;
     manifest["schemaVersion"]             = StudioManifestSchemaVersion;
@@ -806,13 +844,13 @@ static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const 
     manifest["animationSource"]           = s_AnimationSource;
     manifest["coordinateSystem"]          = s_CoordinateSystem;
     manifest["unitScale"]                 = options.scaleFactor;
-    manifest["skeletonSignature"]         = skeletonSignature;
-    manifest["sourceMDLSHA256"]           = sourceDigest;
-    manifest["sourceTextureMDLSHA256"]    = textureModelDigest.empty() ? nlohmann::json(nullptr) : nlohmann::json(textureModelDigest);
+    manifest["skeletonSignature"]         = digests.skeletonSignature;
+    manifest["sourceMDLSHA256"]           = digests.source;
+    manifest["sourceTextureMDLSHA256"]    = digests.textureModel.empty() ? nlohmann::json(nullptr) : nlohmann::json(digests.textureModel);
     manifest["converterVersion"]          = StudioConverterVersion;
     manifest["studioExtrasSchemaVersion"] = StudioExtrasSchemaVersion;
-    manifest["renderAssetSHA256"]         = renderAssetDigest;
-    manifest["cacheKey"]                  = cacheKey;
+    manifest["renderAssetSHA256"]         = digests.renderAsset;
+    manifest["cacheKey"]                  = digests.cacheKey;
 
     return manifest;
 }
@@ -870,24 +908,33 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     else if (model.textures.empty() && !model.meshes.empty())
         diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::MissingTextureModel, paths.sourceModel + ": the model has no textures of its own and no texture model was given");
 
+    //GoldSrc's loader accepts a texture without texels, which has no image and no size to normalize coordinates by.
+    const auto IsEmptyTexture = [](const GoldSrcRender::MDLTexture& texture) {
+        return !texture.width || !texture.height;
+    };
+
+    if (std::any_of(model.textures.begin(), model.textures.end(), IsEmptyTexture))
+        return Fail(result, ConversionError::InvalidMDL, "a texture has no texels: its width or height is 0");
+
     MDLSkeleton skeleton;
 
     if (!GoldSrcRender::Succeeded(GoldSrcRender::BuildMDLSkeleton(asset, skeleton)))
         return Fail(result, ConversionError::InvalidMDL, "the bones cannot be chained: a parent after its child, or default values or bind matrices that are not finite");
 
-    const auto signatureBytes     = GoldSrcRender::SerializeMDLSkeletonSignature(skeleton);
-    const auto skeletonSignature  = HashBytes(signatureBytes.data(), signatureBytes.size());
-    const auto sourceDigest       = HashBytes(request.pModelFile, request.modelFileBytes);
-    const auto textureModelDigest = request.pTextureModelFile ? HashBytes(request.pTextureModelFile, request.textureModelFileBytes) : std::string();
-    const auto cacheKey           = "mdl:" + sourceDigest + ":" + (textureModelDigest.empty() ? std::string("none") : textureModelDigest) + ":converter" + std::to_string(StudioConverterVersion) + ":schema" + std::to_string(StudioExtrasSchemaVersion) +
-        ":scale=" + MakeFloatBitsKey(request.options.scaleFactor);
+    const auto    signatureBytes = GoldSrcRender::SerializeMDLSkeletonSignature(skeleton);
+    StudioDigests digests;
+    digests.skeletonSignature = HashBytes(signatureBytes.data(), signatureBytes.size());
+    digests.source            = HashBytes(request.pModelFile, request.modelFileBytes);
+    digests.textureModel      = request.pTextureModelFile ? HashBytes(request.pTextureModelFile, request.textureModelFileBytes) : std::string();
+    digests.cacheKey          = "mdl:" + digests.source + ":" + (digests.textureModel.empty() ? std::string("none") : digests.textureModel) + ":converter" + std::to_string(StudioConverterVersion) + ":schema" + std::to_string(StudioExtrasSchemaVersion) +
+        ":scale=" + MakeFloatBitsKey(request.options.scaleFactor) + ":source=" + HashBytes(paths.sourceModel.data(), paths.sourceModel.size());
 
     auto& statistics           = result.statistics;
     statistics.boneCount       = static_cast<std::uint32_t>(skeleton.bones.size());
     statistics.bodyPartCount   = static_cast<std::uint32_t>(model.bodyParts.size());
     statistics.submodelCount   = static_cast<std::uint32_t>(model.submodels.size());
     statistics.textureCount    = static_cast<std::uint32_t>(model.textures.size());
-    statistics.skinFamilyCount = model.skinFamilyCount;
+    statistics.skinFamilyCount = CountSkinFamilies(model);
 
     //GoldSrcRender::BuildMDLModel gives every point of the triangle commands a vertex of its own.
     statistics.sourceVertexCount = static_cast<std::uint32_t>(model.vertices.size());
@@ -913,7 +960,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     AddSubmodelNodes(model, skin, rootNode, meshes, gltf);
 
     nlohmann::json skeletonRecord;
-    skeletonRecord["signature"]        = skeletonSignature;
+    skeletonRecord["signature"]        = digests.skeletonSignature;
     skeletonRecord["signatureVersion"] = GoldSrcRender::MDLSkeletonSignatureVersion;
     skeletonRecord["rootNode"]         = rootNode;
     skeletonRecord["skin"]             = skin;
@@ -936,12 +983,12 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     goldsrc["coordinateSystem"] = s_CoordinateSystem;
     goldsrc["unitScale"]        = request.options.scaleFactor;
     goldsrc["skinningProfile"]  = s_SkinningProfile;
-    goldsrc["sourceHash"]       = sourceDigest;
-    goldsrc["cacheKey"]         = cacheKey;
+    goldsrc["sourceHash"]       = digests.source;
+    goldsrc["cacheKey"]         = digests.cacheKey;
 
     //glTF extras have no null: values that may be absent are left out, and indices of nothing are -1.
-    if (!textureModelDigest.empty())
-        goldsrc["textureModelHash"] = textureModelDigest;
+    if (!digests.textureModel.empty())
+        goldsrc["textureModelHash"] = digests.textureModel;
 
     goldsrc["modelFlags"]   = model.flags;
     goldsrc["scenes"]       = std::move(scenes);
@@ -963,19 +1010,19 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     if (!document.Write(OutputFormat::GLB, file, error))
         return Fail(result, ConversionError::InternalError, error);
 
-    const auto renderAssetDigest = HashBytes(file.data(), file.size());
+    digests.renderAsset = HashBytes(file.data(), file.size());
 
-    if (cacheKey.size() >= CacheKeyCapacity)
+    if (digests.cacheKey.size() >= CacheKeyCapacity)
         return Fail(result, ConversionError::InternalError, "the cache key does not fit the summary");
 
-    CopyTruncatedString(result.szSourceHash, sourceDigest);
-    CopyTruncatedString(result.szTextureModelHash, textureModelDigest);
-    CopyTruncatedString(result.szSkeletonSignature, skeletonSignature);
-    CopyTruncatedString(result.szRenderAssetHash, renderAssetDigest);
-    CopyTruncatedString(result.szCacheKey, cacheKey);
+    CopyTruncatedString(result.szSourceHash, digests.source);
+    CopyTruncatedString(result.szTextureModelHash, digests.textureModel);
+    CopyTruncatedString(result.szSkeletonSignature, digests.skeletonSignature);
+    CopyTruncatedString(result.szRenderAssetHash, digests.renderAsset);
+    CopyTruncatedString(result.szCacheKey, digests.cacheKey);
 
     //The manifest goes last: it is only written once the render asset it names has been accepted.
-    const auto manifestText = MakeStudioManifest(paths, request.options, sourceDigest, textureModelDigest, skeletonSignature, renderAssetDigest, cacheKey).dump(2);
+    const auto manifestText = MakeStudioManifest(paths, request.options, digests).dump(s_ManifestIndent);
 
     if (!request.pOutputSink->WriteFile(paths.renderAssetPath.c_str(), file.data(), file.size()))
         return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + paths.renderAssetPath);

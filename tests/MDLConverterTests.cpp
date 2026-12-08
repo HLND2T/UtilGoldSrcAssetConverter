@@ -47,6 +47,8 @@ constexpr std::uint8_t  s_TestMaskedIndex     = 255;
 constexpr std::uint32_t s_InfluenceComponents = 4;
 constexpr std::uint32_t s_MatrixElements      = 16;
 constexpr std::uint32_t s_TriangleVertices    = 3;
+constexpr std::size_t   s_PositionComponents  = 3;
+constexpr std::size_t   s_TexcoordComponents  = 2;
 constexpr std::uint32_t s_TestSHA256HexLength = SHA256HexCapacity - 1;
 constexpr std::uint32_t s_ConvertedFileCount  = 2;
 constexpr int           s_DefaultScene        = 0;
@@ -431,10 +433,11 @@ static bool MatchesSourceModel(const Document& document, const SourceModel& sour
                 const auto& primitive  = gltf["meshes"][record["mesh"].get<int>()]["primitives"][primitiveRecord["primitive"].get<int>()];
                 const auto& attributes = primitive["attributes"];
                 const auto  indices    = ReadIndices(document, primitive["indices"].get<int>());
-                const auto  positions  = ReadFloats(document, attributes["POSITION"].get<int>(), 3);
-                const auto  normals    = ReadFloats(document, attributes["NORMAL"].get<int>(), 3);
-                const auto  texels     = ReadFloats(document, attributes[goldsrc["attributes"]["texelTexcoord"].get<std::string>()].get<int>(), 2);
+                const auto  positions  = ReadFloats(document, attributes["POSITION"].get<int>(), s_PositionComponents);
+                const auto  normals    = ReadFloats(document, attributes["NORMAL"].get<int>(), s_PositionComponents);
+                const auto  texels     = ReadFloats(document, attributes[goldsrc["attributes"]["texelTexcoord"].get<std::string>()].get<int>(), s_TexcoordComponents);
                 const auto  joints     = ReadByte4(document, attributes["JOINTS_0"].get<int>());
+                const auto  weights    = ReadFloats(document, attributes["WEIGHTS_0"].get<int>(), s_InfluenceComponents);
                 const auto  boneIDs    = ReadByte4(document, attributes[goldsrc["attributes"]["bones"].get<std::string>()].get<int>());
 
                 if (indices.size() != mesh.indexCount)
@@ -454,19 +457,43 @@ static bool MatchesSourceModel(const Document& document, const SourceModel& sour
                     if (positionBone != point.positionBone || boneIDs[vertex][0] != point.positionBone || normalBone != point.normalBone)
                         return false;
 
-                    if (texels[vertex * 2] != point.texcoord.x || texels[vertex * 2 + 1] != point.texcoord.y)
+                    const auto texel = vertex * s_TexcoordComponents;
+
+                    if (texels[texel] != point.texcoord.x || texels[texel + 1] != point.texcoord.y)
                         return false;
 
-                    const Vec3 position{positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2]};
-                    const Vec3 normal{normals[vertex * 3], normals[vertex * 3 + 1], normals[vertex * 3 + 2]};
+                    const auto first = vertex * s_PositionComponents;
+                    const Vec3 position{positions[first], positions[first + 1], positions[first + 2]};
+                    const Vec3 normal{normals[first], normals[first + 1], normals[first + 2]};
 
                     for (const auto& pose : poses)
                     {
                         const auto& positionPose = pose[point.positionBone];
                         const auto& normalPose   = pose[point.normalBone];
 
+                        //The skin matrix glTF defines: the joint matrices weighted by WEIGHTS_0.
+                        Matrix skinMatrix{};
+
+                        for (std::size_t c = 0; c < s_InfluenceComponents; ++c)
+                        {
+                            const auto weight = weights[vertex * s_InfluenceComponents + c];
+                            const auto joint  = joints[vertex][c];
+                            const auto bone   = joint < jointBones.size() ? jointBones[joint] : -1;
+
+                            if (!weight)
+                                continue;
+
+                            if (bone < 0)
+                                return false;
+
+                            const auto jointMatrix = Multiply(pose[static_cast<std::size_t>(bone)], boneInverseBinds[static_cast<std::size_t>(bone)]);
+
+                            for (std::size_t e = 0; e < skinMatrix.size(); ++e)
+                                skinMatrix[e] += weight * jointMatrix[e];
+                        }
+
                         const auto drawn   = Transform(positionPose, ToVec3(point.position));
-                        const auto skinned = Transform(Multiply(positionPose, boneInverseBinds[point.positionBone]), position);
+                        const auto skinned = Transform(skinMatrix, position);
 
                         if (!SamePosition(drawn, skinned))
                             return false;
@@ -646,6 +673,9 @@ static void TestPackage()
     request.szSourceModelPath = "rooted.mdl";
     const auto rooted         = ConvertModel(request);
     Require(rooted.summary.error == ConversionError::None && rooted.files[0].path == "rooted/rooted.glb" && rooted.files[1].path == "rooted.manifest.json", "a package at the root");
+
+    //The source model path is in the GLB, so it is part of the cache key.
+    Require(std::string(rooted.summary.szCacheKey) != summary.szCacheKey && std::string(cased.summary.szCacheKey) != summary.szCacheKey, "the source model path is part of the cache key");
 }
 
 //Every bodypart and submodel is in the extras, with its mesh, node and primitives: a submodel without triangles has
@@ -666,7 +696,7 @@ static void TestBodyPartsAndScenes()
     const auto& head  = bodyParts[1]["submodels"][0];
 
     Require(main["name"] == "main" && main["primitives"].size() == 2 && main["primitives"][1]["sourceMesh"] == 1 && main["primitives"][1]["skinRef"] == 1, "primitive records");
-    Require(blank["name"] == "blank" && blank["mesh"] == -1 && blank["node"] == -1 && blank["primitives"].empty(), "a submodel without triangles");
+    Require(blank["name"] == "blank" && blank["mesh"] == -1 && blank["node"] == -1 && blank["primitives"] == json::array(), "a submodel without triangles");
 
     const auto& gltf = package.document.gltf;
     Require(gltf["nodes"][main["node"].get<int>()]["mesh"] == main["mesh"] && gltf["meshes"][main["mesh"].get<int>()]["name"] == "main", "submodel nodes and meshes");
@@ -816,7 +846,7 @@ static void TestTextureModel()
     const auto bare       = ReadPackage(untextured, "mdl_untextured.glb");
 
     Require(HasDiagnostic(untextured, DiagnosticCode::MissingTextureModel) && HasDiagnostic(untextured, DiagnosticCode::UndrawnMesh), "a missing T.mdl is reported");
-    Require(untextured.summary.statistics.undrawnMeshCount == TestMDLMeshCount && bare.Goldsrc()["textures"].empty(), "every mesh undrawn");
+    Require(untextured.summary.statistics.undrawnMeshCount == TestMDLMeshCount && bare.Goldsrc()["textures"] == json::array() && bare.Goldsrc()["skinFamilies"] == json::array(), "every mesh undrawn; no textures and no skin families, as empty arrays");
     Require(untextured.summary.szCacheKey != std::string(run.summary.szCacheKey), "the T.mdl is part of the cache key");
 
     for (const auto& mesh : bare.document.gltf["meshes"])
@@ -889,6 +919,18 @@ static void TestInvalidRequests()
     for (const auto* szPath : {"", "/models/a.mdl", "C:/models/a.mdl", "models/../a.mdl", "models/./a.mdl", "models//a.mdl", "models/a.txt", "models/.mdl", "models/a .mdl", "models./a.mdl", "models/a?.mdl", "models/a\x01.mdl"})
         Require(Rejected(szPath), "a source model path that cannot place a package");
 
+    //Windows reserves device names whatever their case and extension, in the package directory and in directories.
+    for (const auto* szPath : {"models/CON.mdl", "models/con.mdl", "models/Lpt1.mdl", "nul/a.mdl", "models/aux.x/a.mdl", "COM9.mdl"})
+        Require(Rejected(szPath), "a source model path naming a device Windows reserves");
+
+    for (const auto* szPath : {"models/console.mdl", "models/com10.mdl", "models/xcon.mdl"})
+    {
+        TestRequest request;
+        request.pModel            = &file.bytes;
+        request.szSourceModelPath = szPath;
+        Require(ConvertModel(request).summary.error == ConversionError::None, "a name that only starts like a device name is accepted");
+    }
+
     TestRequest request;
     request.pModel            = &file.bytes;
     request.szSourceModelPath = nullptr;
@@ -913,6 +955,15 @@ static void TestInvalidRequests()
     Require(ConvertModel(request).summary.error == ConversionError::InvalidRequest, "a texture model without bytes");
     request.pTextureModel     = nullptr;
     request.textureModelBytes = std::nullopt;
+
+    //A texture without texels has no image and no size to normalize texture coordinates by.
+    for (const auto offset : {TestMDLTextureWidthOffset, s_TextureHeightOffset})
+    {
+        auto empty = MakeTestMDL();
+        PatchUInt32(empty.bytes, empty.textures + offset, 0);
+        request.pModel = &empty.bytes;
+        Require(ConvertModel(request).summary.error == ConversionError::InvalidMDL, "a texture whose width or height is 0");
+    }
 
     auto truncated = file.bytes;
     truncated.pop_back();
@@ -940,6 +991,21 @@ static void TestInvalidRequests()
 }
 
 //The same inputs and options give the same bytes and cache key; the scale is the root's and part of the key.
+//A header without skin references has no skin table, whatever family count it stores; GoldSrcRender::ValidateMDLFile
+//leaves that count unbounded, so a model of a few bytes could otherwise make the converter walk every family.
+static void TestEmptySkinTable()
+{
+    auto file = MakeTestMDL();
+    PatchUInt32(file.bytes, TestMDLSkinRefCountOffset, 0);
+    PatchUInt32(file.bytes, TestMDLSkinFamilyCountOffset, static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()));
+
+    const auto run     = ConvertModel(file.bytes);
+    const auto package = ReadPackage(run, "mdl_empty_skin_table.glb");
+
+    Require(run.summary.statistics.skinFamilyCount == 0 && package.Goldsrc()["skinFamilies"] == json::array(), "no skin families without a skin table");
+    Require(run.summary.statistics.undrawnMeshCount == TestMDLMeshCount && HasDiagnostic(run, DiagnosticCode::UndrawnMesh), "meshes draw no texture without a skin table");
+}
+
 static void TestDeterminism()
 {
     const auto file   = MakePosedTestMDL();
@@ -982,6 +1048,7 @@ int main(int argc, char** argv)
     TestTextureModel();
     TestDiagnostics();
     TestInvalidRequests();
+    TestEmptySkinTable();
     TestDeterminism();
 
     std::cout << "UtilGoldSrcAssetConverter MDL tests passed\n";

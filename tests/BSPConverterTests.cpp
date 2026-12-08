@@ -982,6 +982,7 @@ static void TestEntityNodes()
     //Model 4 is shown by no entity: its mesh stays in the document, out of the scene, and is reported.
     const auto unused = ModelMesh(document, ConverterTestUnusedModel, "surface");
     Require(unused >= 0 && run.result.statistics.unreferencedSubmodelCount == 1 && HasDiagnostic(run.result, DiagnosticCode::UnreferencedSubmodel), "unreferenced submodels are kept and reported");
+    Require(document.Goldsrc()["models"][ConverterTestUnusedModel]["entities"] == json::array(), "an unreferenced model lists no entities, as an empty array");
 
     for (const auto& node : document.gltf["nodes"])
         Require(node.value("mesh", -1) != unused, "no node shows the unreferenced submodel");
