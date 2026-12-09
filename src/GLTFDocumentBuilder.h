@@ -81,6 +81,9 @@ private:
 //The same JSON value as tinygltf::Value, for extras. Numbers that fit an int stay integers.
 tinygltf::Value ToGLTFValue(const nlohmann::json& json);
 
+//Lists extension in the document's extensionsUsed, unless it is there.
+void AddExtensionUsed(tinygltf::Model& model, const std::string& extension);
+
 //Checks the container of a .glb file: header, chunk types, lengths and alignment. False with a reason otherwise.
 bool ValidateGLBContainer(const std::vector<std::uint8_t>& file, std::string& error);
 } // namespace GoldSrcAssetConverter

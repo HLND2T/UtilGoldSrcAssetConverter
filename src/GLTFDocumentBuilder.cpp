@@ -216,4 +216,10 @@ tinygltf::Value ToGLTFValue(const nlohmann::json& json)
             return tinygltf::Value();
     }
 }
+
+void AddExtensionUsed(tinygltf::Model& model, const std::string& extension)
+{
+    if (std::find(model.extensionsUsed.begin(), model.extensionsUsed.end(), extension) == model.extensionsUsed.end())
+        model.extensionsUsed.push_back(extension);
+}
 } // namespace GoldSrcAssetConverter

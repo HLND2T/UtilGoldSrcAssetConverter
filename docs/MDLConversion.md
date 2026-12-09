@@ -11,6 +11,9 @@ Studio output has its own versions, independent of BSP output: `StudioConverterV
 and `StudioManifestSchemaVersion` (`src/GoldSrcAssetConverterCore.h`). A change of studio output leaves BSP cache keys
 valid, and the other way round.
 
+`StudioConverterVersion` 2 adds skin families as material variants, scaled materials for families whose textures
+differ in size, and the remap masks of player color textures. The schema versions stay 1: these are new fields.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -78,8 +81,8 @@ for any pose.
   commands are clockwise. glTF's front faces are counterclockwise: every triangle `(a, b, c)` is written `(a, c, b)`.
 - **Texture coordinates.** A mesh's skin reference picks a texture per skin family. `TEXCOORD_0` is normalized by the
   size of the texture of the first family, else of the first family that has one; a mesh no family draws keeps texel
-  coordinates and is reported as `UndrawnMesh`. The engine normalizes by the size of the texture it draws, so a family
-  whose texture differs in size from the first family's needs `_GOLDSRC_TEXEL_UV`.
+  coordinates and is reported as `UndrawnMesh`. The engine normalizes by the size of the texture it draws: a family
+  whose texture differs in size draws a scaled material (see "Skin families").
 - **Vertices.** The points of a submodel's meshes are merged when every attribute is bit-identical; the primitives of a
   submodel share its vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
   file order, so a primitive's skin reference and the source mesh index stay known.
@@ -101,8 +104,32 @@ A material per texture of the texture header, in texture order, including textur
 - Other flags (chrome, additive, fullbright, flat shade and the renderer's extensions) have no glTF counterpart and are
   kept in `extras.goldsrc.textures[].flags`.
 
-Primitives use the material of skin family 0. Other families are listed in `extras.goldsrc.skinFamilies`; materials
-only they use are not referenced by any primitive, which glTF-Validator reports as `UNUSED_OBJECT` infos.
+Primitives use the material of skin family 0; the other families are material variants (see "Skin families").
+
+### Player colors
+
+GoldSrc's studio renderer remaps textures to a player's top and bottom colors by their names (`DM_Base.bmp`,
+`Remap?_LLL_MMM_HHH.bmp`, `Remapc_LLL_MMM.bmp`; see `GoldSrcRender::ResolveMDLRemapTexture`): the top color gives its
+hue to palette entries `low` to `mid`, the bottom color to entries `mid + 1` to `high` unless `high` is 0, each entry
+keeping its brightness and saturation (see the schema for the exact formula). The base color image holds the texture's
+own colors; for such a texture the GLB
+also holds a remap mask, one channel at the texture's size, telling for every texel which color remaps it (see
+[GoldSrcStudioExtrasSchema.md](GoldSrcStudioExtrasSchema.md), "Remap mask"). A renderer recolors the base color with
+it, without the original MDL. glTF-Validator reports the mask images, which no texture references, as
+`UNUSED_OBJECT` infos.
+
+## Skin families
+
+Every skin family of a model with more than one is a variant of `KHR_materials_variants`, named `Skin<f>`, variant `f`
+being family `f`. A primitive maps each family that draws it with another material than its own to the material of
+that family's texture; the other families have no mapping and keep the primitive's material, as `KHR_materials_variants`
+defines. A family that draws no texture for the mesh, which GoldSrc leaves out, keeps it too, as glTF cannot leave a
+primitive out; `extras.goldsrc.skinFamilies` tells.
+
+A family whose texture differs in size from the texture that normalizes the primitive's `TEXCOORD_0` draws a copy of
+its texture's material that samples the base color with `KHR_texture_transform`, scaled by the ratio of the sizes, so
+that it samples the texture at the texel coordinates divided by its own size, as GoldSrc does. One copy is made for each
+texture and scale; its `extras.goldsrc` holds `textureIndex` and `texcoordScale`.
 
 ## Output layout
 
@@ -188,7 +215,5 @@ that exists but cannot be read, or is empty, fails the conversion. Map options a
 
 These are left to later stages:
 
-- The material file `<model>_external.txt` (texture replacements, shading parameters), `Packed_` textures, texture
-  remapping and skin families as `KHR_materials_variants`.
-- Texture coordinates of families whose textures differ in size from the first family's.
+- The material file `<model>_external.txt` (texture replacements, shading parameters) and `Packed_` textures.
 - Animations, bone controllers, hitboxes and attachments, which the original MDL keeps providing.
