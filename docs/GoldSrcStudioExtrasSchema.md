@@ -138,7 +138,7 @@ scales the texture coordinates when that texture differs in size (see "Skin vari
 | `width`, `height` | integer | size in texels |
 | `material` | integer | the texture's material |
 | `image` | integer | the texture's image |
-| `remap` | object | present for a texture a player's colors remap: `low`, `mid` and `high`, the palette entries as its name gives them (see `GoldSrcRender::ResolveMDLRemapTexture`), unclamped, and `mask`, the image of its remap mask |
+| `remap` | object | present for a texture whose name declares player colors: `low`, `mid` and `high`, the palette entries as its name gives them (see `GoldSrcRender::ResolveMDLRemapTexture`), unclamped, and `mask`, the image of its remap mask |
 
 ### Remap mask
 
@@ -151,9 +151,24 @@ the color that remaps its palette entry:
 | `1` | `low` to `mid` | the top color |
 | `2` | `mid + 1` to `high`, when `high` is not 0 | the bottom color |
 
-Entries outside the palette (0 to 255) are left out. A remapped texel keeps the brightness and saturation of its base
-color and takes the hue of its color, `color * 360 / 255` degrees for a 0-255 player color, as GoldSrc's
-`PaletteHueReplace` remaps the palette.
+Entries outside the palette (0 to 255) are left out. The mask records what the name declares: whether a renderer
+remaps the texture also depends on its limits, such as how many textures of a model GoldSrc's renderer remaps.
+
+GoldSrc's `PaletteHueReplace` recolors a palette entry, here a texel's base color `(R, G, B)` in 0-255, for a player
+color `c` in 0-255. With the hue `h = c * 360 / 255` degrees, `v = max(R, G, B) / 255` and `m = min(R, G, B) / 255`:
+
+| Hue | Red | Green | Blue |
+| --- | --- | --- | --- |
+| `h < 60` | `v` | `m + h (v - m) / (120 - h)` | `m` |
+| `60 <= h <= 120` | `m + (120 - h)(v - m) / h` | `v` | `m` |
+| `120 < h < 180` | `m` | `v` | `m + (h - 120)(v - m) / (240 - h)` |
+| `180 <= h <= 240` | `m` | `m + (240 - h)(v - m) / (h - 120)` | `v` |
+| `240 < h < 300` | `m + (h - 240)(v - m) / (360 - h)` | `m` | `v` |
+| `300 <= h` | `v` | `m` | `m + (360 - h)(v - m) / (h - 240)` |
+
+Each channel is then multiplied by 255 and truncated toward zero. This is not the HSV hue rotation: a fully saturated
+red texel with `c = 17` (24 degrees) becomes `(255, 63, 0)`, where HSV gives `(255, 102, 0)`. A black texel (`v = 0`)
+has no defined result in GoldSrc; a reader keeps it black.
 
 ## Material extras
 
@@ -164,9 +179,9 @@ scaled texture coordinates (see "Skin variants"): the scale of s and t, also the
 ## Skin variants
 
 With more than one skin family, the document's `KHR_materials_variants` has a variant per family, in family order,
-named `Skin<f>`. A primitive whose families draw it with different materials has a mapping for each family that draws
-its mesh; a family that draws none keeps the primitive's material, and `skinFamilies` tells that GoldSrc leaves the mesh
-out. `TEXCOORD_0` is normalized by the size of the texture the first drawing family draws: a family whose texture
+named `Skin<f>`. A primitive has a mapping for each family that draws it with another material than its own; the other
+families keep the primitive's material. A family that draws no texture for the mesh keeps it too, and `skinFamilies`
+tells that GoldSrc leaves the mesh out. `TEXCOORD_0` is normalized by the size of the texture the first drawing family draws: a family whose texture
 differs in size maps to a copy of its texture's material whose base color texture has `KHR_texture_transform` with the
 scale `(width / drawnWidth, height / drawnHeight)`, width and height being the normalizing texture's.
 

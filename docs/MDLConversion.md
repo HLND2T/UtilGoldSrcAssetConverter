@@ -111,7 +111,8 @@ Primitives use the material of skin family 0; the other families are material va
 GoldSrc's studio renderer remaps textures to a player's top and bottom colors by their names (`DM_Base.bmp`,
 `Remap?_LLL_MMM_HHH.bmp`, `Remapc_LLL_MMM.bmp`; see `GoldSrcRender::ResolveMDLRemapTexture`): the top color gives its
 hue to palette entries `low` to `mid`, the bottom color to entries `mid + 1` to `high` unless `high` is 0, each entry
-keeping its brightness and saturation. The base color image holds the texture's own colors; for such a texture the GLB
+keeping its brightness and saturation (see the schema for the exact formula). The base color image holds the texture's
+own colors; for such a texture the GLB
 also holds a remap mask, one channel at the texture's size, telling for every texel which color remaps it (see
 [GoldSrcStudioExtrasSchema.md](GoldSrcStudioExtrasSchema.md), "Remap mask"). A renderer recolors the base color with
 it, without the original MDL. glTF-Validator reports the mask images, which no texture references, as
@@ -120,9 +121,10 @@ it, without the original MDL. glTF-Validator reports the mask images, which no t
 ## Skin families
 
 Every skin family of a model with more than one is a variant of `KHR_materials_variants`, named `Skin<f>`, variant `f`
-being family `f`. A primitive whose families draw it with different materials maps each family that draws its mesh to
-the material of that family's texture. A family that draws no texture for the mesh, which GoldSrc leaves out, has no
-mapping and keeps the primitive's material, as glTF cannot leave a primitive out; `extras.goldsrc.skinFamilies` tells.
+being family `f`. A primitive maps each family that draws it with another material than its own to the material of
+that family's texture; the other families have no mapping and keep the primitive's material, as `KHR_materials_variants`
+defines. A family that draws no texture for the mesh, which GoldSrc leaves out, keeps it too, as glTF cannot leave a
+primitive out; `extras.goldsrc.skinFamilies` tells.
 
 A family whose texture differs in size from the texture that normalizes the primitive's `TEXCOORD_0` draws a copy of
 its texture's material that samples the base color with `KHR_texture_transform`, scaled by the ratio of the sizes, so

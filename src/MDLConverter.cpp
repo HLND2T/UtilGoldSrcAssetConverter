@@ -96,6 +96,7 @@ constexpr std::uint8_t  s_RemapBottom       = 2;
 constexpr std::uint32_t s_RemapMaskChannels = 1;
 constexpr std::int32_t  s_LastPaletteEntry  = GoldSrcRender::MDLPaletteColors - 1;
 constexpr char          s_RemapMaskSuffix[] = "_remap";
+constexpr std::int32_t  s_RemapWithoutHigh  = 0;
 
 //Skin families as material variants (see SetVariantMappings): the extensions, the family count from which a model has
 //variants, and the name of a family's variant, followed by its index.
@@ -103,6 +104,11 @@ constexpr char          s_MaterialsVariantsExtension[] = "KHR_materials_variants
 constexpr char          s_TextureTransformExtension[]  = "KHR_texture_transform";
 constexpr std::uint32_t s_MinVariantFamilies           = 2;
 constexpr char          s_VariantNamePrefix[]          = "Skin";
+
+//The name of a scaled material (see AddScaledMaterial): its texture's, then this separator and the size that normalizes
+//its texture coordinates, width and height separated by the second.
+constexpr char s_ScaledMaterialSeparator[] = "@";
+constexpr char s_SizeSeparator[]           = "x";
 
 //Normals shorter than this have no direction; they are written as the model's up axis.
 constexpr double  s_MinNormalLength = 1e-6;
@@ -285,7 +291,9 @@ static std::vector<std::uint8_t> MakeRemapMask(const GoldSrcRender::MDLTextureIm
 
     MarkRemapEntries(remap.low, remap.mid, s_RemapTop, entries);
 
-    if (remap.high != 0)
+    const bool bBottomColor = remap.high != s_RemapWithoutHigh;
+
+    if (bBottomColor)
         MarkRemapEntries(remap.mid + 1, remap.high, s_RemapBottom, entries);
 
     std::vector<std::uint8_t> mask;
@@ -317,14 +325,27 @@ static nlohmann::json MakeRemapRecord(const GoldSrcRender::MDLTextureImage& imag
     return record;
 }
 
-//The material of every texture of the texture header, in texture order, and the textures' extras.goldsrc records, and
-//the copies of materials that sample their base color at scaled texture coordinates (see FindFamilyMaterial), by
-//texture and the bits of the scale.
+//A copy of a texture's material that samples its base color at scaled texture coordinates (see AddScaledMaterial): the
+//texture, and the bits of the scale of s and t.
+struct ScaledMaterialKey
+{
+    std::uint32_t texture{};
+    std::uint32_t scaleSBits{};
+    std::uint32_t scaleTBits{};
+
+    bool operator<(const ScaledMaterialKey& other) const
+    {
+        return std::tie(texture, scaleSBits, scaleTBits) < std::tie(other.texture, other.scaleSBits, other.scaleTBits);
+    }
+};
+
+//The material of every texture of the texture header, in texture order, the textures' extras.goldsrc records, and the
+//copies of materials that sample their base color at scaled texture coordinates.
 struct StudioMaterials
 {
-    std::vector<int>                                                       materials;
-    nlohmann::json                                                         textures = nlohmann::json::array();
-    std::map<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>, int> scaledMaterials;
+    std::vector<int>                 materials;
+    nlohmann::json                   textures = nlohmann::json::array();
+    std::map<ScaledMaterialKey, int> scaledMaterials;
 };
 
 //A material per texture: the texture's image, embedded as PNG, as base color; masked textures alpha tested, textures
@@ -498,6 +519,7 @@ static std::int32_t FindDrawnTexture(const MDLModel& model, std::int32_t skinref
     return -1;
 }
 
+//The bits of a float, which tell scales apart exactly (see ScaledMaterialKey).
 static std::uint32_t FloatBits(float value)
 {
     std::uint32_t bits{};
@@ -506,59 +528,60 @@ static std::uint32_t FloatBits(float value)
     return bits;
 }
 
+//Adds the copy of the material of texture that samples its base color at texture coordinates scaled by scaleS and
+//scaleT, with KHR_texture_transform, for texture coordinates normalized by the size of normalized. Returns its index.
+static int AddScaledMaterial(std::uint32_t texture, const GoldSrcRender::MDLTexture& normalized, float scaleS, float scaleT, const StudioMaterials& materials, tinygltf::Model& gltf)
+{
+    tinygltf::Value::Object transform;
+    transform["scale"] = tinygltf::Value(tinygltf::Value::Array{tinygltf::Value(static_cast<double>(scaleS)), tinygltf::Value(static_cast<double>(scaleT))});
+
+    nlohmann::json extras;
+    extras["goldsrc"]["textureIndex"]  = texture;
+    extras["goldsrc"]["texcoordScale"] = {scaleS, scaleT};
+
+    auto scaled = gltf.materials[static_cast<std::size_t>(materials.materials[texture])];
+    scaled.name += s_ScaledMaterialSeparator + std::to_string(normalized.width) + s_SizeSeparator + std::to_string(normalized.height);
+    scaled.pbrMetallicRoughness.baseColorTexture.extensions[s_TextureTransformExtension] = tinygltf::Value(std::move(transform));
+    scaled.extras                                                                        = ToGLTFValue(extras);
+
+    gltf.materials.push_back(std::move(scaled));
+    AddExtensionUsed(gltf, s_TextureTransformExtension);
+
+    return static_cast<int>(gltf.materials.size()) - 1;
+}
+
 //The material that draws texture at texture coordinates normalized by the size of texcoordTexture. GoldSrc normalizes
 //a mesh's texel coordinates by the size of the texture it draws: when the sizes differ, the material is a copy of the
-//texture's that samples its base color at the coordinates scaled by their ratio, with KHR_texture_transform, made once
-//for each texture and scale.
-static int FindFamilyMaterial(const MDLModel& model, std::uint32_t texture, std::uint32_t texcoordTexture, CGLTFDocumentBuilder& document, StudioMaterials& materials)
+//texture's that scales the coordinates by their ratio (see AddScaledMaterial), added once for each texture and scale.
+static int ResolveFamilyMaterial(const MDLModel& model, std::uint32_t texture, std::uint32_t texcoordTexture, CGLTFDocumentBuilder& document, StudioMaterials& materials)
 {
     const auto& drawn      = model.textures[texture];
     const auto& normalized = model.textures[texcoordTexture];
-    const auto  material   = materials.materials[texture];
 
     if (drawn.width == normalized.width && drawn.height == normalized.height)
-        return material;
+        return materials.materials[texture];
 
     const float scaleS = static_cast<float>(normalized.width) / static_cast<float>(drawn.width);
     const float scaleT = static_cast<float>(normalized.height) / static_cast<float>(drawn.height);
 
-    const auto [found, bAdded] = materials.scaledMaterials.emplace(std::make_tuple(texture, FloatBits(scaleS), FloatBits(scaleT)), -1);
+    const auto [found, bAdded] = materials.scaledMaterials.emplace(ScaledMaterialKey{texture, FloatBits(scaleS), FloatBits(scaleT)}, -1);
 
     if (bAdded)
-    {
-        auto& gltf = document.GetModel();
-
-        tinygltf::Value::Object transform;
-        transform["scale"] = tinygltf::Value(tinygltf::Value::Array{tinygltf::Value(static_cast<double>(scaleS)), tinygltf::Value(static_cast<double>(scaleT))});
-
-        nlohmann::json extras;
-        extras["goldsrc"]["textureIndex"]  = texture;
-        extras["goldsrc"]["texcoordScale"] = {scaleS, scaleT};
-
-        auto scaled = gltf.materials[static_cast<std::size_t>(material)];
-        scaled.name += "@" + std::to_string(normalized.width) + "x" + std::to_string(normalized.height);
-        scaled.pbrMetallicRoughness.baseColorTexture.extensions[s_TextureTransformExtension] = tinygltf::Value(std::move(transform));
-        scaled.extras                                                                        = ToGLTFValue(extras);
-
-        gltf.materials.push_back(std::move(scaled));
-        AddExtensionUsed(gltf, s_TextureTransformExtension);
-
-        found->second = static_cast<int>(gltf.materials.size()) - 1;
-    }
+        found->second = AddScaledMaterial(texture, normalized, scaleS, scaleT, materials, document.GetModel());
 
     return found->second;
 }
 
-//The KHR_materials_variants mappings of a primitive, variant f being skin family f (see AddSkinVariants): the material
-//of every family that draws its mesh, written when a family draws it with another material than its own. A family that
-//draws no texture for the mesh, which GoldSrc then leaves out, has no mapping and keeps the primitive's material, as
-//glTF cannot leave a primitive out; extras.goldsrc.skinFamilies tells.
-static void SetVariantMappings(const MDLModel& model, const StudioPrimitive& primitive, CGLTFDocumentBuilder& document, StudioMaterials& materials, tinygltf::Primitive& gltfPrimitive)
+//The skin families that draw a primitive with another material than its own, by material: variant f is skin family f
+//(see AddSkinVariants). Families that draw its own material, and families that draw no texture for its mesh, which
+//GoldSrc then leaves out, are left out: their variants keep the primitive's material, as glTF cannot leave a primitive
+//out; extras.goldsrc.skinFamilies tells.
+static std::map<int, std::vector<std::uint32_t>> CollectFamilyMaterials(const MDLModel& model, const StudioPrimitive& primitive, CGLTFDocumentBuilder& document, StudioMaterials& materials)
 {
+    std::map<int, std::vector<std::uint32_t>> skinsByMaterial;
+
     const auto families  = CountSkinFamilies(model);
     const bool bVariants = families >= s_MinVariantFamilies && primitive.texcoordTexture >= 0;
-
-    std::map<int, tinygltf::Value::Array> variants;
 
     if (bVariants)
     {
@@ -566,30 +589,37 @@ static void SetVariantMappings(const MDLModel& model, const StudioPrimitive& pri
 
         for (std::uint32_t skin = 0; skin < families; ++skin)
         {
-            const auto texture = GoldSrcRender::ResolveMDLTexture(model, skin, primitive.skinRef);
+            const auto texture  = GoldSrcRender::ResolveMDLTexture(model, skin, primitive.skinRef);
+            const auto material = texture >= 0 ? ResolveFamilyMaterial(model, static_cast<std::uint32_t>(texture), texcoordTexture, document, materials) : primitive.material;
 
-            if (texture >= 0)
-            {
-                const auto material = FindFamilyMaterial(model, static_cast<std::uint32_t>(texture), texcoordTexture, document, materials);
-
-                variants[material].push_back(tinygltf::Value(static_cast<int>(skin)));
-            }
+            if (material != primitive.material)
+                skinsByMaterial[material].push_back(skin);
         }
     }
 
-    const auto IsOtherMaterial = [&primitive](const auto& mapping) {
-        return mapping.first != primitive.material;
-    };
+    return skinsByMaterial;
+}
 
-    if (std::any_of(variants.begin(), variants.end(), IsOtherMaterial))
+//Writes the KHR_materials_variants mappings of a primitive: a mapping per material its families draw it with, other
+//than its own (see CollectFamilyMaterials), none when there is none.
+static void SetVariantMappings(const MDLModel& model, const StudioPrimitive& primitive, CGLTFDocumentBuilder& document, StudioMaterials& materials, tinygltf::Primitive& gltfPrimitive)
+{
+    const auto skinsByMaterial = CollectFamilyMaterials(model, primitive, document, materials);
+
+    if (!skinsByMaterial.empty())
     {
         tinygltf::Value::Array mappings;
 
-        for (auto& [material, skins] : variants)
+        for (const auto& [material, skins] : skinsByMaterial)
         {
+            tinygltf::Value::Array variants;
+
+            for (const auto skin : skins)
+                variants.push_back(tinygltf::Value(static_cast<int>(skin)));
+
             tinygltf::Value::Object mapping;
             mapping["material"] = tinygltf::Value(material);
-            mapping["variants"] = tinygltf::Value(std::move(skins));
+            mapping["variants"] = tinygltf::Value(std::move(variants));
 
             mappings.push_back(tinygltf::Value(std::move(mapping)));
         }
