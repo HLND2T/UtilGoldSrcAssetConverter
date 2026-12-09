@@ -1,10 +1,12 @@
 #include "MDLMaterialFile.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstring>
+#include <iterator>
+#include <limits>
 #include <map>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace GoldSrcAssetConverter
 {
@@ -12,17 +14,9 @@ using GoldSrcRender::StudioMaterialDiagnostic;
 using GoldSrcRender::StudioMaterialImage;
 using GoldSrcRender::StudioMaterialIssue;
 
-//Paths are given to the file reader with '/' separators (see IConversionFileReader).
-constexpr char s_PathSeparator        = '/';
-constexpr char s_WindowsPathSeparator = '\\';
-
 //Extensions of the images the converter decodes (see DecodeImage). GoldSrc's texture loader reads more formats, such as
 //DDS, KTX and those FreeImage reads.
 constexpr const char* s_DecodedImageExtensions[] = {".tga", ".png", ".bmp", ".jpg", ".jpeg"};
-
-//The keys of a studio_texture entity naming its images, in StudioMaterialImage order, for diagnostics.
-constexpr const char* s_ImageKeys[] = {"replacetexture", "normaltexture", "parallaxtexture", "speculartexture"};
-static_assert(std::size(s_ImageKeys) == GoldSrcRender::StudioMaterialImageCount, "a key per image");
 
 static const char* GetIssueText(StudioMaterialIssue issue)
 {
@@ -60,20 +54,13 @@ static void ReportMaterialDiagnostics(const std::vector<StudioMaterialDiagnostic
     }
 }
 
-static bool HasExtension(const std::string& path, const char* szExtension)
+static bool IsDecodedImage(const std::string& path)
 {
-    const auto length = std::strlen(szExtension);
-
-    const auto IsSameLetter = [](char a, char b) {
-        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    const auto HasDecodedExtension = [&path](const char* szExtension) {
+        return HasExtensionIgnoringCase(path, szExtension);
     };
 
-    return path.size() > length && std::equal(szExtension, szExtension + length, path.end() - static_cast<std::ptrdiff_t>(length), IsSameLetter);
-}
-
-static bool IsUnsupportedImage(const std::string& path)
-{
-    return std::none_of(std::begin(s_DecodedImageExtensions), std::end(s_DecodedImageExtensions), [&path](const char* szExtension) { return HasExtension(path, szExtension); });
+    return std::any_of(std::begin(s_DecodedImageExtensions), std::end(s_DecodedImageExtensions), HasDecodedExtension);
 }
 
 //Loads the images of a material file through the request's file reader, reading each path once and recording every
@@ -95,26 +82,22 @@ public:
 
         for (auto path : GoldSrcRender::ListStudioMaterialImagePaths(request.value))
         {
-            std::replace(path.begin(), path.end(), s_WindowsPathSeparator, s_PathSeparator);
+            std::replace(path.begin(), path.end(), WindowsPathSeparator, PathSeparator);
 
-            const auto& file = Read(path);
+            const auto& file = FindOrReadFile(path);
 
-            if (!file.bFound)
-                continue;
-
-            if (file.bUnsupported)
+            switch (file.state)
             {
-                m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnsupportedMaterialImage, source + ": " + path + " is in a format the converter does not decode");
-                return false;
-            }
-
-            if (file.bDecoded)
-            {
-                loaded.path    = path;
-                loaded.bMipmap = request.bMipmap;
-                loaded.image   = file.image;
-
-                return true;
+                case ImageFileState::Missing:
+                case ImageFileState::Undecodable: continue;
+                case ImageFileState::Unsupported:
+                    m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnsupportedMaterialImage, source + ": " + path + " is in a format the converter does not decode");
+                    return false;
+                case ImageFileState::Decoded:
+                    loaded.path    = path;
+                    loaded.bMipmap = request.bMipmap;
+                    loaded.image   = file.image;
+                    return true;
             }
         }
 
@@ -124,15 +107,25 @@ public:
     }
 
 private:
-    struct ImageFile
+    //What a path gives: no file, a file of a format the converter does not decode, one that does not decode, or an
+    //image.
+    enum class ImageFileState
     {
-        bool         bFound{};
-        bool         bUnsupported{};
-        bool         bDecoded{};
-        DecodedImage image;
+        Missing,
+        Unsupported,
+        Undecodable,
+        Decoded
     };
 
-    const ImageFile& Read(const std::string& path)
+    struct ImageFile
+    {
+        ImageFileState state{ImageFileState::Missing};
+        DecodedImage   image;
+    };
+
+    //The file at path, read and decoded the first time it is asked for, when it is also recorded as a dependency. A
+    //file larger than the address space, which no reader can hand over, counts as missing.
+    const ImageFile& FindOrReadFile(const std::string& path)
     {
         const auto [found, bAdded] = m_Files.emplace(path, ImageFile());
         auto& file                 = found->second;
@@ -143,16 +136,21 @@ private:
         const std::uint8_t* pData{};
         std::uint64_t       bytes{};
 
-        file.bFound = m_pReader && m_pReader->ReadFile(path.c_str(), &pData, &bytes) && (pData || !bytes);
+        const bool bFound = m_pReader && m_pReader->ReadFile(path.c_str(), &pData, &bytes) && (pData || !bytes) && bytes <= std::numeric_limits<std::size_t>::max();
 
         StudioMaterialDependency dependency;
         dependency.path = path;
 
-        if (file.bFound)
+        if (bFound)
         {
-            dependency.sha256 = HashBytes(pData, static_cast<std::size_t>(bytes));
-            file.bUnsupported = IsUnsupportedImage(path);
-            file.bDecoded     = !file.bUnsupported && DecodeImage(pData, static_cast<std::size_t>(bytes), file.image);
+            const auto size = static_cast<std::size_t>(bytes);
+
+            dependency.sha256 = HashBytes(pData, size);
+
+            if (!IsDecodedImage(path))
+                file.state = ImageFileState::Unsupported;
+            else
+                file.state = DecodeImage(pData, size, file.image) ? ImageFileState::Decoded : ImageFileState::Undecodable;
         }
 
         m_Dependencies.push_back(std::move(dependency));
@@ -166,7 +164,8 @@ private:
     std::map<std::string, ImageFile>       m_Files;
 };
 
-void LoadStudioMaterialFile(const MDLConversionRequestView& request, const GoldSrcRender::MDLAssetView& asset, const GoldSrcRender::MDLModel& model, const std::string& materialFilePath, CConversionDiagnostics& diagnostics, StudioMaterialFileData& data)
+//What a model sets without a material file: every texture's flags and every bone's flags as its files give them.
+static void SetModelDefaults(const GoldSrcRender::MDLModel& model, StudioMaterialFileData& data)
 {
     data           = {};
     data.boneFlags = model.boneFlags;
@@ -178,12 +177,12 @@ void LoadStudioMaterialFile(const MDLConversionRequestView& request, const GoldS
 
         data.textures.push_back(std::move(material));
     }
+}
 
-    if (!request.pMaterialFile)
-        return;
-
-    data.hash = HashBytes(request.pMaterialFile, request.materialFileBytes);
-
+//Reads the material file of request and resolves it against the files of asset into applied, reporting every problem.
+//False when GoldSrc ignores the file: a syntax error, or values that are not finite.
+static bool ReadMaterialFile(const MDLConversionRequestView& request, const GoldSrcRender::MDLAssetView& asset, const std::string& materialFilePath, CConversionDiagnostics& diagnostics, GoldSrcRender::StudioMaterialFileModel& applied)
+{
     //The engine reads the file as text, which ends at its first null byte.
     const auto* pText = reinterpret_cast<const char*>(request.pMaterialFile);
     const auto  text  = std::string(pText, std::find(pText, pText + request.materialFileBytes, '\0'));
@@ -194,18 +193,52 @@ void LoadStudioMaterialFile(const MDLConversionRequestView& request, const GoldS
     ReportMaterialDiagnostics(file.diagnostics, materialFilePath, diagnostics);
 
     if (!bParsed)
-        return;
+        return false;
 
-    GoldSrcRender::StudioMaterialFileModel applied;
-    const bool                             bApplied = GoldSrcRender::Succeeded(GoldSrcRender::ApplyStudioMaterialFile(file, asset, applied));
+    const bool bApplied = GoldSrcRender::Succeeded(GoldSrcRender::ApplyStudioMaterialFile(file, asset, applied));
 
     ReportMaterialDiagnostics(applied.diagnostics, materialFilePath, diagnostics);
 
     if (!bApplied)
-    {
         diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidMaterialFile, materialFilePath + ": values that are not finite, the file sets nothing");
-        return;
+
+    return bApplied;
+}
+
+//Loads the images a texture's entities request into material, by kind: the last request that loads is used, as
+//GoldSrc keeps the earlier image when a later one fails to load.
+static void LoadTextureImages(const GoldSrcRender::StudioMaterialFileTexture& texture, const std::string& textureName, CMaterialImageLoader& loader, StudioTextureMaterialFile& material)
+{
+    for (std::uint32_t kind = 0; kind < GoldSrcRender::StudioMaterialImageCount; ++kind)
+    {
+        const auto& requests = texture.images[kind];
+
+        for (auto itor = requests.rbegin(); itor != requests.rend(); ++itor)
+        {
+            StudioMaterialImageFile loaded;
+
+            if (loader.Load(*itor, StudioMaterialImageKeys[kind], textureName, loaded))
+            {
+                material.images[kind] = std::move(loaded);
+                break;
+            }
+        }
     }
+}
+
+void LoadStudioMaterialFile(const MDLConversionRequestView& request, const GoldSrcRender::MDLAssetView& asset, const GoldSrcRender::MDLModel& model, const std::string& materialFilePath, CConversionDiagnostics& diagnostics, StudioMaterialFileData& data)
+{
+    SetModelDefaults(model, data);
+
+    if (!request.pMaterialFile)
+        return;
+
+    data.hash = HashBytes(request.pMaterialFile, request.materialFileBytes);
+
+    GoldSrcRender::StudioMaterialFileModel applied;
+
+    if (!ReadMaterialFile(request, asset, materialFilePath, diagnostics, applied))
+        return;
 
     data.bApplied        = true;
     data.extraModelFlags = applied.extraModelFlags;
@@ -223,24 +256,7 @@ void LoadStudioMaterialFile(const MDLConversionRequestView& request, const GoldS
         material.bBaseSpecular = texture.bBaseSpecular;
         material.baseSpecular  = texture.baseSpecular;
 
-        const auto& name = model.textures[texture.textureIndex].name;
-
-        for (std::uint32_t kind = 0; kind < GoldSrcRender::StudioMaterialImageCount; ++kind)
-        {
-            const auto& requests = texture.images[kind];
-
-            //The last request that loads is used: GoldSrc keeps the earlier image when a later one fails to load.
-            for (auto itor = requests.rbegin(); itor != requests.rend(); ++itor)
-            {
-                StudioMaterialImageFile loaded;
-
-                if (loader.Load(*itor, s_ImageKeys[kind], name, loaded))
-                {
-                    material.images[kind] = std::move(loaded);
-                    break;
-                }
-            }
-        }
+        LoadTextureImages(texture, model.textures[texture.textureIndex].name, loader, material);
     }
 }
 } // namespace GoldSrcAssetConverter

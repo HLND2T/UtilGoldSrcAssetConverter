@@ -31,7 +31,7 @@ constexpr std::uint32_t RenderManifestSchemaVersion = 2;
 constexpr std::uint32_t StudioConverterVersion = 3;
 
 //Version of the studio extras.goldsrc schema (docs/GoldSrcStudioExtrasSchema.md).
-constexpr std::uint32_t StudioExtrasSchemaVersion = 1;
+constexpr std::uint32_t StudioExtrasSchemaVersion = 2;
 
 //Version of the studio package manifest <name>.manifest.json (docs/GoldSrcStudioExtrasSchema.md, "Manifest").
 constexpr std::uint32_t StudioManifestSchemaVersion = 1;

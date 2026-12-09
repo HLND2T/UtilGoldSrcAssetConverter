@@ -1,6 +1,8 @@
 #include "ConversionCommon.h"
 #include "SHA256.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 
 namespace GoldSrcAssetConverter
@@ -141,5 +143,13 @@ std::string MakeFloatBitsKey(float value)
     char szBits[sizeof(bits) * 2 + 1]{};
     std::snprintf(szBits, sizeof(szBits), "%08x", bits);
     return szBits;
+}
+bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension)
+{
+    const auto IsSameLetter = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+
+    return path.size() > extension.size() && std::equal(extension.begin(), extension.end(), path.end() - static_cast<std::ptrdiff_t>(extension.size()), IsSameLetter);
 }
 } // namespace GoldSrcAssetConverter

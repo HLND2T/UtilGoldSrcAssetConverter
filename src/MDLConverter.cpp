@@ -5,6 +5,7 @@
 #include "CoordinateConverter.h"
 #include "GLTFDocumentBuilder.h"
 #include "GoldSrcAssetConverterCore.h"
+#include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMDL.h"
 #include "MDLMaterialFile.h"
 #include "PNGEncoder.h"
@@ -21,6 +22,7 @@
 #include <locale>
 #include <map>
 #include <new>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -34,15 +36,12 @@ using GoldSrcRender::MDLSkeleton;
 using GoldSrcRender::Vector2;
 using GoldSrcRender::Vector3;
 
-//Paths of a package (see MakeStudioPackagePaths): the extension of a studio model and of the package's files, the
-//separators a source model path may use and the characters no path component may hold, as Windows file names forbid
-//them.
+//Paths of a package (see MakeStudioPackagePaths): the extension of a studio model and of the package's files, and the
+//characters no path component may hold, as Windows file names forbid them.
 constexpr char        s_ModelExtension[]           = ".mdl";
 constexpr char        s_ManifestExtension[]        = ".manifest.json";
 constexpr char        s_RenderAssetExtension[]     = ".glb";
 constexpr char        s_MaterialFileSuffix[]       = "_external.txt";
-constexpr char        s_PathSeparator              = '/';
-constexpr char        s_WindowsPathSeparator       = '\\';
 constexpr char        s_ReservedPathCharacters[]   = "<>:\"|?*";
 constexpr char        s_TrimmedPathEndCharacters[] = ". ";
 constexpr std::size_t s_ModelExtensionLength       = sizeof(s_ModelExtension) - 1;
@@ -161,26 +160,18 @@ static bool IsValidPathComponent(const std::string& component)
         !IsReservedDeviceName(component);
 }
 
-static bool HasModelExtension(const std::string& fileName)
-{
-    if (fileName.size() <= s_ModelExtensionLength)
-        return false;
-
-    return std::equal(s_ModelExtension, s_ModelExtension + s_ModelExtensionLength, fileName.end() - s_ModelExtensionLength, IsSameLetter);
-}
-
 //The paths of the package of a studio model at szSourceModelPath (see MDLConversionRequestView): the render asset
 //<directory>/<name>/<name>.glb and the manifest <directory>/<name>.manifest.json. False for a path that cannot name one.
 static bool MakeStudioPackagePaths(const char* szSourceModelPath, StudioPackagePaths& paths)
 {
     std::string path = szSourceModelPath;
-    std::replace(path.begin(), path.end(), s_WindowsPathSeparator, s_PathSeparator);
+    std::replace(path.begin(), path.end(), WindowsPathSeparator, PathSeparator);
 
     std::vector<std::string> components;
 
     for (std::size_t start = 0;;)
     {
-        const auto end = path.find(s_PathSeparator, start);
+        const auto end = path.find(PathSeparator, start);
 
         components.push_back(path.substr(start, end == std::string::npos ? std::string::npos : end - start));
 
@@ -192,7 +183,7 @@ static bool MakeStudioPackagePaths(const char* szSourceModelPath, StudioPackageP
 
     const auto& fileName = components.back();
 
-    if (!std::all_of(components.begin(), components.end(), IsValidPathComponent) || !HasModelExtension(fileName))
+    if (!std::all_of(components.begin(), components.end(), IsValidPathComponent) || !HasExtensionIgnoringCase(fileName, s_ModelExtension))
         return false;
 
     const auto name      = fileName.substr(0, fileName.size() - s_ModelExtensionLength);
@@ -204,7 +195,7 @@ static bool MakeStudioPackagePaths(const char* szSourceModelPath, StudioPackageP
     paths.sourceModel     = path;
     paths.materialFile    = path.substr(0, path.size() - s_ModelExtensionLength) + s_MaterialFileSuffix;
     paths.name            = name;
-    paths.renderAsset     = name + s_PathSeparator + name + s_RenderAssetExtension;
+    paths.renderAsset     = name + PathSeparator + name + s_RenderAssetExtension;
     paths.renderAssetPath = directory + paths.renderAsset;
     paths.manifestPath    = directory + name + s_ManifestExtension;
 
@@ -334,14 +325,16 @@ static nlohmann::json MakeRemapRecord(const GoldSrcRender::MDLTextureImage& imag
     return record;
 }
 
-//A texture of a material: the glTF texture it samples (-1 for none, as for parallax and specular maps, which glTF has no
-//slot for) and its image (-1 for none), and the extent in texels its image spans, by which GoldSrc normalizes the texel
-//coordinates it samples the image at.
+//A texture of a material: the glTF texture it samples (-1 for none, as for parallax and specular maps, which glTF has
+//no slot for), its image (-1 for none), the extent in texels its image spans, by which GoldSrc normalizes the texel
+//coordinates it samples the image at, and the offset it adds to those normalized coordinates, which picks a column of a
+//"Packed_" texture (see SetPackedMaps).
 struct StudioMap
 {
     int     texture{-1};
     int     image{-1};
     Vector2 size;
+    Vector2 offset;
 };
 
 //How a texture of the texture header is drawn: its flags, as the material file leaves them, its maps, and its base
@@ -385,8 +378,9 @@ struct StudioMaterials
     int                                unmipmappedSampler{-1};
 };
 
-//GoldSrc repeats studio textures and mipmaps them unless they have MDLTextureNoMips.
-static int GetSampler(bool bMipmapped, CGLTFDocumentBuilder& document, StudioMaterials& materials)
+//The sampler of mipmapped or unmipmapped images, added the first time it is asked for. GoldSrc repeats studio textures
+//and mipmaps them unless they have MDLTextureNoMips.
+static int GetOrAddSampler(bool bMipmapped, CGLTFDocumentBuilder& document, StudioMaterials& materials)
 {
     auto& sampler = bMipmapped ? materials.mipmappedSampler : materials.unmipmappedSampler;
 
@@ -396,13 +390,12 @@ static int GetSampler(bool bMipmapped, CGLTFDocumentBuilder& document, StudioMat
     return sampler;
 }
 
-//An RGBA8 image of the material of a texture, with the extent in texels it spans (see StudioMap) and whether it is
-//mipmapped.
+//An embedded image a map samples, with the extent in texels it spans (see StudioMap) and whether it is mipmapped.
 struct StudioMapImage
 {
-    const DecodedImage* pImage{};
-    Vector2             size;
-    bool                bMipmapped{};
+    int     image{-1};
+    Vector2 size;
+    bool    bMipmapped{};
 };
 
 //Embeds image as a PNG image named name. Returns its index.
@@ -416,37 +409,23 @@ static int AddRGBAImage(const DecodedImage& image, const std::string& name, CGLT
     return document.AddPNGImage(name, std::move(png));
 }
 
-//The map of an embedded image; with a texture for the base color and normal maps (bTexture).
-static StudioMap MakeMap(int image, const StudioMapImage& source, bool bTexture, const std::string& name, CGLTFDocumentBuilder& document, StudioMaterials& materials)
+//The map of an image that glTF has no texture slot for (see StudioMap).
+static StudioMap MakeImageMap(const StudioMapImage& source)
 {
     StudioMap map;
-    map.image = image;
+    map.image = source.image;
     map.size  = source.size;
-
-    if (bTexture)
-        map.texture = document.AddTexture(image, GetSampler(source.bMipmapped, document, materials), name);
 
     return map;
 }
 
-//The image of column column of an image of count columns side by side.
-static DecodedImage CropColumn(const DecodedImage& image, std::uint32_t column, std::uint32_t count)
+//The map of an image that glTF samples, through a texture named name.
+static StudioMap MakeTextureMap(const StudioMapImage& source, const std::string& name, CGLTFDocumentBuilder& document, StudioMaterials& materials)
 {
-    DecodedImage cropped;
-    cropped.width  = image.width / count;
-    cropped.height = image.height;
+    auto map    = MakeImageMap(source);
+    map.texture = document.AddTexture(source.image, GetOrAddSampler(source.bMipmapped, document, materials), name);
 
-    const std::size_t rowBytes    = std::size_t(image.width) * GoldSrcRender::RGBABytes;
-    const std::size_t columnBytes = std::size_t(cropped.width) * GoldSrcRender::RGBABytes;
-
-    for (std::uint32_t row = 0; row < image.height; ++row)
-    {
-        const auto* pRow = image.texels.data() + row * rowBytes + column * columnBytes;
-
-        cropped.texels.insert(cropped.texels.end(), pRow, pRow + columnBytes);
-    }
-
-    return cropped;
+    return map;
 }
 
 //The extent in texels a replacement image of replacementSize texels spans, for a texture of size texels and a replace
@@ -463,6 +442,17 @@ static float GetReplacedSize(float size, float replacementSize, float scale)
     return size;
 }
 
+//Whether texture coordinates normalized by a replaced extent, and their ratios to those of the other maps, stay finite:
+//texel coordinates are 16-bit numbers and images at most GoldSrcRender::MaxTextureDimension texels wide, so extents
+//from its inverse to its square keep every such value far from the largest float. False for NaN.
+constexpr float s_MinReplacedExtent = 1.0f / GoldSrcRender::MaxTextureDimension;
+constexpr float s_MaxReplacedExtent = static_cast<float>(GoldSrcRender::MaxTextureDimension) * GoldSrcRender::MaxTextureDimension;
+
+static bool IsUsableExtent(float extent)
+{
+    return extent >= s_MinReplacedExtent && extent <= s_MaxReplacedExtent;
+}
+
 //The material file's image of kind for a texture, null when none loaded.
 static const StudioMaterialImageFile* FindFileImage(const StudioTextureMaterialFile& file, GoldSrcRender::StudioMaterialImage kind)
 {
@@ -471,30 +461,38 @@ static const StudioMaterialImageFile* FindFileImage(const StudioTextureMaterialF
     return image ? &*image : nullptr;
 }
 
-//The image suffixes of the images a material file names, in StudioMaterialImage order, and the keys naming them.
+//The suffixes of the names of the images a material file names, in StudioMaterialImage order.
 constexpr const char* s_FileImageSuffixes[] = {"_replace", "_normal", "_parallax", "_specular"};
-constexpr const char* s_FileImageKeys[]     = {"replacetexture", "normaltexture", "parallaxtexture", "speculartexture"};
-static_assert(std::size(s_FileImageSuffixes) == GoldSrcRender::StudioMaterialImageCount && std::size(s_FileImageKeys) == GoldSrcRender::StudioMaterialImageCount, "a suffix and a key per image");
+static_assert(std::size(s_FileImageSuffixes) == GoldSrcRender::StudioMaterialImageCount, "a suffix per image");
 
-//The suffix of the image of a column of a "Packed_" texture, followed by its index.
-constexpr char s_ColumnSuffix[] = "_column";
+//The indices of the embedded images of a texture's material file, in StudioMaterialImage order, -1 for none.
+using StudioFileImages = std::array<int, GoldSrcRender::StudioMaterialImageCount>;
 
-//Embeds every image the material file loaded for a texture, records what it sets in record's materialFile and returns
-//the images' indices, -1 for the images that did not load. Nothing for a texture the file does not name.
-static std::array<int, GoldSrcRender::StudioMaterialImageCount> AddFileImages(const StudioTextureMaterialFile& file, const std::string& name, CGLTFDocumentBuilder& document, nlohmann::json& record)
+//Embeds every image the material file loaded for a texture named name.
+static StudioFileImages AddFileImages(const StudioTextureMaterialFile& file, const std::string& name, CGLTFDocumentBuilder& document)
 {
-    std::array<int, GoldSrcRender::StudioMaterialImageCount> images;
+    StudioFileImages images;
     images.fill(-1);
 
-    if (!file.bNamed)
-        return images;
+    for (std::size_t kind = 0; kind < images.size(); ++kind)
+    {
+        if (const auto& loaded = file.images[kind])
+            images[kind] = AddRGBAImage(loaded->image, name + s_FileImageSuffixes[kind], document);
+    }
 
-    nlohmann::json fileRecord;
-    fileRecord["flags"]        = file.flags;
-    fileRecord["replaceScale"] = {file.replaceScale.x, file.replaceScale.y};
+    return images;
+}
+
+//extras.goldsrc record of what the material file sets for a texture it names: its flags, replace scale, base specular
+//and the images, by key, with the path each was read from, decoded as Latin-1 and marked when it is not UTF-8.
+static nlohmann::json MakeTextureFileRecord(const StudioTextureMaterialFile& file, const StudioFileImages& images)
+{
+    nlohmann::json record;
+    record["flags"]        = file.flags;
+    record["replaceScale"] = {file.replaceScale.x, file.replaceScale.y};
 
     if (file.bBaseSpecular)
-        fileRecord["baseSpecular"] = {file.baseSpecular.x, file.baseSpecular.y};
+        record["baseSpecular"] = {file.baseSpecular.x, file.baseSpecular.y};
 
     nlohmann::json imageRecords = nlohmann::json::object();
 
@@ -505,102 +503,174 @@ static std::array<int, GoldSrcRender::StudioMaterialImageCount> AddFileImages(co
         if (!loaded)
             continue;
 
-        images[kind] = AddRGBAImage(loaded->image, name + s_FileImageSuffixes[kind], document);
-
+        bool           bLatin1{};
         nlohmann::json imageRecord;
-        imageRecord["path"]  = loaded->path;
+        imageRecord["path"]  = MakeJSONString(loaded->path, bLatin1);
         imageRecord["image"] = images[kind];
 
-        imageRecords[s_FileImageKeys[kind]] = std::move(imageRecord);
+        if (bLatin1)
+            imageRecord["pathLatin1"] = true;
+
+        imageRecords[StudioMaterialImageKeys[kind]] = std::move(imageRecord);
     }
 
-    fileRecord["images"]   = std::move(imageRecords);
-    record["materialFile"] = std::move(fileRecord);
+    record["images"] = std::move(imageRecords);
 
-    return images;
+    return record;
 }
 
-//The maps of a texture of the texture header (see StudioTextureMaterial). The base color is the material file's
-//replacement, spanning the size its replace scale gives, else the texture's own image, which image holds. A "Packed_"
-//texture splits that image into its columns (see GoldSrcRender::MDLPackedTexture), each spanning its share of the size:
-//GoldSrc samples column i at the texture coordinates plus i / count, so the base color is the diffuse column, or the
-//first column without one, and the normal, parallax and specular columns replace the material file's images. The
-//other maps are the material file's images, spanning the size of the whole base color image, as GoldSrc samples them at
-//the coordinates normalized by it.
-static void AddTextureMaps(std::uint32_t index, const GoldSrcRender::MDLTexture& texture, const StudioTextureMaterialFile& file, const DecodedImage& image, int imageIndex, const std::string& name, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials, StudioTextureMaterial& drawn, nlohmann::json& record)
+//What a texture's maps are made of (see AddTextureMaps): its index and entry of the texture header, what the material
+//file sets for it, its own image embedded, the material file's images embedded, and its name.
+struct StudioTextureSources
+{
+    std::uint32_t                    index{};
+    const GoldSrcRender::MDLTexture* pTexture{};
+    const StudioTextureMaterialFile* pFile{};
+    int                              ownImage{-1};
+    StudioFileImages                 fileImages{};
+    std::string                      name;
+};
+
+//The image a texture's base color map samples: the material file's replacement, spanning the size its replace scale
+//gives (see GetReplacedSize), else the texture's own image, mipmapped as the flags of its file say, since the engine
+//uploads it before reading the material file. A replaced size that is no usable extent (see IsUsableExtent) is
+//reported, and the replacement spans the texture's size.
+static StudioMapImage GetBaseImage(const StudioTextureSources& sources, CConversionDiagnostics& diagnostics)
+{
+    const auto& texture = *sources.pTexture;
+    const auto& file    = *sources.pFile;
+
+    const Vector2 textureSize{static_cast<float>(texture.width), static_cast<float>(texture.height)};
+    const auto*   pReplace = FindFileImage(file, GoldSrcRender::StudioMaterialImage::Replace);
+
+    if (!pReplace)
+        return {sources.ownImage, textureSize, !(texture.flags & GoldSrcRender::MDLTextureNoMips)};
+
+    const auto&   replacement = pReplace->image;
+    const Vector2 replacedSize{GetReplacedSize(textureSize.x, static_cast<float>(replacement.width), file.replaceScale.x), GetReplacedSize(textureSize.y, static_cast<float>(replacement.height), file.replaceScale.y)};
+
+    StudioMapImage base{sources.fileImages[static_cast<std::size_t>(GoldSrcRender::StudioMaterialImage::Replace)], replacedSize, pReplace->bMipmap};
+
+    if (!IsUsableExtent(replacedSize.x) || !IsUsableExtent(replacedSize.y))
+    {
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidMaterialFile,
+                           "texture " + std::to_string(sources.index) + ": its replace scale makes its replacement span " + std::to_string(replacedSize.x) + " x " + std::to_string(replacedSize.y) +
+                               " texels, which leaves its texture coordinates no finite value; the replacement spans the texture's size");
+        base.size = textureSize;
+    }
+
+    return base;
+}
+
+//The offset of column column of a "Packed_" texture of count columns: GoldSrc samples it at the texture coordinates
+//plus column / count.
+static Vector2 GetColumnOffset(std::int32_t column, std::uint32_t count)
+{
+    return {static_cast<float>(column) / static_cast<float>(count), 0};
+}
+
+//The names of the images of a "Packed_" texture, for diagnostics, in the order of the indices CheckPackedColumns reads.
+constexpr const char* s_PackedImageNames[] = {"diffuse", "normal", "parallax", "specular"};
+
+//Reports every image of a "Packed_" texture whose column is not below the count: GoldSrc samples it past the last
+//column, where the repeating sampler wraps around to another one.
+static void CheckPackedColumns(std::uint32_t index, const GoldSrcRender::MDLPackedTexture& packed, CConversionDiagnostics& diagnostics)
+{
+    const std::int32_t columns[] = {packed.diffuse, packed.normal, packed.parallax, packed.specular};
+    static_assert(std::size(columns) == std::size(s_PackedImageNames), "a name per image");
+
+    for (std::size_t i = 0; i < std::size(columns); ++i)
+    {
+        if (columns[i] >= static_cast<std::int32_t>(packed.count))
+        {
+            diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidPackedTexture,
+                               "texture " + std::to_string(index) + ": its " + s_PackedImageNames[i] + " image is column " + std::to_string(columns[i]) + " of " + std::to_string(packed.count) +
+                                   ", past the last one; it is sampled wrapped around, as GoldSrc samples it");
+        }
+    }
+}
+
+//The maps of a "Packed_" texture (see GoldSrcRender::MDLPackedTexture), whose base color image holds count columns
+//side by side: GoldSrc samples the whole image at the texture coordinates plus column / count, so every map samples it
+//offset to its column. The base color map samples the diffuse column, the first without one; the normal, parallax and
+//specular columns replace the material file's images. The image stays whole, so that filtering and mipmapping match
+//GoldSrc's, which samples across the columns' borders.
+static void SetPackedMaps(const GoldSrcRender::MDLPackedTexture& packed, const StudioMapImage& base, StudioTextureMaterial& textureMaterial)
+{
+    if (packed.diffuse >= 0)
+        textureMaterial.baseColor.offset = GetColumnOffset(packed.diffuse, packed.count);
+
+    //A map of the whole base color image, offset to column.
+    const auto ColumnMap = [&](std::int32_t column, const StudioMap& map) {
+        auto columnMap   = map;
+        columnMap.offset = GetColumnOffset(column, packed.count);
+
+        return columnMap;
+    };
+
+    if (packed.normal >= 0)
+        textureMaterial.normal = ColumnMap(packed.normal, textureMaterial.baseColor);
+
+    if (packed.parallax >= 0)
+        textureMaterial.parallax = ColumnMap(packed.parallax, MakeImageMap(base));
+
+    if (packed.specular >= 0)
+        textureMaterial.specular = ColumnMap(packed.specular, MakeImageMap(base));
+}
+
+//extras.goldsrc record of a "Packed_" texture: its column count and the column of each image, -1 for none.
+static nlohmann::json MakePackedRecord(const GoldSrcRender::MDLPackedTexture& packed)
+{
+    nlohmann::json record;
+    record["count"]    = packed.count;
+    record["diffuse"]  = packed.diffuse;
+    record["normal"]   = packed.normal;
+    record["parallax"] = packed.parallax;
+    record["specular"] = packed.specular;
+
+    return record;
+}
+
+//The maps of a texture of the texture header (see StudioTextureMaterial). The base color is the image GetBaseImage
+//picks; the other maps are the material file's images, spanning the size of the base color image, as GoldSrc samples
+//them at the coordinates normalized by it. A "Packed_" texture's columns replace them (see SetPackedMaps), and its
+//record tells its columns.
+static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials, StudioTextureMaterial& textureMaterial, nlohmann::json& record)
 {
     using GoldSrcRender::StudioMaterialImage;
 
-    const auto fileImages = AddFileImages(file, name, document, record);
+    const auto base = GetBaseImage(sources, diagnostics);
 
-    const Vector2 textureSize{static_cast<float>(texture.width), static_cast<float>(texture.height)};
+    //The image the material file loaded for kind, spanning the base color image's size; none when it loaded none.
+    const auto FindFileMapImage = [&](StudioMaterialImage kind) -> std::optional<StudioMapImage> {
+        const auto* pLoaded = FindFileImage(*sources.pFile, kind);
 
-    StudioMapImage base{&image, textureSize, !(texture.flags & GoldSrcRender::MDLTextureNoMips)};
-    int            baseImage = imageIndex;
+        if (!pLoaded)
+            return std::nullopt;
 
-    if (const auto* pReplace = FindFileImage(file, StudioMaterialImage::Replace))
-    {
-        const auto& replacement = pReplace->image;
-
-        base.pImage     = &replacement;
-        base.size       = {GetReplacedSize(textureSize.x, static_cast<float>(replacement.width), file.replaceScale.x), GetReplacedSize(textureSize.y, static_cast<float>(replacement.height), file.replaceScale.y)};
-        base.bMipmapped = pReplace->bMipmap;
-        baseImage       = fileImages[static_cast<std::size_t>(StudioMaterialImage::Replace)];
-    }
-
-    auto packed = GoldSrcRender::ParseMDLPackedTextureName(texture.name);
-
-    if (packed.count && base.pImage->width % packed.count)
-    {
-        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidPackedTexture, "texture " + std::to_string(index) + ": its image, " + std::to_string(base.pImage->width) + " texels wide, does not divide into " + std::to_string(packed.count) + " columns");
-        packed = {};
-    }
-
-    //A map of the material file's images, or of a column of a "Packed_" texture, which replaces it.
-    const auto MakeFileMap = [&](StudioMaterialImage kind, bool bTexture) {
-        const auto* pLoaded = FindFileImage(file, kind);
-
-        return pLoaded ? MakeMap(fileImages[static_cast<std::size_t>(kind)], {&pLoaded->image, base.size, pLoaded->bMipmap}, bTexture, name + s_FileImageSuffixes[static_cast<std::size_t>(kind)], document, materials) : StudioMap();
+        return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap};
     };
 
-    if (!packed.count)
+    textureMaterial.baseColor = MakeTextureMap(base, sources.name, document, materials);
+
+    if (const auto normal = FindFileMapImage(StudioMaterialImage::Normal))
+        textureMaterial.normal = MakeTextureMap(*normal, sources.name + s_FileImageSuffixes[static_cast<std::size_t>(StudioMaterialImage::Normal)], document, materials);
+
+    if (const auto parallax = FindFileMapImage(StudioMaterialImage::Parallax))
+        textureMaterial.parallax = MakeImageMap(*parallax);
+
+    if (const auto specular = FindFileMapImage(StudioMaterialImage::Specular))
+        textureMaterial.specular = MakeImageMap(*specular);
+
+    const auto packed = GoldSrcRender::ParseMDLPackedTextureName(sources.pTexture->name);
+
+    if (packed.count)
     {
-        drawn.baseColor = MakeMap(baseImage, base, true, name, document, materials);
-        drawn.normal    = MakeFileMap(StudioMaterialImage::Normal, true);
-        drawn.parallax  = MakeFileMap(StudioMaterialImage::Parallax, false);
-        drawn.specular  = MakeFileMap(StudioMaterialImage::Specular, false);
-        return;
+        CheckPackedColumns(sources.index, packed, diagnostics);
+        SetPackedMaps(packed, base, textureMaterial);
+
+        record["packed"] = MakePackedRecord(packed);
     }
-
-    std::vector<int> columns;
-    nlohmann::json   columnImages = nlohmann::json::array();
-
-    for (std::uint32_t column = 0; column < packed.count; ++column)
-    {
-        columns.push_back(AddRGBAImage(CropColumn(*base.pImage, column, packed.count), name + s_ColumnSuffix + std::to_string(column), document));
-        columnImages.push_back(columns.back());
-    }
-
-    const StudioMapImage columnSource{nullptr, {base.size.x / static_cast<float>(packed.count), base.size.y}, base.bMipmapped};
-
-    const auto MakeColumnMap = [&](std::int32_t column, bool bTexture) {
-        return MakeMap(columns[static_cast<std::size_t>(column)], columnSource, bTexture, name + s_ColumnSuffix + std::to_string(column), document, materials);
-    };
-
-    drawn.baseColor = MakeColumnMap(std::max(packed.diffuse, 0), true);
-    drawn.normal    = packed.normal >= 0 ? MakeColumnMap(packed.normal, true) : MakeFileMap(StudioMaterialImage::Normal, true);
-    drawn.parallax  = packed.parallax >= 0 ? MakeColumnMap(packed.parallax, false) : MakeFileMap(StudioMaterialImage::Parallax, false);
-    drawn.specular  = packed.specular >= 0 ? MakeColumnMap(packed.specular, false) : MakeFileMap(StudioMaterialImage::Specular, false);
-
-    nlohmann::json packedRecord;
-    packedRecord["count"]    = packed.count;
-    packedRecord["diffuse"]  = packed.diffuse;
-    packedRecord["normal"]   = packed.normal;
-    packedRecord["parallax"] = packed.parallax;
-    packedRecord["specular"] = packed.specular;
-    packedRecord["columns"]  = std::move(columnImages);
-
-    record["packed"] = std::move(packedRecord);
 }
 
 //The scale from texture coordinates normalized by texcoordSize to those of map.
@@ -614,57 +684,69 @@ static bool IsUnitScale(const Vector2& scale)
     return scale.x == s_UnitScale && scale.y == s_UnitScale;
 }
 
-//Samples the texture of extensions at its texture coordinates scaled by scale, with KHR_texture_transform, unless the
-//scale is 1.
-static void SetTextureScale(const Vector2& scale, tinygltf::ExtensionMap& extensions, tinygltf::Model& gltf)
+static bool IsZeroOffset(const Vector2& offset)
 {
-    if (IsUnitScale(scale))
+    return offset.x == 0 && offset.y == 0;
+}
+
+//Samples the texture of extensions at its texture coordinates scaled by scale, then offset by offset, with
+//KHR_texture_transform, unless the scale is 1 and the offset 0.
+static void SetTextureTransform(const Vector2& scale, const Vector2& offset, tinygltf::ExtensionMap& extensions, tinygltf::Model& gltf)
+{
+    if (IsUnitScale(scale) && IsZeroOffset(offset))
         return;
 
     tinygltf::Value::Object transform;
-    transform["scale"] = tinygltf::Value(tinygltf::Value::Array{tinygltf::Value(static_cast<double>(scale.x)), tinygltf::Value(static_cast<double>(scale.y))});
+
+    if (!IsUnitScale(scale))
+        transform["scale"] = tinygltf::Value(tinygltf::Value::Array{tinygltf::Value(static_cast<double>(scale.x)), tinygltf::Value(static_cast<double>(scale.y))});
+
+    if (!IsZeroOffset(offset))
+        transform["offset"] = tinygltf::Value(tinygltf::Value::Array{tinygltf::Value(static_cast<double>(offset.x)), tinygltf::Value(static_cast<double>(offset.y))});
 
     extensions[s_TextureTransformExtension] = tinygltf::Value(std::move(transform));
     AddExtensionUsed(gltf, s_TextureTransformExtension);
 }
 
-//extras.goldsrc record of a parallax or specular map: its image and the scale of the texture coordinates it is sampled
-//at.
+//extras.goldsrc record of a parallax or specular map: its image, and the scale and then the offset of the texture
+//coordinates it is sampled at.
 static nlohmann::json MakeMapRecord(const StudioMap& map, const Vector2& texcoordSize)
 {
     const auto scale = GetMapScale(map, texcoordSize);
 
     nlohmann::json record;
-    record["image"]         = map.image;
-    record["texcoordScale"] = {scale.x, scale.y};
+    record["image"]          = map.image;
+    record["texcoordScale"]  = {scale.x, scale.y};
+    record["texcoordOffset"] = {map.offset.x, map.offset.y};
 
     return record;
 }
 
 //The material of texture, drawn at texture coordinates normalized by texcoordSize: the base color and normal maps
-//sampled at them scaled to their own sizes (see SetTextureScale); masked textures alpha tested, textures with
-//MDLTextureDoubleFace double sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection;
-//what glTF has no counterpart for is kept in extras.goldsrc.
-static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextureMaterial& drawn, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
+//sampled at them scaled to their own sizes and offset (see SetTextureTransform); masked textures alpha tested, textures
+//with MDLTextureDoubleFace double sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular
+//reflection; what glTF has no counterpart for is kept in extras.goldsrc.
+static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
 {
-    const auto baseColorScale = GetMapScale(drawn.baseColor, texcoordSize);
+    const auto& baseColor      = textureMaterial.baseColor;
+    const auto  baseColorScale = GetMapScale(baseColor, texcoordSize);
 
     tinygltf::Material material;
     material.name                                        = name;
-    material.pbrMetallicRoughness.baseColorTexture.index = drawn.baseColor.texture;
+    material.pbrMetallicRoughness.baseColorTexture.index = baseColor.texture;
     material.pbrMetallicRoughness.metallicFactor         = 0;
     material.pbrMetallicRoughness.roughnessFactor        = 1;
-    material.doubleSided                                 = drawn.flags & GoldSrcRender::MDLTextureDoubleFace;
+    material.doubleSided                                 = textureMaterial.flags & GoldSrcRender::MDLTextureDoubleFace;
 
-    SetTextureScale(baseColorScale, material.pbrMetallicRoughness.baseColorTexture.extensions, gltf);
+    SetTextureTransform(baseColorScale, baseColor.offset, material.pbrMetallicRoughness.baseColorTexture.extensions, gltf);
 
-    if (drawn.normal.texture >= 0)
+    if (textureMaterial.normal.texture >= 0)
     {
-        material.normalTexture.index = drawn.normal.texture;
-        SetTextureScale(GetMapScale(drawn.normal, texcoordSize), material.normalTexture.extensions, gltf);
+        material.normalTexture.index = textureMaterial.normal.texture;
+        SetTextureTransform(GetMapScale(textureMaterial.normal, texcoordSize), textureMaterial.normal.offset, material.normalTexture.extensions, gltf);
     }
 
-    if (drawn.flags & GoldSrcRender::MDLTextureMasked)
+    if (textureMaterial.flags & GoldSrcRender::MDLTextureMasked)
     {
         material.alphaMode   = "MASK";
         material.alphaCutoff = s_AlphaCutoff;
@@ -673,19 +755,22 @@ static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextur
     nlohmann::json extras;
     auto&          goldsrc  = extras["goldsrc"];
     goldsrc["textureIndex"] = texture;
-    goldsrc["flags"]        = drawn.flags;
+    goldsrc["flags"]        = textureMaterial.flags;
 
     if (!IsUnitScale(baseColorScale))
         goldsrc["texcoordScale"] = {baseColorScale.x, baseColorScale.y};
 
-    if (drawn.bBaseSpecular)
-        goldsrc["baseSpecular"] = {drawn.baseSpecular.x, drawn.baseSpecular.y};
+    if (!IsZeroOffset(baseColor.offset))
+        goldsrc["texcoordOffset"] = {baseColor.offset.x, baseColor.offset.y};
 
-    if (drawn.parallax.image >= 0)
-        goldsrc["parallaxMap"] = MakeMapRecord(drawn.parallax, texcoordSize);
+    if (textureMaterial.bBaseSpecular)
+        goldsrc["baseSpecular"] = {textureMaterial.baseSpecular.x, textureMaterial.baseSpecular.y};
 
-    if (drawn.specular.image >= 0)
-        goldsrc["specularMap"] = MakeMapRecord(drawn.specular, texcoordSize);
+    if (textureMaterial.parallax.image >= 0)
+        goldsrc["parallaxMap"] = MakeMapRecord(textureMaterial.parallax, texcoordSize);
+
+    if (textureMaterial.specular.image >= 0)
+        goldsrc["specularMap"] = MakeMapRecord(textureMaterial.specular, texcoordSize);
 
     material.extras = ToGLTFValue(extras);
 
@@ -693,7 +778,8 @@ static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextur
 }
 
 //A material per texture (see AddTextureMaps and MakeMaterial), drawn at texture coordinates normalized by the size of
-//its base color map. The texture's own image is embedded as PNG whatever draws it.
+//its base color map. The texture's own image is embedded as PNG whatever draws it, with the flags of its file, as the
+//engine uploads it before the material file changes them.
 static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLModel& model, const StudioMaterialFileData& materialFile, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials)
 {
     auto& gltf = document.GetModel();
@@ -708,41 +794,48 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
         if (!GoldSrcRender::Succeeded(GoldSrcRender::ReadMDLTextureImage(asset, i, image)))
             throw std::runtime_error("texture " + std::to_string(i) + " of a validated model cannot be read");
 
-        //The engine uploads the texture with the flags of its file, before the material file changes them.
-        DecodedImage texels;
-        texels.width  = image.width;
-        texels.height = image.height;
-        texels.texels = MakeTextureTexels(image, texture.flags & GoldSrcRender::MDLTextureMasked);
+        DecodedImage ownImage;
+        ownImage.width  = image.width;
+        ownImage.height = image.height;
+        ownImage.texels = MakeTextureTexels(image, texture.flags & GoldSrcRender::MDLTextureMasked);
 
         nlohmann::json record;
         SetRecordName(record, texture.name, "texture " + std::to_string(i), diagnostics);
 
-        const auto name       = record["name"].get<std::string>();
-        const auto imageIndex = AddRGBAImage(texels, name, document);
+        StudioTextureSources sources;
+        sources.index      = i;
+        sources.pTexture   = &texture;
+        sources.pFile      = &file;
+        sources.name       = record["name"].get<std::string>();
+        sources.ownImage   = AddRGBAImage(ownImage, sources.name, document);
+        sources.fileImages = AddFileImages(file, sources.name, document);
 
-        StudioTextureMaterial drawn;
-        drawn.flags         = file.flags;
-        drawn.bBaseSpecular = file.bBaseSpecular;
-        drawn.baseSpecular  = file.baseSpecular;
+        if (file.bNamed)
+            record["materialFile"] = MakeTextureFileRecord(file, sources.fileImages);
 
-        AddTextureMaps(i, texture, file, texels, imageIndex, name, document, diagnostics, materials, drawn, record);
+        StudioTextureMaterial textureMaterial;
+        textureMaterial.flags         = file.flags;
+        textureMaterial.bBaseSpecular = file.bBaseSpecular;
+        textureMaterial.baseSpecular  = file.baseSpecular;
 
-        gltf.materials.push_back(MakeMaterial(i, drawn, drawn.baseColor.size, name, gltf));
-        drawn.material = static_cast<int>(gltf.materials.size()) - 1;
+        AddTextureMaps(sources, document, diagnostics, materials, textureMaterial, record);
+
+        gltf.materials.push_back(MakeMaterial(i, textureMaterial, textureMaterial.baseColor.size, sources.name, gltf));
+        textureMaterial.material = static_cast<int>(gltf.materials.size()) - 1;
 
         record["flags"]        = texture.flags;
         record["width"]        = texture.width;
         record["height"]       = texture.height;
-        record["material"]     = drawn.material;
-        record["image"]        = imageIndex;
-        record["texcoordSize"] = {drawn.baseColor.size.x, drawn.baseColor.size.y};
+        record["material"]     = textureMaterial.material;
+        record["image"]        = sources.ownImage;
+        record["texcoordSize"] = {textureMaterial.baseColor.size.x, textureMaterial.baseColor.size.y};
 
         GoldSrcRender::MDLRemapTexture remap;
 
         if (GoldSrcRender::ResolveMDLRemapTexture(texture.name, remap))
-            record["remap"] = MakeRemapRecord(image, remap, name, document);
+            record["remap"] = MakeRemapRecord(image, remap, sources.name, document);
 
-        materials.textures.push_back(drawn);
+        materials.textures.push_back(textureMaterial);
         materials.records.push_back(std::move(record));
     }
 }
@@ -867,21 +960,21 @@ static std::string FormatSize(float size)
 //and scale and named after the size that normalizes them.
 static int ResolveFamilyMaterial(std::uint32_t texture, std::uint32_t texcoordTexture, CGLTFDocumentBuilder& document, StudioMaterials& materials)
 {
-    const auto& drawn        = materials.textures[texture];
-    const auto& texcoordSize = materials.textures[texcoordTexture].baseColor.size;
-    const auto  scale        = GetMapScale(drawn.baseColor, texcoordSize);
+    const auto& textureMaterial = materials.textures[texture];
+    const auto& texcoordSize    = materials.textures[texcoordTexture].baseColor.size;
+    const auto  scale           = GetMapScale(textureMaterial.baseColor, texcoordSize);
 
     if (IsUnitScale(scale))
-        return drawn.material;
+        return textureMaterial.material;
 
     const auto [found, bAdded] = materials.scaledMaterials.emplace(ScaledMaterialKey{texture, FloatBits(scale.x), FloatBits(scale.y)}, -1);
 
     if (bAdded)
     {
         auto&      gltf = document.GetModel();
-        const auto name = gltf.materials[static_cast<std::size_t>(drawn.material)].name + s_ScaledMaterialSeparator + FormatSize(texcoordSize.x) + s_SizeSeparator + FormatSize(texcoordSize.y);
+        const auto name = gltf.materials[static_cast<std::size_t>(textureMaterial.material)].name + s_ScaledMaterialSeparator + FormatSize(texcoordSize.x) + s_SizeSeparator + FormatSize(texcoordSize.y);
 
-        gltf.materials.push_back(MakeMaterial(texture, drawn, texcoordSize, name, gltf));
+        gltf.materials.push_back(MakeMaterial(texture, textureMaterial, texcoordSize, name, gltf));
         found->second = static_cast<int>(gltf.materials.size()) - 1;
     }
 
@@ -1388,8 +1481,8 @@ struct StudioDigests
     std::string cacheKey;
 };
 
-//The files the material file's images were looked up in, in the order asked for: path and SHA-256, null for a file the
-//reader did not have.
+//The files the material file's images were looked up in, in the order asked for: path, decoded as Latin-1 and marked
+//when it is not UTF-8, and SHA-256, null for a file the reader did not have.
 static nlohmann::json MakeDependencyRecords(const std::vector<StudioMaterialDependency>& dependencies)
 {
     auto records = nlohmann::json::array();
@@ -1397,8 +1490,12 @@ static nlohmann::json MakeDependencyRecords(const std::vector<StudioMaterialDepe
     for (const auto& dependency : dependencies)
     {
         nlohmann::json record;
-        record["path"]   = dependency.path;
+        bool           bLatin1{};
+        record["path"]   = MakeJSONString(dependency.path, bLatin1);
         record["sha256"] = dependency.sha256.empty() ? nlohmann::json(nullptr) : nlohmann::json(dependency.sha256);
+
+        if (bLatin1)
+            record["pathLatin1"] = true;
 
         records.push_back(std::move(record));
     }
@@ -1418,6 +1515,30 @@ static std::string HashDependencies(const std::vector<StudioMaterialDependency>&
     return HashBytes(bytes.data(), bytes.size());
 }
 
+//What the cache key holds for the digest of an optional file the request does not have.
+constexpr char s_NoFileDigest[] = "none";
+
+static std::string GetDigestOrNone(const std::string& digest)
+{
+    return digest.empty() ? std::string(s_NoFileDigest) : digest;
+}
+
+//The cache key of a package (docs/GoldSrcStudioExtrasSchema.md, "Manifest"): the digests of its source files, the
+//versions of the converter and schema, the scale, the source model path and the files the material file's images
+//were looked up in.
+static std::string MakeStudioCacheKey(const StudioDigests& digests, const MDLConversionOptions& options, const StudioPackagePaths& paths, const std::vector<StudioMaterialDependency>& dependencies)
+{
+    return "mdl:" + digests.source + ":" + GetDigestOrNone(digests.textureModel) + ":converter" + std::to_string(StudioConverterVersion) + ":schema" + std::to_string(StudioExtrasSchemaVersion) +
+        ":scale=" + MakeFloatBitsKey(options.scaleFactor) + ":source=" + HashBytes(paths.sourceModel.data(), paths.sourceModel.size()) + ":material=" + GetDigestOrNone(digests.materialFile) +
+        ":images=" + HashDependencies(dependencies);
+}
+
+//Whether shading sets parameter param (see GoldSrcRender::StudioShadingOverrides::mask).
+static bool SetsShadingParam(const GoldSrcRender::StudioShadingOverrides& shading, GoldSrcRender::StudioShadingParam param)
+{
+    return shading.mask & (1u << static_cast<std::uint32_t>(param));
+}
+
 //What the material file sets on the model besides its textures (docs/GoldSrcStudioExtrasSchema.md, "materialFile"):
 //its digest, whether it applied, and then the model flags it adds, the flags of every bone and the shading parameters
 //it sets, by their keys.
@@ -1433,7 +1554,7 @@ static nlohmann::json MakeMaterialFileRecord(const StudioMaterialFileData& mater
 
         for (const auto& key : GoldSrcRender::StudioShadingKeys)
         {
-            if (!(materialFile.shading.mask & (1u << static_cast<std::uint32_t>(key.param))))
+            if (!SetsShadingParam(materialFile.shading, key.param))
                 continue;
 
             std::array<float, GoldSrcRender::StudioMaterialMaxValues> values{};
@@ -1553,9 +1674,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     digests.source            = HashBytes(request.pModelFile, request.modelFileBytes);
     digests.textureModel      = request.pTextureModelFile ? HashBytes(request.pTextureModelFile, request.textureModelFileBytes) : std::string();
     digests.materialFile      = materialFile.hash;
-    digests.cacheKey          = "mdl:" + digests.source + ":" + (digests.textureModel.empty() ? std::string("none") : digests.textureModel) + ":converter" + std::to_string(StudioConverterVersion) + ":schema" + std::to_string(StudioExtrasSchemaVersion) +
-        ":scale=" + MakeFloatBitsKey(request.options.scaleFactor) + ":source=" + HashBytes(paths.sourceModel.data(), paths.sourceModel.size()) + ":material=" +
-        (digests.materialFile.empty() ? std::string("none") : digests.materialFile) + ":images=" + HashDependencies(materialFile.dependencies);
+    digests.cacheKey          = MakeStudioCacheKey(digests, request.options, paths, materialFile.dependencies);
 
     auto& statistics           = result.statistics;
     statistics.boneCount       = static_cast<std::uint32_t>(skeleton.bones.size());
@@ -1564,10 +1683,16 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     statistics.textureCount    = static_cast<std::uint32_t>(model.textures.size());
     statistics.skinFamilyCount = CountSkinFamilies(model);
 
+    const auto IsLoaded = [](const std::optional<StudioMaterialImageFile>& image) {
+        return image.has_value();
+    };
+
     for (const auto& texture : materialFile.textures)
     {
-        statistics.materialTextureCount += texture.bNamed ? 1 : 0;
-        statistics.materialImageCount += static_cast<std::uint32_t>(std::count_if(texture.images.begin(), texture.images.end(), [](const auto& image) { return image.has_value(); }));
+        if (texture.bNamed)
+            ++statistics.materialTextureCount;
+
+        statistics.materialImageCount += static_cast<std::uint32_t>(std::count_if(texture.images.begin(), texture.images.end(), IsLoaded));
     }
 
     //GoldSrcRender::BuildMDLModel gives every point of the triangle commands a vertex of its own.

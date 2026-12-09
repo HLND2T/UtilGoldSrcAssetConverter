@@ -16,9 +16,11 @@ differ in size, and the remap masks of player color textures. The schema version
 
 `StudioConverterVersion` 3 converts the material file `<model>_external.txt` and `Packed_` textures (see "Material file"
 and "Packed textures"). Texture coordinates are normalized by the size of the base color map a texture is drawn with,
-materials record their flags, and the cache key covers the material file and the images it names. The schema versions
-stay 1: these are new fields. The interface is `UtilGoldSrcAssetConverterAPI_010`, whose request adds the material file
-and its file reader.
+materials record their flags, and the cache key covers the material file and the images it names.
+`StudioExtrasSchemaVersion` 2: `TEXCOORD_0` is the texel coordinates `_GOLDSRC_TEXEL_UV` divided by
+`textures[].texcoordSize` rather than by the texture's own size, which they differ from for a replacement, and maps
+record the offsets of `Packed_` columns. The manifest schema version stays 1: its fields are new. The interface is
+`UtilGoldSrcAssetConverterAPI_010`, whose request adds the material file and its file reader.
 
 ## Pipeline
 
@@ -105,11 +107,12 @@ A material per texture of the texture header, in texture order, including textur
 
 - The texture's image, palette colors and opaque alpha, is embedded as PNG. Palette index 255 of a texture with
   `MDLTextureMasked` in its file is transparent black, as the engine uploads it before reading the material file.
-- The base color map is that image, the material file's replacement, or a column of a `Packed_` texture (see "Material
-  file" and "Packed textures"). Each map spans an extent in texels, its image's size or the size the material file
-  gives it, by which the engine normalizes the texel coordinates it samples it at; `TEXCOORD_0` is normalized by the
-  base color map's (`extras.goldsrc.textures[].texcoordSize`). A map of another extent, such as a normal map, samples
-  at `TEXCOORD_0` scaled by the ratio, with `KHR_texture_transform`.
+- The base color map is that image or the material file's replacement, offset to its diffuse column for a `Packed_`
+  texture (see "Material file" and "Packed textures"). Each map spans an extent in texels, its image's size or the size
+  the material file gives it, by which the engine normalizes the texel coordinates it samples it at; `TEXCOORD_0` is
+  normalized by the base color map's (`extras.goldsrc.textures[].texcoordSize`). A map of another extent samples at
+  `TEXCOORD_0` scaled by the ratio, and a column of a `Packed_` texture at it offset to the column, with
+  `KHR_texture_transform`.
 - The flags are the texture's after the material file's: `MDLTextureMasked` makes the material `MASK` with cutoff 0.5,
   `MDLTextureDoubleFace` double sided.
 - Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
@@ -149,7 +152,9 @@ animation and first person play, are left to the original MDL.
   the material follows them (see "Materials").
 - **Replacement.** `replacetexture` is drawn instead of the texture, as the base color map, spanning the extent its
   `replacescale` gives: a positive scale times the replacement's size, the absolute value of a negative one times the
-  texture's size, the texture's size for 0 or none. One number scales both axes.
+  texture's size, the texture's size for 0 or none. One number scales both axes. An extent below
+  `1 / MaxTextureDimension` or above `MaxTextureDimension` squared texels, whose texture coordinates and scales would
+  not stay finite, is reported as `InvalidMaterialFile`, and the replacement spans the texture's size.
 - **Normal map.** `normaltexture` is the material's `normalTexture`, sampled as the engine samples it, at the texture
   coordinates normalized by the whole base color image.
 - **Parallax and specular maps.** `parallaxtexture` and `speculartexture` have no glTF counterpart: the material's
@@ -160,32 +165,36 @@ animation and first person play, are left to the original MDL.
 Images are looked up as the engine does (`GoldSrcRender::ListStudioMaterialImagePaths`): the value itself when it starts
 with `models/` or `models\`, then under `gfx/`; a value without extension gets `.tga`. The reader is asked for each path
 with `/` separators until one is there. The converter decodes TGA, PNG, BMP and JPEG, as stb_image reads them, and
-embeds them as PNG. A file of these formats that does not decode is passed over for the next path, as the engine's
-loader fails on it; a file of another format, such as DDS, KTX or WebP, which the engine may load, ends the lookup with
-`UnsupportedMaterialImage`. When no path gives an image the lookup reports `MissingMaterialImage`. A texture named by
-several entities draws the image of the last one whose image loads, as the engine keeps the earlier image when a later
-one fails; the other values are the last entity's.
+embeds them as PNG. A file of these formats that does not decode, an uncompressed TGA file that ends before its last
+texel included, is passed over for the next path, as the engine's loader fails on it; a file of another format, such as
+DDS, KTX or WebP, which the engine may load, ends the lookup with `UnsupportedMaterialImage`. When no path gives an
+image the lookup reports `MissingMaterialImage`. A texture named by several entities draws the image of the last one
+whose image loads, as the engine keeps the earlier image when a later one fails; the other values are the last entity's.
 
 A file with a syntax error sets nothing, as the engine ignores it, and is reported as `InvalidMaterialFile`, as is
 every entity or key the reader leaves out; its digest is still recorded. Every path the reader was asked for is
 recorded in the manifest's `materialDependencies`, with its digest, or `null` when the reader had no such file: a
 package is out of date when a recorded file changes, appears or goes. The cache key covers the material file and that
-list.
+list. Paths are the bytes of the material file: one that is not UTF-8 is stored decoded as Latin-1 and marked
+`pathLatin1`, as names are.
 
 ## Packed textures
 
 A texture whose name starts with `Packed_` holds up to four images side by side, named by `_D<n>`, `_N<n>`, `_P<n>` and
 `_S<n>` parts (diffuse, normal, parallax and specular), each a `1 / count` wide column
-(`GoldSrcRender::ParseMDLPackedTextureName`). The engine samples column `i` of its diffuse image, the texture's own or
-the material file's replacement, at the texture coordinates plus `i / count`. The converter splits that image into its
-columns, embedded as images of their own (`extras.goldsrc.textures[].packed`):
+(`GoldSrcRender::ParseMDLPackedTextureName`). The engine samples its diffuse image, the texture's own or the material
+file's replacement, whole, at the texture coordinates normalized by its whole size plus `i / count` for column `i`. The
+converter keeps the image whole and samples it the same way, offsetting each map with `KHR_texture_transform`
+(`extras.goldsrc.textures[].packed` tells the columns):
 
-- the diffuse column, or the first column without one, is the base color map, spanning `1 / count` of the width;
-- the normal column is the `normalTexture`, replacing the material file's normal map; the parallax and specular columns
-  replace the material file's in `extras.goldsrc`.
+- the base color map samples the diffuse column, or the first column without one, at no offset;
+- the `normalTexture` samples the normal column, replacing the material file's normal map; the parallax and specular
+  columns replace the material file's in `extras.goldsrc`, with their `texcoordOffset`.
 
-A texture whose diffuse image is not a multiple of `count` texels wide is converted as a texture of one image and
-reported as `InvalidPackedTexture`.
+Filtering and mipmapping therefore match the engine's, which samples across the columns' borders, and a width that is
+not a multiple of `count` keeps the engine's fractional offsets. `count` is the number of parts the name gives, while a
+column is the part's digit: a column not below `count` is reported as `InvalidPackedTexture` and sampled past the last
+column, wrapped around by the repeating sampler, as the engine samples it.
 
 ## Skin families
 
@@ -199,7 +208,8 @@ A family whose base color map differs in size from the one that normalizes the p
 its texture's material whose maps sample with `KHR_texture_transform`, scaled by the ratio of the sizes, so that they
 sample at the texel coordinates divided by their own sizes, as GoldSrc does. One copy is made for each texture and
 scale, named `<texture>@<width>x<height>` after the size normalizing the coordinates; its `extras.goldsrc` holds
-`textureIndex` and `texcoordScale`.
+`textureIndex` and `texcoordScale`. A `Packed_` texture's offsets are added after the scale, as the engine adds them to
+the coordinates normalized by the texture's size.
 
 ## Output layout
 
@@ -227,10 +237,10 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
 | `MissingTextureModel` | warning | the main file has no textures, has meshes and no texture model was given |
 | `UndrawnMesh` | warning | a mesh with triangles whose skin reference names no texture in any family |
 | `ZeroLengthNormal` | warning | points whose normal has no direction (one diagnostic per conversion) |
-| `InvalidMaterialFile` | warning | a syntax error of the material file, which then sets nothing; an entity or key it leaves out; values that are not finite |
+| `InvalidMaterialFile` | warning | a syntax error of the material file, which then sets nothing; an entity or key it leaves out; values that are not finite; a replace scale giving an unusable extent |
 | `MissingMaterialImage` | warning | an image a material file names that no path gives, or none that decodes |
 | `UnsupportedMaterialImage` | warning | an image a material file names in a format the converter does not decode |
-| `InvalidPackedTexture` | warning | a `Packed_` texture whose image does not divide into its columns |
+| `InvalidPackedTexture` | warning | a `Packed_` texture naming a column not below its column count |
 | `NonUTF8Text` | info | a bone, bodypart, submodel or texture name that is not UTF-8, stored decoded as Latin-1 |
 
 | Error | When |
@@ -291,11 +301,13 @@ models.
 - Joint mapping, package paths and digests, scenes and bodyparts, materials, texture models, diagnostics, rejected
   requests and determinism.
 - **Material file.** Flags, replacements at the sizes their replace scales give (TGA), normal maps (PNG), base
-  specular, model, bone and shading records, images missing, in a format the converter does not decode or not
-  decoding, the last request that loads, the dependencies in the manifest and the cache key, a file with a syntax
-  error and a request without file reader.
-- **Packed textures.** Columns as base color and normal maps, coordinates normalized by a column, scaled materials of
-  the families, a material file's normal map over a packed texture, and columns that do not divide the image.
+  specular, model, bone and shading records, parallax maps scaled for the families, images missing, in a format the
+  converter does not decode, not decoding or truncated, the last request that loads, Latin-1 paths, the dependencies
+  in the manifest and the cache key, a replace scale giving an unusable extent, a file with a syntax error and a
+  request without file reader.
+- **Packed textures.** The whole image offset to each column for the base color, normal, parallax and specular maps,
+  coordinates normalized by the whole image, a material file's normal map over a packed texture, a column past the
+  last one, and columns that do not divide the image.
 
 `UtilGoldSrcAssetConverter.DLL` converts a model through the published interface, and
 `UtilGoldSrcAssetConverter.GLTFValidator` validates the GLBs the MDL tests write.

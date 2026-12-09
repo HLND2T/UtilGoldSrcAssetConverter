@@ -20,7 +20,8 @@ struct DecodedImage
 };
 
 //Decodes a TGA, PNG, BMP or JPEG file, whatever its name says, as stb_image reads it. Returns false for another format,
-//a damaged file, or a size beyond GoldSrcRender::MaxTextureDimension.
+//a damaged or truncated file, or a size beyond GoldSrcRender::MaxTextureDimension; throws std::bad_alloc when the
+//texels cannot be allocated.
 bool DecodeImage(const std::uint8_t* pFile, std::size_t bytes, DecodedImage& image);
 } // namespace GoldSrcAssetConverter
 

@@ -13,6 +13,7 @@
 
 #    include <array>
 #    include <cstdint>
+#    include <iterator>
 #    include <optional>
 #    include <string>
 #    include <vector>
@@ -21,6 +22,10 @@
 //and loading of the images it names through the request's file reader. See docs/MDLConversion.md, "Material file".
 namespace GoldSrcAssetConverter
 {
+//The keys of a studio_texture entity naming its images, in StudioMaterialImage order.
+constexpr const char* StudioMaterialImageKeys[] = {"replacetexture", "normaltexture", "parallaxtexture", "speculartexture"};
+static_assert(std::size(StudioMaterialImageKeys) == GoldSrcRender::StudioMaterialImageCount, "a key per image");
+
 //An image a material file names, as it loaded: the path it was read from, whether the texture naming it is mipmapped
 //(see GoldSrcRender::StudioMaterialFileImage) and its texels.
 struct StudioMaterialImageFile
