@@ -147,8 +147,9 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 const auto& surface = world.surfaces[entry.surface];
                 const auto& group   = world.textureGroups[surfaceGroups[entry.surface]];
 
+                //The default animation state, {}, picks the first frame an entity whose frame is 0 shows at time 0.
                 key.kind           = BSPGeometryKind::Surface;
-                key.binding        = GoldSrcRender::SelectBSPTextureFrame(world, group, false, 0).binding;
+                key.binding        = GoldSrcRender::SelectBSPTextureFrame(world, group, {}, 0).binding;
                 key.animationFirst = group.animation.firstFrame;
                 key.animationCount = group.animation.frameCount;
                 key.alternateFirst = group.alternateAnimation.firstFrame;
