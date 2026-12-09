@@ -1625,8 +1625,8 @@ static void WriteDistinctTexels(TestMDLFile& file, std::uint32_t texture)
 //i / count. A material file's maps the name gives no column of keep the size of the whole image.
 static void TestPackedTextures()
 {
-    constexpr std::uint32_t s_TestColumns = 2;
-    constexpr std::uint32_t s_ColumnWidth = TestMDLTextureSize / s_TestColumns;
+    static constexpr std::uint32_t s_TestColumns = 2;
+    static constexpr std::uint32_t s_ColumnWidth = TestMDLTextureSize / s_TestColumns;
 
     //The test model's texture 1 is "Packed_D0_N1"; every texel of it gets a color of its own, so that columns differ.
     auto file = MakeTestMDL();
