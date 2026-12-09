@@ -852,7 +852,7 @@ public:
 private:
     IFileSystem*                         m_pFileSystem{};
     std::optional<std::filesystem::path> m_GameDirectory;
-    std::vector<std::uint8_t> m_Bytes;
+    std::vector<std::uint8_t>            m_Bytes;
 };
 
 //Where a file beside a model is: whether it exists, a game path found by the file system, or a local path found
@@ -918,7 +918,7 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
     {
         const auto textureModelPath = GetTextureModelPath(modelPath);
 
-        const auto location         = FindModelFile(pFileSystem, textureModelPath);
+        const auto location = FindModelFile(pFileSystem, textureModelPath);
 
         //A missing T.mdl leaves the model untextured, which the converter reports; one that exists must be read.
         if (!location.bFound)
@@ -934,7 +934,7 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
     std::vector<std::uint8_t> materialFile;
     const auto                materialFilePath = GetMaterialFilePath(modelPath);
 
-    const auto                materialLocation = FindModelFile(pFileSystem, materialFilePath);
+    const auto materialLocation = FindModelFile(pFileSystem, materialFilePath);
 
     if (materialLocation.bFound && (!ReadModelFile(pFileSystem, materialFilePath, materialLocation, materialFile) || !FitsRequest(materialFile)))
     {
