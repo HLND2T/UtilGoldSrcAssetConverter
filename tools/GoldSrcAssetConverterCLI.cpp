@@ -23,8 +23,10 @@
 //An input with the .mdl extension is a studio model. Its game path names its outputs: models/scientist.mdl gives
 //models/scientist/scientist.glb and models/scientist.manifest.json in the output directory. With -basedir the input is
 //that game path; otherwise it is a local file whose game path starts at its last "models" directory, or is given with
-//--source-model. A model without textures takes them from <model>T.mdl beside it, as the engine does. Only -o, --scale
-//and the file system options apply to models.
+//--source-model. A model without textures takes them from <model>T.mdl beside it, as the engine does, and its material
+//file <model>_external.txt beside it is converted with the images it names, read through the game's search paths, or for
+//a local file from the game directory that holds its models directory. Only -o, --scale and the file system options
+//apply to models.
 //
 //Every file is written beside its final path, then renamed over it, so a reader never sees a partly written file; the
 //manifest, written last, is replaced only once the asset it names is in place.
@@ -88,6 +90,7 @@ constexpr std::size_t s_MDLTextureCountOffset = 180;
 static const char     s_ModelExtension[]         = ".mdl";
 constexpr std::size_t s_ModelExtensionLength     = sizeof(s_ModelExtension) - 1;
 static const char     s_TextureModelSuffix[]     = "T";
+static const char     s_MaterialFileSuffix[]     = "_external.txt";
 static const char     s_ModelDirectory[]         = "models";
 static const char     s_TemporaryFileExtension[] = ".tmp";
 
@@ -169,6 +172,12 @@ static std::string GetTextureModelPath(const std::string& modelPath)
     return modelPath.substr(0, stemLength) + s_TextureModelSuffix + modelPath.substr(stemLength);
 }
 
+//<model>_external.txt, the material file of a model, as the engine names it.
+static std::string GetMaterialFilePath(const std::string& modelPath)
+{
+    return modelPath.substr(0, modelPath.size() - s_ModelExtensionLength) + s_MaterialFileSuffix;
+}
+
 //The game path of a local model file: from its last "models" directory on, whatever its case. Empty when no directory
 //is named so.
 static std::string FindSourceModelPath(const std::filesystem::path& path)
@@ -213,6 +222,35 @@ static std::filesystem::path FindLocalFileIgnoringCase(const std::filesystem::pa
     }
 
     return {};
+}
+
+//The game directory of a local model file whose game path is sourceModelPath: the directory its path names before the
+//components of sourceModelPath, compared whatever their case. Empty when the path does not end with them.
+static std::filesystem::path FindLocalGameDirectory(const std::filesystem::path& path, const std::string& sourceModelPath)
+{
+    std::vector<std::filesystem::path> components(path.begin(), path.end());
+    std::vector<std::filesystem::path> sourceComponents;
+
+    for (const auto& component : std::filesystem::u8path(sourceModelPath))
+        sourceComponents.push_back(component);
+
+    if (sourceComponents.size() >= components.size())
+        return {};
+
+    const auto first = components.size() - sourceComponents.size();
+
+    for (std::size_t i = 0; i < sourceComponents.size(); ++i)
+    {
+        if (!EqualIgnoringCase(components[first + i].u8string(), sourceComponents[i].u8string()))
+            return {};
+    }
+
+    std::filesystem::path directory;
+
+    for (std::size_t i = 0; i < first; ++i)
+        directory /= components[i];
+
+    return directory;
 }
 
 //A model whose header lists no textures, whose textures the engine reads from its T.mdl.
@@ -700,6 +738,63 @@ public:
     }
 };
 
+//Reads the images a model's material file names: through the game's file system, or from a local game directory, whose
+//file names are found whatever their case. Without either, it has no files.
+class CGameFileReader final : public IConversionFileReader
+{
+public:
+    CGameFileReader(IFileSystem* pFileSystem, const std::filesystem::path& gameDirectory) :
+        m_pFileSystem(pFileSystem), m_GameDirectory(gameDirectory)
+    {
+    }
+
+    bool ReadFile(const char* szPath, const std::uint8_t** ppData, std::uint64_t* pBytes) noexcept override
+    {
+        try
+        {
+            bool bRead{};
+
+            if (m_pFileSystem)
+            {
+                bRead = ReadGameFile(m_pFileSystem, szPath, m_Bytes);
+            }
+            else if (!m_GameDirectory.empty())
+            {
+                const auto path = FindLocalFileIgnoringCase(m_GameDirectory / std::filesystem::u8path(szPath));
+                bRead           = !path.empty() && ReadLocalFile(path, m_Bytes);
+            }
+
+            *ppData = m_Bytes.data();
+            *pBytes = m_Bytes.size();
+
+            return bRead;
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+    }
+
+private:
+    IFileSystem*              m_pFileSystem{};
+    std::filesystem::path     m_GameDirectory;
+    std::vector<std::uint8_t> m_Bytes;
+};
+
+//Reads the file of a model at path, a game path with the file system and a local path without, found whatever its case
+//as the game's file system does, into bytes. A missing file leaves bytes empty and is no error; one that exists but
+//cannot be read, or does not fit a request, is.
+static bool ReadOptionalModelFile(IFileSystem* pFileSystem, const std::string& path, std::vector<std::uint8_t>& bytes)
+{
+    const auto localPath = pFileSystem ? std::filesystem::path() : FindLocalFileIgnoringCase(std::filesystem::u8path(path));
+    const bool bFound    = pFileSystem ? pFileSystem->FileExists(path.c_str()) : !localPath.empty();
+
+    if (!bFound)
+        return true;
+
+    return (pFileSystem ? ReadGameFile(pFileSystem, path, bytes) : ReadLocalFile(localPath, bytes)) && FitsRequest(bytes);
+}
+
 //Converts the model at modelPath, a game path with the file system and a local path without, into the output directory.
 static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFileSystem, const std::string& modelPath, std::string sourceModelPath, float scaleFactor, const std::filesystem::path& outputDirectory)
 {
@@ -745,14 +840,33 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
         }
     }
 
+    //A missing material file leaves the model as its files are; an empty one sets nothing.
+    std::vector<std::uint8_t> materialFile;
+    const auto                materialFilePath = GetMaterialFilePath(modelPath);
+
+    if (!ReadOptionalModelFile(pFileSystem, materialFilePath, materialFile))
+    {
+        std::cerr << "cannot read " << materialFilePath << ", the model's material file\n";
+        return EXIT_FAILURE;
+    }
+
+    const auto gameDirectory = pFileSystem ? std::filesystem::path() : FindLocalGameDirectory(std::filesystem::u8path(modelPath), sourceModelPath);
+
+    if (!materialFile.empty() && !pFileSystem && gameDirectory.empty())
+        std::cerr << modelPath << " is not at its game path " << sourceModelPath << ": the images its material file names are not read\n";
+
     CDirectoryOutputSink   outputSink(outputDirectory);
     CConsoleDiagnosticSink diagnosticSink;
+    CGameFileReader        fileReader(pFileSystem, gameDirectory);
 
     MDLConversionRequestView request;
     request.pModelFile            = model.data();
     request.modelFileBytes        = static_cast<std::uint32_t>(model.size());
     request.pTextureModelFile     = textureModel.empty() ? nullptr : textureModel.data();
     request.textureModelFileBytes = static_cast<std::uint32_t>(textureModel.size());
+    request.pMaterialFile         = materialFile.empty() ? nullptr : materialFile.data();
+    request.materialFileBytes     = static_cast<std::uint32_t>(materialFile.size());
+    request.pFileReader           = &fileReader;
     request.options.scaleFactor   = scaleFactor;
     request.szSourceModelPath     = sourceModelPath.c_str();
     request.pOutputSink           = &outputSink;
@@ -773,7 +887,8 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
               << "  bones " << statistics.boneCount << ", bodyparts " << statistics.bodyPartCount << ", submodels " << statistics.submodelCount << " (" << statistics.emptySubmodelCount << " empty)\n"
               << "  meshes " << statistics.meshCount << " (" << statistics.undrawnMeshCount << " undrawn), primitives " << statistics.primitiveCount << ", triangles " << statistics.triangleCount
               << ", vertices " << statistics.vertexCount << " of " << statistics.sourceVertexCount << '\n'
-              << "  textures " << statistics.textureCount << ", skin families " << statistics.skinFamilyCount << '\n'
+              << "  textures " << statistics.textureCount << ", skin families " << statistics.skinFamilyCount << ", material file textures " << statistics.materialTextureCount << ", images "
+              << statistics.materialImageCount << '\n'
               << "  warnings " << summary.warningCount << ", cache key " << summary.szCacheKey << '\n';
 
     return EXIT_SUCCESS;

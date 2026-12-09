@@ -38,7 +38,7 @@ set(UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdpa
   "Directory of interface.h and interface.cpp, and of filesystem.h for the command line tool")
 
 set(UTILGOLDSRCASSETCONVERTER_CORE_REPOSITORY https://github.com/HLND2T/GoldSrcRenderCore.git)
-set(UTILGOLDSRCASSETCONVERTER_CORE_COMMIT 62284d8022e51985f6974393c74e14c2d55a328c)
+set(UTILGOLDSRCASSETCONVERTER_CORE_COMMIT 13e4f94e0158d7045994fa39a870c58636fe0724)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_REPOSITORY https://github.com/syoyo/tinygltf.git)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_COMMIT 73b2d0926fbc7538d5329e728e45d475e12ef86a)
 set(UTILGOLDSRCASSETCONVERTER_STB_REPOSITORY https://github.com/DiligentGraphics/stb.git)
@@ -132,7 +132,9 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/CoordinateConverter.cpp
   src/GLTFBinaryWriter.cpp
   src/GLTFDocumentBuilder.cpp
+  src/ImageDecoder.cpp
   src/MDLConverter.cpp
+  src/MDLMaterialFile.cpp
   src/PNGEncoder.cpp
   src/SHA256.cpp
   src/TinyGLTF.cpp)

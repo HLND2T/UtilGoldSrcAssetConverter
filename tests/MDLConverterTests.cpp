@@ -6,6 +6,7 @@
 #include "GLBTestReader.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "GoldSrcRenderMDLTestFile.h"
+#include "PNGEncoder.h"
 #include "SHA256.h"
 
 #include <nlohmann/json.hpp>
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
 #include <set>
@@ -127,11 +129,37 @@ private:
     std::vector<DiagnosticCode>& m_Diagnostics;
 };
 
-//A request for a model, with its texture model when it is not empty.
+//The files of a game directory, which a conversion reads through IConversionFileReader, and the paths it asked for, in
+//order.
+class CTestFileReader final : public IConversionFileReader
+{
+public:
+    bool ReadFile(const char* szPath, const std::uint8_t** ppData, std::uint64_t* pBytes) noexcept override
+    {
+        m_Asked.push_back(szPath);
+
+        const auto found = m_Files.find(szPath);
+
+        if (found == m_Files.end())
+            return false;
+
+        *ppData = found->second.data();
+        *pBytes = found->second.size();
+
+        return true;
+    }
+
+    std::map<std::string, std::vector<std::uint8_t>> m_Files;
+    std::vector<std::string>                         m_Asked;
+};
+
+//A request for a model, with its texture model when it is not empty, and its material file and file reader when given.
 struct TestRequest
 {
     const std::vector<std::uint8_t>* pModel{};
     const std::vector<std::uint8_t>* pTextureModel{};
+    const std::string*               pMaterialFile{};
+    IConversionFileReader*           pFileReader{};
     MDLConversionOptions             options;
     const char*                      szSourceModelPath{s_TestSourceModel};
     std::uint32_t                    acceptedFiles{s_ConvertedFileCount};
@@ -159,6 +187,14 @@ static MDLRun ConvertModel(const TestRequest& request)
         view.pTextureModelFile     = request.pTextureModel->data();
         view.textureModelFileBytes = request.textureModelBytes.value_or(static_cast<std::uint32_t>(request.pTextureModel->size()));
     }
+
+    if (request.pMaterialFile)
+    {
+        view.pMaterialFile     = reinterpret_cast<const std::uint8_t*>(request.pMaterialFile->data());
+        view.materialFileBytes = static_cast<std::uint32_t>(request.pMaterialFile->size());
+    }
+
+    view.pFileReader = request.pFileReader;
 
     run.summary = ConvertMDL(view);
 
@@ -199,6 +235,29 @@ static void PatchBoneValues(TestMDLFile& file, std::uint32_t bone, const Vector3
         PatchUInt32(file.bytes, offset, bits);
         offset += sizeof(bits);
     }
+}
+
+//The bytes of a texture's name, and the name the tests give the test model's second texture, "Packed_D0_N1", to convert
+//it as a texture of one image.
+constexpr std::uint32_t s_TextureNameBytes   = 64;
+constexpr char          s_PlainTextureName[] = "skin_b";
+
+//Writes name over the name of texture texture of file, padded with null characters.
+static void PatchTextureName(TestMDLFile& file, std::uint32_t texture, const std::string& name)
+{
+    const auto record = file.textures + texture * TestMDLTextureBytes;
+
+    std::fill_n(file.bytes.begin() + record, s_TextureNameBytes, 0);
+    std::copy(name.begin(), name.end(), file.bytes.begin() + record);
+}
+
+//The test model with textures of one image each, so that both normalize texture coordinates by the same size.
+static TestMDLFile MakePlainTestMDL()
+{
+    auto file = MakeTestMDL();
+    PatchTextureName(file, 1, s_PlainTextureName);
+
+    return file;
 }
 
 //The test model with both bones moved and turned, and the main submodel's normals bound to the other bone than their
@@ -616,7 +675,10 @@ static void TestJointMapping()
 //sources, the skeleton and the render asset, as the summary and the GLB's extras do.
 static void TestPackage()
 {
-    const auto file    = MakePosedTestMDL();
+    //Equal points of meshes drawing textures of one size merge.
+    auto file = MakePosedTestMDL();
+    PatchTextureName(file, 1, s_PlainTextureName);
+
     const auto run     = ConvertModel(file.bytes);
     const auto package = ReadPackage(run, "mdl_package.glb");
 
@@ -747,7 +809,7 @@ static std::vector<std::uint8_t> DecodeBaseColor(const Document& document, const
 //stored. Primitives draw the first family's texture, with texture coordinates normalized by its size.
 static void TestMaterials()
 {
-    auto file = MakeTestMDL();
+    auto file = MakePlainTestMDL();
 
     //Texture 0: palette index 1 at its first texel, index 255 at its second, masked, double sided and unmipmapped.
     //Texture 1, not masked: index 255 at its first texel.
@@ -770,7 +832,7 @@ static void TestMaterials()
     const auto& gltf     = package.document.gltf;
     const auto& textures = package.Goldsrc()["textures"];
 
-    Require(textures.size() == TestMDLTextureCount && textures[0]["name"] == "skin_a" && textures[1]["name"] == "Packed_D0_N1" && textures[1]["flags"] == MDLTextureChrome, "texture records");
+    Require(textures.size() == TestMDLTextureCount && textures[0]["name"] == "skin_a" && textures[1]["name"] == s_PlainTextureName && textures[1]["flags"] == MDLTextureChrome, "texture records");
     Require(textures[0]["width"] == TestMDLTextureSize && textures[0]["height"] == TestMDLTextureSize, "texture sizes");
     Require(package.Goldsrc()["skinFamilies"] == json::array({json::array({0, 1}), json::array({1, 0})}), "skin families as stored");
 
@@ -814,7 +876,7 @@ static void TestMaterials()
     //s is divided by the width and t by the height.
     constexpr std::uint32_t s_NarrowTextureHeight = TestMDLTextureSize / 2;
 
-    auto narrowFile = MakeTestMDL();
+    auto narrowFile = MakePlainTestMDL();
     PatchUInt32(narrowFile.bytes, narrowFile.textures + s_TextureHeightOffset, s_NarrowTextureHeight);
 
     const auto  narrow          = ReadPackage(ConvertModel(narrowFile.bytes), "mdl_narrow_texture.glb");
@@ -837,7 +899,6 @@ static void TestMaterials()
 //check the first texels.
 constexpr char          s_VariantsExtension[]  = "KHR_materials_variants";
 constexpr char          s_TransformExtension[] = "KHR_texture_transform";
-constexpr std::uint32_t s_TextureNameBytes     = 64;
 constexpr std::uint32_t s_SingleFamilyCount    = 1;
 constexpr int           s_RemapMaskChannels    = 1;
 constexpr std::size_t   s_PNGBitDepthOffset    = 24;
@@ -873,22 +934,13 @@ static std::vector<int> ReadVariantMaterials(const json& primitive, std::uint32_
     return materials;
 }
 
-//Writes name over the name of texture texture of file, padded with null characters.
-static void PatchTextureName(TestMDLFile& file, std::uint32_t texture, const std::string& name)
-{
-    const auto record = file.textures + texture * TestMDLTextureBytes;
-
-    std::fill_n(file.bytes.begin() + record, s_TextureNameBytes, 0);
-    std::copy(name.begin(), name.end(), file.bytes.begin() + record);
-}
-
 //Every skin family is a variant. A primitive maps the families that draw it with another material than its own. A family
 //whose texture differs in size from the one that normalizes a primitive's texture coordinates draws a copy of the
 //material that scales them by the ratio of the sizes, as GoldSrc divides texel coordinates by the size of the texture
 //it draws.
 static void TestSkinVariants()
 {
-    const auto  package    = ReadPackage(ConvertModel(MakeTestMDL().bytes), "mdl_variants.glb");
+    const auto  package    = ReadPackage(ConvertModel(MakePlainTestMDL().bytes), "mdl_variants.glb");
     const auto& gltf       = package.document.gltf;
     const auto& textures   = package.Goldsrc()["textures"];
     const auto  material0  = textures[0]["material"].get<int>();
@@ -913,10 +965,9 @@ static void TestSkinVariants()
     constexpr Texcoord      s_FanScale{1.0, 2.0};
     constexpr std::uint32_t s_ScaledMaterialCount = 2;
 
-    auto narrowFile = MakeTestMDL();
+    auto narrowFile = MakePlainTestMDL();
     PatchUInt32(narrowFile.bytes, narrowFile.textures + s_TextureHeightOffset, s_NarrowTextureHeight);
     PatchUInt32(narrowFile.bytes, narrowFile.textures + TestMDLTextureBytes + s_TextureFlagsOffset, 0);
-    PatchTextureName(narrowFile, 1, "skin_b");
 
     const auto  narrow           = ReadPackage(ConvertModel(narrowFile.bytes), "mdl_variants_scaled.glb");
     const auto& narrowGLTF       = narrow.document.gltf;
@@ -1254,6 +1305,410 @@ static void TestDeterminism()
     Require(std::string(ConvertModel(changed).summary.szCacheKey) != first.summary.szCacheKey, "the model's bytes are part of the cache key");
 }
 
+//Material files (see TestMaterialFile): an uncompressed TGA file of 32-bit texels stored top row first, as its header's
+//fields at these offsets give it, and the alpha of every test texel.
+constexpr std::size_t  s_TGAHeaderBytes      = 18;
+constexpr std::size_t  s_TGAImageTypeOffset  = 2;
+constexpr std::size_t  s_TGAWidthOffset      = 12;
+constexpr std::size_t  s_TGAHeightOffset     = 14;
+constexpr std::size_t  s_TGABitsOffset       = 16;
+constexpr std::size_t  s_TGADescriptorOffset = 17;
+constexpr std::uint8_t s_TGATrueColor        = 2;
+constexpr std::uint8_t s_TGABitsPerTexel     = 32;
+constexpr std::uint8_t s_TGATopLeftAlpha8    = 0x28;
+constexpr std::size_t  s_TGARedChannel       = 0;
+constexpr std::size_t  s_TGABlueChannel      = 2;
+constexpr std::uint8_t s_TestOpaqueAlpha     = std::numeric_limits<std::uint8_t>::max();
+constexpr std::size_t  s_AlphaChannel        = 3;
+
+//RGBA8 texels of a width * height test image, every color byte distinct from its neighbours, starting at first.
+static std::vector<std::uint8_t> MakeTestTexels(std::uint32_t width, std::uint32_t height, std::uint8_t first)
+{
+    std::vector<std::uint8_t> texels(std::size_t(width) * height * GoldSrcRender::RGBABytes);
+
+    for (std::size_t i = 0; i < texels.size(); ++i)
+        texels[i] = i % GoldSrcRender::RGBABytes == s_AlphaChannel ? s_TestOpaqueAlpha : static_cast<std::uint8_t>(first + i);
+
+    return texels;
+}
+
+static std::vector<std::uint8_t> EncodeTestPNG(const std::vector<std::uint8_t>& texels, std::uint32_t width, std::uint32_t height)
+{
+    std::vector<std::uint8_t> png;
+    Require(EncodePNG(texels.data(), width, height, GoldSrcRender::RGBABytes, png), "encode a test PNG");
+
+    return png;
+}
+
+static std::vector<std::uint8_t> EncodeTestTGA(const std::vector<std::uint8_t>& texels, std::uint32_t width, std::uint32_t height)
+{
+    std::vector<std::uint8_t> tga(s_TGAHeaderBytes);
+    tga[s_TGAImageTypeOffset] = s_TGATrueColor;
+    PatchUInt16(tga, s_TGAWidthOffset, static_cast<std::uint16_t>(width));
+    PatchUInt16(tga, s_TGAHeightOffset, static_cast<std::uint16_t>(height));
+    tga[s_TGABitsOffset]       = s_TGABitsPerTexel;
+    tga[s_TGADescriptorOffset] = s_TGATopLeftAlpha8;
+
+    //TGA texels are BGRA.
+    for (std::size_t i = 0; i < texels.size(); i += GoldSrcRender::RGBABytes)
+    {
+        const auto first = tga.size();
+        tga.insert(tga.end(), texels.begin() + i, texels.begin() + i + GoldSrcRender::RGBABytes);
+        std::swap(tga[first + s_TGARedChannel], tga[first + s_TGABlueChannel]);
+    }
+
+    return tga;
+}
+
+//The texels of the image of a glTF texture.
+static std::vector<std::uint8_t> DecodeTexture(const Document& document, int texture, int& width, int& height)
+{
+    return DecodeImage(document, document.gltf["textures"][texture]["source"].get<int>(), static_cast<int>(GoldSrcRender::RGBABytes), width, height);
+}
+
+//Whether every vertex of primitive has TEXCOORD_0 equal to its texel coordinates divided by size.
+static bool HasTexcoordsNormalizedBy(const Document& document, const json& primitive, const Texcoord& size)
+{
+    const auto texcoords = ReadFloats(document, primitive["attributes"]["TEXCOORD_0"].get<int>(), s_TexcoordComponents);
+    const auto texels    = ReadFloats(document, primitive["attributes"]["_GOLDSRC_TEXEL_UV"].get<int>(), s_TexcoordComponents);
+
+    for (const auto vertex : ReadIndices(document, primitive["indices"].get<int>()))
+    {
+        const auto s = std::size_t(vertex) * s_TexcoordComponents;
+
+        if (texcoords[s] != static_cast<float>(texels[s] / size[0]) || texcoords[s + 1] != static_cast<float>(texels[s + 1] / size[1]))
+            return false;
+    }
+
+    return true;
+}
+
+//The KHR_texture_transform scale of a texture of a material, none when it has no transform.
+static std::optional<Texcoord> ReadTextureScale(const json& textureInfo)
+{
+    const auto extensions = textureInfo.value("extensions", json::object());
+
+    if (!extensions.contains(s_TransformExtension))
+        return std::nullopt;
+
+    return extensions[s_TransformExtension]["scale"].get<Texcoord>();
+}
+
+//The material file "<model>_external.txt" of the plain test model:
+//- texture 0, skin_a, masked and unmipmapped, drawn as an 8x2 TGA replacement spanning twice the texture's size
+//  (replace scale -2), with a PNG normal map, a parallax map that is missing, a DDS specular map, which ends its lookup
+//  as GoldSrc would load it, and a base specular;
+//- texture 1, skin_b, named twice: its first replacement, a 16x8 TGA image, loads, the second does not decode, so the
+//  first is drawn, with the replace scale of the second, the last entity naming the texture;
+//- the model flags, shading parameters and a bone's flags.
+//The replacements, of other sizes than their textures, normalize texture coordinates by other sizes, and the second
+//skin family, which swaps the textures, draws scaled copies of their materials.
+constexpr std::uint32_t s_ReplaceWidth     = 8;
+constexpr std::uint32_t s_ReplaceHeight    = 2;
+constexpr float         s_TextureSizeScale = 2;
+constexpr std::uint32_t s_FirstWidth       = 16;
+constexpr std::uint32_t s_FirstHeight      = 8;
+constexpr Texcoord      s_FirstScale{0.5, 0.25};
+constexpr std::uint32_t s_NormalSize        = 2;
+constexpr std::uint8_t  s_ReplaceFirstByte  = 1;
+constexpr std::uint8_t  s_FirstFirstByte    = 50;
+constexpr std::uint8_t  s_NormalFirstByte   = 100;
+constexpr double        s_TestOutlineSize   = 2;
+constexpr double        s_TestBaseSpecularS = 0.5;
+constexpr double        s_TestBaseSpecularT = 3;
+constexpr std::uint32_t s_MaterialTextures  = 2;
+constexpr std::uint32_t s_MaterialImages    = 3;
+
+static std::string MakeTestMaterialFile()
+{
+    return "// The test model's material file\n"
+           "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n\"flags\" \"STUDIO_NF_MASKED\"\n\"flags\" \"STUDIO_NF_NOMIPS\"\n"
+           "\"replacetexture\" \"models/test/skin_a_hd\"\n\"replacescale\" \"-" +
+        std::to_string(static_cast<int>(s_TextureSizeScale)) +
+        "\"\n"
+        "\"normaltexture\" \"skin_a_n.png\"\n\"parallaxtexture\" \"missing\"\n\"speculartexture\" \"models/test/spec.dds\"\n"
+        "\"base_specular\" \"0.5 3\"\n}\n"
+        "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"replacetexture\" \"models/test/first.tga\"\n}\n"
+        "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"replacetexture\" \"models\\test\\broken.png\"\n"
+        "\"replacescale\" \"0.5 0.25\"\n}\n"
+        "{\n\"classname\" \"studio_efx\"\n\"flags\" \"FMODEL_OUTLINE\"\n}\n"
+        "{\n\"classname\" \"studio_celshade_control\"\n\"outline_size\" \"2\"\n\"rimlight_color\" \"255 0 0\"\n}\n"
+        "{\n\"classname\" \"studio_bone\"\n\"name\" \"child\"\n\"flags\" \"STUDIO_BF_LOWERBODY\"\n}\n";
+}
+
+//The game directory of the test material file: the images it names, by the paths GoldSrc finds them at, and a file that
+//is not an image where the second replacement of skin_b is.
+static CTestFileReader MakeTestMaterialReader()
+{
+    CTestFileReader reader;
+    reader.m_Files["models/test/skin_a_hd.tga"] = EncodeTestTGA(MakeTestTexels(s_ReplaceWidth, s_ReplaceHeight, s_ReplaceFirstByte), s_ReplaceWidth, s_ReplaceHeight);
+    reader.m_Files["gfx/skin_a_n.png"]          = EncodeTestPNG(MakeTestTexels(s_NormalSize, s_NormalSize, s_NormalFirstByte), s_NormalSize, s_NormalSize);
+    reader.m_Files["models/test/spec.dds"]      = {'D', 'D', 'S', ' '};
+    reader.m_Files["models/test/broken.png"]    = {'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e'};
+    reader.m_Files["models/test/first.tga"]     = EncodeTestTGA(MakeTestTexels(s_FirstWidth, s_FirstHeight, s_FirstFirstByte), s_FirstWidth, s_FirstHeight);
+
+    return reader;
+}
+
+//What a material file sets: flags, replacements drawn at the sizes their replace scales give, normal maps, base
+//specular, the model's and bones' flags and the shading parameters, each image the last one that loads, and every file
+//it looked up recorded with its digest in the manifest and the cache key.
+static void TestMaterialFile()
+{
+    const auto file     = MakePlainTestMDL();
+    const auto text     = MakeTestMaterialFile();
+    auto       reader   = MakeTestMaterialReader();
+    const auto source   = ReadSourceModel(file.bytes);
+    const auto textHash = HashBytes(std::vector<std::uint8_t>(text.begin(), text.end()));
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  run      = ConvertModel(request);
+    const auto  package  = ReadPackage(run, "mdl_material_file.glb");
+    const auto& gltf     = package.document.gltf;
+    const auto& goldsrc  = package.Goldsrc();
+    const auto& textures = goldsrc["textures"];
+
+    Require(HasDiagnostic(run, DiagnosticCode::MissingMaterialImage) && HasDiagnostic(run, DiagnosticCode::UnsupportedMaterialImage) && !HasDiagnostic(run, DiagnosticCode::InvalidMaterialFile), "missing and unsupported images are reported");
+    Require(run.summary.statistics.materialTextureCount == s_MaterialTextures && run.summary.statistics.materialImageCount == s_MaterialImages, "material statistics");
+
+    //Texture 0: masked by the file, drawn as its replacement, which spans twice the texture's size.
+    const Texcoord replacedSize{TestMDLTextureSize * s_TextureSizeScale, TestMDLTextureSize * s_TextureSizeScale};
+    const auto&    first = gltf["materials"][textures[0]["material"].get<int>()];
+
+    Require(first["alphaMode"] == "MASK" && first["extras"]["goldsrc"]["flags"] == (MDLTextureMasked | MDLTextureNoMips | source.model.textures[0].flags), "the file's flags make the material masked");
+    Require(textures[0]["flags"] == source.model.textures[0].flags && textures[0]["materialFile"]["flags"] == first["extras"]["goldsrc"]["flags"], "the texture's own flags and the file's");
+    Require(textures[0]["texcoordSize"] == json(replacedSize) && textures[0]["materialFile"]["replaceScale"] == json::array({-s_TextureSizeScale, -s_TextureSizeScale}), "a negative replace scale scales the texture's size");
+    Require(first["extras"]["goldsrc"]["baseSpecular"] == json::array({s_TestBaseSpecularS, s_TestBaseSpecularT}) && textures[0]["materialFile"]["baseSpecular"] == first["extras"]["goldsrc"]["baseSpecular"], "the base specular");
+    Require(!first["extras"]["goldsrc"].contains("parallaxMap") && !first["extras"]["goldsrc"].contains("specularMap"), "a missing and an unsupported image leave their maps out");
+
+    int        width{}, height{};
+    const auto replacement = DecodeTexture(package.document, first["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>(), width, height);
+    Require(width == static_cast<int>(s_ReplaceWidth) && height == static_cast<int>(s_ReplaceHeight) && replacement == MakeTestTexels(s_ReplaceWidth, s_ReplaceHeight, s_ReplaceFirstByte), "the replacement is the base color, decoded from TGA");
+    Require(!ReadTextureScale(first["pbrMetallicRoughness"]["baseColorTexture"]), "the texture's own material samples at its coordinates");
+
+    const auto normal = DecodeTexture(package.document, first["normalTexture"]["index"].get<int>(), width, height);
+    Require(normal == MakeTestTexels(s_NormalSize, s_NormalSize, s_NormalFirstByte) && !ReadTextureScale(first["normalTexture"]), "the normal map, at the coordinates of the whole replacement");
+
+    const auto& images = textures[0]["materialFile"]["images"];
+    Require(images["replacetexture"]["path"] == "models/test/skin_a_hd.tga" && images["normaltexture"]["path"] == "gfx/skin_a_n.png" && !images.contains("parallaxtexture") && !images.contains("speculartexture"), "the paths of the images that loaded");
+
+    //The replacements are mipmapped as the textures' flags say after the file's.
+    const auto SamplerOf = [&gltf](const json& material) {
+        const auto& texture = gltf["textures"][material["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>()];
+
+        return gltf["samplers"][texture["sampler"].get<int>()]["minFilter"];
+    };
+
+    //Texture 1: the first replacement, the second not decoding, at the second entity's replace scale.
+    const Texcoord firstSize{s_FirstWidth * s_FirstScale[0], s_FirstHeight * s_FirstScale[1]};
+    const auto&    second = gltf["materials"][textures[1]["material"].get<int>()];
+    const auto     drawn  = DecodeTexture(package.document, second["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>(), width, height);
+
+    Require(drawn == MakeTestTexels(s_FirstWidth, s_FirstHeight, s_FirstFirstByte) && textures[1]["materialFile"]["images"]["replacetexture"]["path"] == "models/test/first.tga", "the last replacement that loads");
+    Require(textures[1]["texcoordSize"] == json(firstSize) && textures[1]["materialFile"]["replaceScale"] == json(s_FirstScale), "the last entity's replace scale scales the replacement's size");
+    Require(!second.contains("alphaMode") && !second.contains("normalTexture"), "an entity without flags or normal map");
+    Require(SamplerOf(first) == s_FilterLinear && SamplerOf(second) == s_FilterLinearMipmaps, "replacements mipmapped unless the flags say otherwise");
+
+    //The strip draws texture 0, the fan texture 1; the second family swaps them, sampling the other replacement at the
+    //primitive's coordinates scaled by the ratio of the sizes.
+    const auto& submodel   = goldsrc["bodyParts"][0]["submodels"][0];
+    const auto& primitives = gltf["meshes"][submodel["mesh"].get<int>()]["primitives"];
+
+    Require(HasTexcoordsNormalizedBy(package.document, primitives[0], replacedSize) && HasTexcoordsNormalizedBy(package.document, primitives[1], firstSize), "texture coordinates normalized by the replacements' sizes");
+
+    const Texcoord stripScale{replacedSize[0] / firstSize[0], replacedSize[1] / firstSize[1]};
+    const Texcoord fanScale{firstSize[0] / replacedSize[0], firstSize[1] / replacedSize[1]};
+    const auto&    stripCopy = gltf["materials"][ReadVariantMaterials(primitives[0], TestMDLSkinFamilyCount)[1]];
+    const auto&    fanCopy   = gltf["materials"][ReadVariantMaterials(primitives[1], TestMDLSkinFamilyCount)[1]];
+
+    Require(ReadTextureScale(stripCopy["pbrMetallicRoughness"]["baseColorTexture"]) == stripScale && stripCopy["extras"]["goldsrc"]["textureIndex"] == 1, "the strip's second family samples the other replacement at its size");
+    const auto replacedName = std::to_string(static_cast<int>(replacedSize[0])) + "x" + std::to_string(static_cast<int>(replacedSize[1]));
+    Require(stripCopy["name"] == std::string(s_PlainTextureName) + "@" + replacedName, "a scaled material is named after the size normalizing its coordinates");
+    Require(ReadTextureScale(fanCopy["pbrMetallicRoughness"]["baseColorTexture"]) == fanScale && ReadTextureScale(fanCopy["normalTexture"]) == fanScale, "the fan's second family scales the base color and normal maps alike");
+
+    //The model: the flags it adds, the bones' flags and the shading parameters, colors normalized.
+    const auto& materialFile = goldsrc["materialFile"];
+    Require(materialFile["hash"] == textHash && materialFile["applied"] == true && materialFile["extraModelFlags"] == (MDLModelOutline & ~source.model.flags), "the material file's model record");
+    Require(materialFile["boneFlags"] == json::array({source.model.boneFlags[0], source.model.boneFlags[1] | MDLBoneLowerBody}), "the bones' flags");
+    Require(materialFile["shading"] == json({{"outline_size", json::array({s_TestOutlineSize})}, {"rimlight_color", json::array({1.0, 0.0, 0.0})}}), "the shading parameters by their keys");
+
+    //Every file looked up, in order, with the digests of those there; the cache key covers them.
+    const auto Digest = [&reader](const std::string& path) {
+        return HashBytes(reader.m_Files.at(path));
+    };
+
+    const auto expectedDependencies = json::array({
+        {{"path", "models/test/skin_a_hd.tga"}, {"sha256", Digest("models/test/skin_a_hd.tga")}},
+        {{"path", "gfx/skin_a_n.png"}, {"sha256", Digest("gfx/skin_a_n.png")}},
+        {{"path", "gfx/missing.tga"}, {"sha256", nullptr}},
+        {{"path", "models/test/spec.dds"}, {"sha256", Digest("models/test/spec.dds")}},
+        {{"path", "models/test/broken.png"}, {"sha256", Digest("models/test/broken.png")}},
+        {{"path", "gfx/models/test/broken.png"}, {"sha256", nullptr}},
+        {{"path", "models/test/first.tga"}, {"sha256", Digest("models/test/first.tga")}},
+    });
+
+    Require(package.manifest["materialDependencies"] == expectedDependencies && package.manifest["materialFileSHA256"] == textHash && run.summary.szMaterialFileHash == textHash, "the manifest records the material file and its images");
+    Require(std::string(run.summary.szCacheKey).find(":material=" + textHash + ":images=") != std::string::npos, "the cache key holds the material file's digest");
+
+    const auto CacheKeyWith = [&](const std::string& path, std::vector<std::uint8_t> bytes) {
+        auto changed               = MakeTestMaterialReader();
+        changed.m_Files[path]      = std::move(bytes);
+        auto changedRequest        = request;
+        changedRequest.pFileReader = &changed;
+
+        return std::string(ConvertModel(changedRequest).summary.szCacheKey);
+    };
+
+    Require(CacheKeyWith("models/test/first.tga", EncodeTestTGA(MakeTestTexels(s_FirstWidth, s_FirstHeight, s_NormalFirstByte), s_FirstWidth, s_FirstHeight)) != run.summary.szCacheKey, "an image's bytes change the cache key");
+    Require(CacheKeyWith("models/test/spec.dds", {'D', 'D', 'S'}) != run.summary.szCacheKey, "an unsupported image's bytes change the cache key");
+
+    //Without the file, the model converts as before and records none.
+    const auto plain = ReadPackage(ConvertModel(file.bytes), "mdl_material_none.glb");
+    Require(plain.manifest["materialFileSHA256"].is_null() && plain.manifest["materialDependencies"] == json::array() && !plain.Goldsrc().contains("materialFile"), "no material file, no records");
+    Require(!plain.Goldsrc()["textures"][0].contains("materialFile") && plain.Goldsrc()["textures"][0]["texcoordSize"] == json::array({TestMDLTextureSize, TestMDLTextureSize}), "textures without material file");
+}
+
+//A material file with a syntax error sets nothing, as GoldSrc ignores it, but its digest is recorded; one whose images
+//cannot be read leaves them out.
+static void TestInvalidMaterialFile()
+{
+    const auto file   = MakePlainTestMDL();
+    const auto broken = std::string("{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n\"flags\" \"STUDIO_NF_MASKED\"\n");
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &broken;
+
+    const auto  run          = ConvertModel(request);
+    const auto  package      = ReadPackage(run, "mdl_material_broken.glb");
+    const auto& gltf         = package.document.gltf;
+    const auto& materialFile = package.Goldsrc()["materialFile"];
+
+    Require(HasDiagnostic(run, DiagnosticCode::InvalidMaterialFile) && materialFile["applied"] == false && !materialFile.contains("shading"), "a syntax error is reported and the file sets nothing");
+    Require(!gltf["materials"][0].contains("alphaMode") && !package.Goldsrc()["textures"][0].contains("materialFile"), "the textures keep their flags");
+
+    //Without a file reader the images are missing.
+    const auto text       = MakeTestMaterialFile();
+    request.pMaterialFile = &text;
+
+    const auto unread = ConvertModel(request);
+    Require(unread.summary.error == ConversionError::None && HasDiagnostic(unread, DiagnosticCode::MissingMaterialImage) && unread.summary.statistics.materialImageCount == 0, "no reader, no images");
+
+    //A material file without bytes is refused, as a texture model without bytes is.
+    const std::string empty;
+    request.pMaterialFile = &empty;
+
+    Require(ConvertModel(request).summary.error == ConversionError::InvalidRequest, "a material file without bytes");
+}
+
+//Gives every texel of texture texture of file a palette entry and color of its own.
+static void WriteDistinctTexels(TestMDLFile& file, std::uint32_t texture)
+{
+    const auto pixels = TestMDLTextureSize * TestMDLTextureSize;
+    const auto data   = file.textureData + texture * (pixels + TestMDLPaletteBytes);
+
+    for (std::uint32_t i = 0; i < pixels; ++i)
+    {
+        file.bytes[data + i] = static_cast<std::uint8_t>(i);
+
+        for (std::uint32_t channel = 0; channel < s_TestPaletteChannels; ++channel)
+            file.bytes[data + pixels + i * s_TestPaletteChannels + channel] = static_cast<std::uint8_t>(i * s_TestPaletteChannels + channel + 1);
+    }
+}
+
+//A "Packed_" texture is split into its columns: the diffuse column is the base color, the normal column the normal map,
+//and texture coordinates are normalized by a column's share of the size, as GoldSrc samples column i at them plus
+//i / count. A material file's maps the name gives no column of keep the size of the whole image.
+static void TestPackedTextures()
+{
+    constexpr std::uint32_t s_TestColumns = 2;
+    constexpr std::uint32_t s_ColumnWidth = TestMDLTextureSize / s_TestColumns;
+
+    //The test model's texture 1 is "Packed_D0_N1"; every texel of it gets a color of its own, so that columns differ.
+    auto file = MakeTestMDL();
+    WriteDistinctTexels(file, 1);
+
+    const auto  run      = ConvertModel(file.bytes);
+    const auto  package  = ReadPackage(run, "mdl_packed.glb");
+    const auto& gltf     = package.document.gltf;
+    const auto& textures = package.Goldsrc()["textures"];
+    const auto& packed   = textures[1]["packed"];
+
+    Require(packed["count"] == s_TestColumns && packed["diffuse"] == 0 && packed["normal"] == 1 && packed["parallax"] == -1 && packed["specular"] == -1 && packed["columns"].size() == s_TestColumns, "the packed record");
+    Require(!textures[0].contains("packed") && textures[1]["texcoordSize"] == json::array({s_ColumnWidth, TestMDLTextureSize}), "a column's share of the size");
+
+    int        width{}, height{};
+    const auto whole = DecodeImage(package.document, textures[1]["image"].get<int>(), static_cast<int>(GoldSrcRender::RGBABytes), width, height);
+
+    //Column c of the texture's own image.
+    const auto ColumnOf = [&whole](std::uint32_t column) {
+        std::vector<std::uint8_t> texels;
+        const auto                columnBytes = std::size_t(s_ColumnWidth) * GoldSrcRender::RGBABytes;
+
+        for (std::uint32_t row = 0; row < TestMDLTextureSize; ++row)
+        {
+            const auto first = whole.begin() + row * TestMDLTextureSize * GoldSrcRender::RGBABytes + column * columnBytes;
+            texels.insert(texels.end(), first, first + columnBytes);
+        }
+
+        return texels;
+    };
+
+    const auto& material = gltf["materials"][textures[1]["material"].get<int>()];
+    Require(DecodeTexture(package.document, material["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>(), width, height) == ColumnOf(0) && width == static_cast<int>(s_ColumnWidth), "the diffuse column is the base color");
+    Require(DecodeTexture(package.document, material["normalTexture"]["index"].get<int>(), width, height) == ColumnOf(1) && !ReadTextureScale(material["normalTexture"]), "the normal column is the normal map");
+
+    const auto&    submodel   = package.Goldsrc()["bodyParts"][0]["submodels"][0];
+    const auto&    primitives = gltf["meshes"][submodel["mesh"].get<int>()]["primitives"];
+    const Texcoord columnSize{s_ColumnWidth, TestMDLTextureSize};
+    const Texcoord textureSize{TestMDLTextureSize, TestMDLTextureSize};
+
+    Require(HasTexcoordsNormalizedBy(package.document, primitives[0], textureSize) && HasTexcoordsNormalizedBy(package.document, primitives[1], columnSize), "the fan's coordinates normalized by the column");
+
+    //The second family swaps the textures: the strip samples the packed texture's columns at s scaled by count, the fan
+    //texture 0 at s scaled by 1 / count.
+    const auto&    stripCopy = gltf["materials"][ReadVariantMaterials(primitives[0], TestMDLSkinFamilyCount)[1]];
+    const auto&    fanCopy   = gltf["materials"][ReadVariantMaterials(primitives[1], TestMDLSkinFamilyCount)[1]];
+    const Texcoord stripScale{static_cast<double>(s_TestColumns), 1.0};
+    const Texcoord fanScale{1.0 / s_TestColumns, 1.0};
+
+    Require(ReadTextureScale(stripCopy["pbrMetallicRoughness"]["baseColorTexture"]) == stripScale && ReadTextureScale(stripCopy["normalTexture"]) == stripScale, "the packed texture's maps scaled for the strip");
+    Require(ReadTextureScale(fanCopy["pbrMetallicRoughness"]["baseColorTexture"]) == fanScale, "texture 0 scaled for the fan");
+
+    //A specular column, and a normal map from the material file, which spans the whole image: the normal map samples at
+    //the coordinates scaled by 1 / count.
+    auto specularFile = MakeTestMDL();
+    PatchTextureName(specularFile, 1, "Packed_D0_S1");
+
+    const auto text             = std::string("{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"Packed_D0_S1\"\n\"normaltexture\" \"n.png\"\n}\n");
+    auto       reader           = CTestFileReader();
+    reader.m_Files["gfx/n.png"] = EncodeTestPNG(MakeTestTexels(s_NormalSize, s_NormalSize, s_NormalFirstByte), s_NormalSize, s_NormalSize);
+
+    TestRequest request;
+    request.pModel        = &specularFile.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  specular         = ReadPackage(ConvertModel(request), "mdl_packed_specular.glb");
+    const auto& specularTexture  = specular.Goldsrc()["textures"][1];
+    const auto& specularMaterial = specular.document.gltf["materials"][specularTexture["material"].get<int>()];
+
+    Require(ReadTextureScale(specularMaterial["normalTexture"]) == fanScale, "a material file's normal map spans the whole packed image");
+    Require(specularMaterial["extras"]["goldsrc"]["specularMap"] == json({{"image", specularTexture["packed"]["columns"][1]}, {"texcoordScale", json::array({1.0, 1.0})}}), "the specular column");
+
+    //Three columns do not divide 4 texels: the texture is drawn whole, which is reported.
+    auto oddFile = MakeTestMDL();
+    PatchTextureName(oddFile, 1, "Packed_D0_N1_S2");
+
+    const auto odd     = ConvertModel(oddFile.bytes);
+    const auto oddRead = ReadPackage(odd, "mdl_packed_odd.glb");
+    Require(HasDiagnostic(odd, DiagnosticCode::InvalidPackedTexture) && !oddRead.Goldsrc()["textures"][1].contains("packed") && oddRead.Goldsrc()["textures"][1]["texcoordSize"] == json(textureSize), "columns that do not divide the image");
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -1266,6 +1721,9 @@ int main(int argc, char** argv)
     TestMaterials();
     TestSkinVariants();
     TestRemapTextures();
+    TestMaterialFile();
+    TestInvalidMaterialFile();
+    TestPackedTextures();
     TestTextureModel();
     TestDiagnostics();
     TestInvalidRequests();

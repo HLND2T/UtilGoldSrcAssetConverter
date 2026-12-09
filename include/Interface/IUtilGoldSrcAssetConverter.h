@@ -149,7 +149,18 @@ enum class DiagnosticCode : std::uint32_t
     //A studio model without textures of its own was converted without its texture model: its meshes have no material.
     MissingTextureModel,
     //A mesh of a studio model that no skin family draws: its skin reference names no texture of the texture header.
-    UndrawnMesh
+    UndrawnMesh,
+    //A studio model's material file has a syntax error, after which it sets nothing, or an entity or key it leaves out.
+    InvalidMaterialFile,
+    //An image a material file names that no path of it gives, or none that decodes: the texture keeps the image of an
+    //earlier entity naming it, or none.
+    MissingMaterialImage,
+    //An image a material file names in a format the converter does not decode, which the engine may load: any but TGA,
+    //PNG, BMP and JPEG, by its extension, such as DDS. The texture keeps the image of an earlier entity naming it, or
+    //none.
+    UnsupportedMaterialImage,
+    //A "Packed_" texture whose image does not divide into its columns: it is converted as a texture of one image.
+    InvalidPackedTexture
 };
 
 //szMessage is borrowed for the duration of the sink call.
@@ -322,19 +333,34 @@ struct MDLConversionOptions
     float scaleFactor{1.0f};
 };
 
+//Reads the files a studio model's material file names (see MDLConversionRequestView), on the converting thread.
+class IConversionFileReader : public IBaseInterface
+{
+public:
+    //szPath is relative to the game directory, with '/' separators, as the engine looks it up through the game's search
+    //paths. Returns false when there is no such file or it cannot be read. *ppData is borrowed until the reader is
+    //called again or the conversion returns.
+    virtual bool ReadFile(const char* szPath, const std::uint8_t** ppData, std::uint64_t* pBytes) noexcept = 0;
+};
+
 //Everything is borrowed for the call. pModelFile is the main studio model as stored on disk. pTextureModelFile is its
 //texture model "<model>T.mdl", which the engine loads for a main file without textures of its own; null otherwise, and
 //InvalidRequest for a main file that has textures. szSourceModelPath, required, is the main file's path relative to the
 //game directory, such as "models/player/gign/gign.mdl": components separated by '/' or '\', none empty, "." or "..",
 //not absolute, without control characters or any of <>:"|?*, ending in ".mdl" in any case. It places the package
 //(see IConversionOutputSink), keeping its case, and the manifest records it with '/' separators. It is null-terminated
-//UTF-8 of at most MaxConversionStringLength bytes. pOutputSink is required; pDiagnosticSink may be null.
+//UTF-8 of at most MaxConversionStringLength bytes. pMaterialFile is the model's material file "<model>_external.txt",
+//which the engine reads beside the main file, null without one; its text ends at its first null byte. pFileReader reads
+//the images it names and may be null, leaving them missing. pOutputSink is required; pDiagnosticSink may be null.
 struct MDLConversionRequestView
 {
     const std::uint8_t*    pModelFile{};
     std::uint32_t          modelFileBytes{};
     const std::uint8_t*    pTextureModelFile{};
     std::uint32_t          textureModelFileBytes{};
+    const std::uint8_t*    pMaterialFile{};
+    std::uint32_t          materialFileBytes{};
+    IConversionFileReader* pFileReader{};
     MDLConversionOptions   options;
     const char*            szSourceModelPath{};
     IConversionOutputSink* pOutputSink{};
@@ -343,7 +369,8 @@ struct MDLConversionRequestView
 
 //Counts of a converted studio model. sourceVertexCount counts the points of the triangle commands, vertexCount the
 //vertices written once equal ones are merged. emptySubmodelCount counts the submodels without triangles, which have no
-//mesh; undrawnMeshCount the meshes no skin family draws.
+//mesh; undrawnMeshCount the meshes no skin family draws. materialTextureCount counts the textures the material file
+//sets, materialImageCount the images of it the converter loaded.
 struct MDLConversionStatistics
 {
     std::uint32_t boneCount{};
@@ -358,13 +385,16 @@ struct MDLConversionStatistics
     std::uint32_t textureCount{};
     std::uint32_t skinFamilyCount{};
     std::uint32_t undrawnMeshCount{};
+    std::uint32_t materialTextureCount{};
+    std::uint32_t materialImageCount{};
 };
 
 //As BSPConversionSummary. converterVersion and extrasSchemaVersion are the studio model conversion's, which change
 //independently of the map conversion's. szSourceHash and szTextureModelHash are SHA-256 digests of the main file and of
-//the texture model (empty without one), szSkeletonSignature that of the skeleton signature (see
+//the texture model (empty without one), szMaterialFileHash that of the material file (empty without one),
+//szSkeletonSignature that of the skeleton signature (see
 //GoldSrcRender::SerializeMDLSkeletonSignature) and szRenderAssetHash that of the GLB written; szCacheKey combines the
-//inputs' digests with both versions and the options.
+//inputs' digests, those of the images the material file names among them, with both versions and the options.
 struct MDLConversionSummary
 {
     ConversionError         error{ConversionError::None};
@@ -375,6 +405,7 @@ struct MDLConversionSummary
     std::uint32_t           extrasSchemaVersion{};
     char                    szSourceHash[SHA256HexCapacity]{};
     char                    szTextureModelHash[SHA256HexCapacity]{};
+    char                    szMaterialFileHash[SHA256HexCapacity]{};
     char                    szSkeletonSignature[SHA256HexCapacity]{};
     char                    szRenderAssetHash[SHA256HexCapacity]{};
     char                    szCacheKey[CacheKeyCapacity]{};
@@ -401,6 +432,6 @@ public:
     virtual GoldSrcAssetConverter::MDLConversionSummary ConvertMDL(const GoldSrcAssetConverter::MDLConversionRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_009"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_010"
 
 #endif

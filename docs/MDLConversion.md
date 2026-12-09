@@ -14,6 +14,12 @@ valid, and the other way round.
 `StudioConverterVersion` 2 adds skin families as material variants, scaled materials for families whose textures
 differ in size, and the remap masks of player color textures. The schema versions stay 1: these are new fields.
 
+`StudioConverterVersion` 3 converts the material file `<model>_external.txt` and `Packed_` textures (see "Material file"
+and "Packed textures"). Texture coordinates are normalized by the size of the base color map a texture is drawn with,
+materials record their flags, and the cache key covers the material file and the images it names. The schema versions
+stay 1: these are new fields. The interface is `UtilGoldSrcAssetConverterAPI_010`, whose request adds the material file
+and its file reader.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -29,10 +35,12 @@ differ in size, and the remap masks of player color textures. The schema version
 3. **Skeleton.** `GoldSrcRender::BuildMDLSkeleton` chains the bones in their default pose (`mstudiobone_t::value`) into
    bind matrices, as `StudioSetupBones` does without animation. A parent after its child, or values or matrices that
    are not finite, are `InvalidMDL`.
-4. **Materials.** A material per texture of the texture header (see "Materials").
-5. **Geometry.** A glTF mesh per submodel with triangles, a primitive per source mesh with triangles (see "Geometry").
-6. **Nodes and scenes.** `Studio_Root`, the bone nodes, the skin and a node per submodel mesh (see "Scene graph").
-7. **Output.** tinygltf writes the GLB; the output sink receives it, then the manifest, which records its SHA-256.
+4. **Material file.** The request's material file is read and resolved against the model, and the images it names are
+   read through the file reader (see "Material file").
+5. **Materials.** A material per texture of the texture header (see "Materials").
+6. **Geometry.** A glTF mesh per submodel with triangles, a primitive per source mesh with triangles (see "Geometry").
+7. **Nodes and scenes.** `Studio_Root`, the bone nodes, the skin and a node per submodel mesh (see "Scene graph").
+8. **Output.** tinygltf writes the GLB; the output sink receives it, then the manifest, which records its SHA-256.
 
 The same files and options always give the same bytes.
 
@@ -80,9 +88,10 @@ for any pose.
 - **Winding.** GoldSrc draws studio models culling counterclockwise triangles, so the front faces of its triangle
   commands are clockwise. glTF's front faces are counterclockwise: every triangle `(a, b, c)` is written `(a, c, b)`.
 - **Texture coordinates.** A mesh's skin reference picks a texture per skin family. `TEXCOORD_0` is normalized by the
-  size of the texture of the first family, else of the first family that has one; a mesh no family draws keeps texel
-  coordinates and is reported as `UndrawnMesh`. The engine normalizes by the size of the texture it draws: a family
-  whose texture differs in size draws a scaled material (see "Skin families").
+  size of the base color map of the texture of the first family, else of the first family that has one (see
+  "Materials"); a mesh no family draws keeps texel coordinates and is reported as `UndrawnMesh`. The engine normalizes
+  by the size of the texture it draws: a family whose base color map differs in size draws a scaled material (see
+  "Skin families").
 - **Vertices.** The points of a submodel's meshes are merged when every attribute is bit-identical; the primitives of a
   submodel share its vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
   file order, so a primitive's skin reference and the source mesh index stay known.
@@ -94,15 +103,24 @@ for any pose.
 
 A material per texture of the texture header, in texture order, including textures no mesh draws:
 
-- The base color is the texture's image, palette colors and opaque alpha, embedded as PNG. Palette index 255 of a
-  `MDLTextureMasked` texture is transparent black, and the material is `MASK` with cutoff 0.5.
+- The texture's image, palette colors and opaque alpha, is embedded as PNG. Palette index 255 of a texture with
+  `MDLTextureMasked` in its file is transparent black, as the engine uploads it before reading the material file.
+- The base color map is that image, the material file's replacement, or a column of a `Packed_` texture (see "Material
+  file" and "Packed textures"). Each map spans an extent in texels, its image's size or the size the material file
+  gives it, by which the engine normalizes the texel coordinates it samples it at; `TEXCOORD_0` is normalized by the
+  base color map's (`extras.goldsrc.textures[].texcoordSize`). A map of another extent, such as a normal map, samples
+  at `TEXCOORD_0` scaled by the ratio, with `KHR_texture_transform`.
+- The flags are the texture's after the material file's: `MDLTextureMasked` makes the material `MASK` with cutoff 0.5,
+  `MDLTextureDoubleFace` double sided.
 - Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
-- `MDLTextureDoubleFace` makes the material double sided.
-- Samplers repeat; textures are mipmapped (`LINEAR_MIPMAP_LINEAR`) unless they have `MDLTextureNoMips` (`LINEAR`).
+- Samplers repeat. The texture's own image is mipmapped (`LINEAR_MIPMAP_LINEAR`) unless its file's flags have
+  `MDLTextureNoMips` (`LINEAR`); an image of the material file is mipmapped unless the flags after the entity naming it
+  have it.
 - Images keep their size. GoldSrc resamples textures to powers of two when uploading them; glTF does not need it, and
   glTF-Validator reports the sizes as `IMAGE_NPOT_DIMENSIONS` infos.
-- Other flags (chrome, additive, fullbright, flat shade and the renderer's extensions) have no glTF counterpart and are
-  kept in `extras.goldsrc.textures[].flags`.
+- Other flags (chrome, additive, fullbright, flat shade and the renderer's extensions) have no glTF counterpart: the
+  file's are kept in `extras.goldsrc.textures[].flags`, those after the material file in the material's
+  `extras.goldsrc.flags`.
 
 Primitives use the material of skin family 0; the other families are material variants (see "Skin families").
 
@@ -118,6 +136,57 @@ also holds a remap mask, one channel at the texture's size, telling for every te
 it, without the original MDL. glTF-Validator reports the mask images, which no texture references, as
 `UNUSED_OBJECT` infos.
 
+## Material file
+
+The engine reads a model's material file `<model>_external.txt` beside `<model>.mdl`: entities as in a BSP entity lump,
+whose classnames set texture flags and images (`studio_texture`), model flags (`studio_efx`), shading parameters
+(`studio_celshade_control`) and bone flags (`studio_bone`). The request carries its bytes, its text ending at the first
+null byte, and an `IConversionFileReader` for the images it names. GoldSrcRenderCore's `ParseStudioMaterialFile` and
+`ApplyStudioMaterialFile` read it as the engine does; `studio_sequence` and `studio_lowerbody_control`, which belong to
+animation and first person play, are left to the original MDL.
+
+- **Flags.** A `studio_texture` entity sets or clears the flags of the texture it names (`*` names every texture);
+  the material follows them (see "Materials").
+- **Replacement.** `replacetexture` is drawn instead of the texture, as the base color map, spanning the extent its
+  `replacescale` gives: a positive scale times the replacement's size, the absolute value of a negative one times the
+  texture's size, the texture's size for 0 or none. One number scales both axes.
+- **Normal map.** `normaltexture` is the material's `normalTexture`, sampled as the engine samples it, at the texture
+  coordinates normalized by the whole base color image.
+- **Parallax and specular maps.** `parallaxtexture` and `speculartexture` have no glTF counterpart: the material's
+  `extras.goldsrc` names their images (`parallaxMap`, `specularMap`).
+- **Base specular, model, shading and bones.** `base_specular` is in the material's `extras.goldsrc`; the model flags
+  the file adds, every bone's flags and the shading parameters it sets are in `extras.goldsrc.materialFile`.
+
+Images are looked up as the engine does (`GoldSrcRender::ListStudioMaterialImagePaths`): the value itself when it starts
+with `models/` or `models\`, then under `gfx/`; a value without extension gets `.tga`. The reader is asked for each path
+with `/` separators until one is there. The converter decodes TGA, PNG, BMP and JPEG, as stb_image reads them, and
+embeds them as PNG. A file of these formats that does not decode is passed over for the next path, as the engine's
+loader fails on it; a file of another format, such as DDS, KTX or WebP, which the engine may load, ends the lookup with
+`UnsupportedMaterialImage`. When no path gives an image the lookup reports `MissingMaterialImage`. A texture named by
+several entities draws the image of the last one whose image loads, as the engine keeps the earlier image when a later
+one fails; the other values are the last entity's.
+
+A file with a syntax error sets nothing, as the engine ignores it, and is reported as `InvalidMaterialFile`, as is
+every entity or key the reader leaves out; its digest is still recorded. Every path the reader was asked for is
+recorded in the manifest's `materialDependencies`, with its digest, or `null` when the reader had no such file: a
+package is out of date when a recorded file changes, appears or goes. The cache key covers the material file and that
+list.
+
+## Packed textures
+
+A texture whose name starts with `Packed_` holds up to four images side by side, named by `_D<n>`, `_N<n>`, `_P<n>` and
+`_S<n>` parts (diffuse, normal, parallax and specular), each a `1 / count` wide column
+(`GoldSrcRender::ParseMDLPackedTextureName`). The engine samples column `i` of its diffuse image, the texture's own or
+the material file's replacement, at the texture coordinates plus `i / count`. The converter splits that image into its
+columns, embedded as images of their own (`extras.goldsrc.textures[].packed`):
+
+- the diffuse column, or the first column without one, is the base color map, spanning `1 / count` of the width;
+- the normal column is the `normalTexture`, replacing the material file's normal map; the parallax and specular columns
+  replace the material file's in `extras.goldsrc`.
+
+A texture whose diffuse image is not a multiple of `count` texels wide is converted as a texture of one image and
+reported as `InvalidPackedTexture`.
+
 ## Skin families
 
 Every skin family of a model with more than one is a variant of `KHR_materials_variants`, named `Skin<f>`, variant `f`
@@ -126,10 +195,11 @@ that family's texture; the other families have no mapping and keep the primitive
 defines. A family that draws no texture for the mesh, which GoldSrc leaves out, keeps it too, as glTF cannot leave a
 primitive out; `extras.goldsrc.skinFamilies` tells.
 
-A family whose texture differs in size from the texture that normalizes the primitive's `TEXCOORD_0` draws a copy of
-its texture's material that samples the base color with `KHR_texture_transform`, scaled by the ratio of the sizes, so
-that it samples the texture at the texel coordinates divided by its own size, as GoldSrc does. One copy is made for each
-texture and scale; its `extras.goldsrc` holds `textureIndex` and `texcoordScale`.
+A family whose base color map differs in size from the one that normalizes the primitive's `TEXCOORD_0` draws a copy of
+its texture's material whose maps sample with `KHR_texture_transform`, scaled by the ratio of the sizes, so that they
+sample at the texel coordinates divided by their own sizes, as GoldSrc does. One copy is made for each texture and
+scale, named `<texture>@<width>x<height>` after the size normalizing the coordinates; its `extras.goldsrc` holds
+`textureIndex` and `texcoordScale`.
 
 ## Output layout
 
@@ -157,11 +227,15 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
 | `MissingTextureModel` | warning | the main file has no textures, has meshes and no texture model was given |
 | `UndrawnMesh` | warning | a mesh with triangles whose skin reference names no texture in any family |
 | `ZeroLengthNormal` | warning | points whose normal has no direction (one diagnostic per conversion) |
+| `InvalidMaterialFile` | warning | a syntax error of the material file, which then sets nothing; an entity or key it leaves out; values that are not finite |
+| `MissingMaterialImage` | warning | an image a material file names that no path gives, or none that decodes |
+| `UnsupportedMaterialImage` | warning | an image a material file names in a format the converter does not decode |
+| `InvalidPackedTexture` | warning | a `Packed_` texture whose image does not divide into its columns |
 | `NonUTF8Text` | info | a bone, bodypart, submodel or texture name that is not UTF-8, stored decoded as Latin-1 |
 
 | Error | When |
 | --- | --- |
-| `InvalidRequest` | bad options, files, sink or source model path; a file without bodyparts; a texture model for a textured file |
+| `InvalidRequest` | bad options, files, sink or source model path; a file without bodyparts; a texture model for a textured file; a texture model or material file without bytes |
 | `InvalidMDL` | the main or texture model fails validation; a texture without texels; bones that cannot be chained; a vertex not finite in the bind pose |
 | `OutputFailed` | the sink rejects a file |
 | `OutOfMemory`, `InternalError` | as for BSP conversion |
@@ -174,12 +248,16 @@ request.pModelFile            = model.data();
 request.modelFileBytes        = static_cast<std::uint32_t>(model.size());
 request.pTextureModelFile     = textureModel.empty() ? nullptr : textureModel.data(); // <model>T.mdl
 request.textureModelFileBytes = static_cast<std::uint32_t>(textureModel.size());
+request.pMaterialFile         = materialFile.empty() ? nullptr : materialFile.data(); // <model>_external.txt
+request.materialFileBytes     = static_cast<std::uint32_t>(materialFile.size());
+request.pFileReader           = &fileReader;     // the images it names, by their game paths
 request.szSourceModelPath     = "models/scientist.mdl";
 request.pOutputSink           = &outputSink;     // models/scientist/scientist.glb, then models/scientist.manifest.json
 request.pDiagnosticSink       = &diagnosticSink; // optional
 
 const auto summary = pConverter->ConvertMDL(request);
-// summary.error, summary.statistics, summary.szSkeletonSignature, summary.szRenderAssetHash, summary.szCacheKey
+// summary.error, summary.statistics, summary.szSkeletonSignature, summary.szMaterialFileHash, summary.szRenderAssetHash,
+// summary.szCacheKey
 ```
 
 `GoldSrcAssetConverterCLI` converts an input with the `.mdl` extension as a model:
@@ -194,7 +272,12 @@ A local file's source model path starts at its last `models` directory, whatever
 `--source-model`. With `-basedir` the input is the game path and the file is read through the game's search paths,
 `_hd` directories included unless `-nohdmodels` is given. A model without textures takes them from `<model>T.mdl`
 beside it, found whatever its case as the game's file system does; a missing one leaves the model untextured, and one
-that exists but cannot be read, or is empty, fails the conversion. Map options are refused for models.
+that exists but cannot be read, or is empty, fails the conversion. The material file `<model>_external.txt` beside the
+model is found the same way: a missing or empty one sets nothing, and one that cannot be read fails the conversion. The
+images it names are read through the game's search paths with `-basedir`, otherwise from the local game directory, the
+directory holding the model's game path (the one before its `models` directory); a local model whose path does not end
+with its game path, as `--source-model` may give, has none, and its images are missing. Map options are refused for
+models.
 
 ## Building and testing
 
@@ -207,6 +290,12 @@ that exists but cannot be read, or is empty, fails the conversion. Map options a
   world matrices times their inverse bind matrices are checked against `Studio_Root` in the bind pose.
 - Joint mapping, package paths and digests, scenes and bodyparts, materials, texture models, diagnostics, rejected
   requests and determinism.
+- **Material file.** Flags, replacements at the sizes their replace scales give (TGA), normal maps (PNG), base
+  specular, model, bone and shading records, images missing, in a format the converter does not decode or not
+  decoding, the last request that loads, the dependencies in the manifest and the cache key, a file with a syntax
+  error and a request without file reader.
+- **Packed textures.** Columns as base color and normal maps, coordinates normalized by a column, scaled materials of
+  the families, a material file's normal map over a packed texture, and columns that do not divide the image.
 
 `UtilGoldSrcAssetConverter.DLL` converts a model through the published interface, and
 `UtilGoldSrcAssetConverter.GLTFValidator` validates the GLBs the MDL tests write.
@@ -215,5 +304,10 @@ that exists but cannot be read, or is empty, fails the conversion. Map options a
 
 These are left to later stages:
 
-- The material file `<model>_external.txt` (texture replacements, shading parameters) and `Packed_` textures.
-- Animations, bone controllers, hitboxes and attachments, which the original MDL keeps providing.
+- Images of a material file in formats other than TGA, PNG, BMP and JPEG (DDS, KTX, WebP and the others FreeImage
+  reads), and animated replacements, which the engine shows frame by frame.
+- Tangents: primitives drawn with a normal map have no `TANGENT`, so glTF-Validator reports
+  `MESH_PRIMITIVE_GENERATED_TANGENT_SPACE` warnings and viewers generate them; the engine computes its own from the
+  texel coordinates of the first skin family's texture.
+- The material file's `studio_sequence` and `studio_lowerbody_control` entities, and animations, bone controllers,
+  hitboxes and attachments, which the original MDL keeps providing.
