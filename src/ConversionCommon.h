@@ -19,6 +19,10 @@ namespace GoldSrcAssetConverter
 {
 //The generator named by every converted asset.
 constexpr char GeneratorName[] = "UtilGoldSrcAssetConverter";
+//Separators of game paths: the converter writes and asks for '/', and reads a backslash as it, as Windows paths use it.
+//Separators of game paths: the converter writes and asks for '/', and reads '\\' as it too, as Windows paths use it.
+constexpr char PathSeparator        = '/';
+constexpr char WindowsPathSeparator = '\\';
 
 //Bytes after the first of a UTF-8 character are 10xxxxxx.
 constexpr unsigned char UTF8ContinuationMask = 0xC0;
@@ -78,6 +82,9 @@ std::string HashBytes(const void* pData, std::size_t bytes);
 
 //The bits of value as eight hexadecimal digits, so that an options key tells apart every float value.
 std::string MakeFloatBitsKey(float value);
+
+//Whether path is longer than extension and ends with it, whatever the case of their ASCII letters.
+bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension);
 
 //UTF-8 text for JSON: the bytes themselves when they are UTF-8, otherwise each byte decoded as Latin-1 (U+0000 to
 //U+00FF, reversible) with bLatin1 set.

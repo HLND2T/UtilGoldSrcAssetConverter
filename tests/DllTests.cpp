@@ -110,6 +110,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_006", nullptr), "the request layout with one option for the sky box and its cube map is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_007", nullptr), "the request layout without the sun angular size is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_008", nullptr), "the interface without studio model conversion is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_009", nullptr), "the model request layout without material file is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
