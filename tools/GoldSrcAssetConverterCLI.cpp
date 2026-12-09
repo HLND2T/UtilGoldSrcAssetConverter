@@ -85,11 +85,11 @@ constexpr std::size_t s_ReadChunkBytes = 64 * 1024;
 //studiohdr_t::numtextures, which is zero in a model whose textures are in its T.mdl.
 constexpr std::size_t s_MDLTextureCountOffset = 180;
 
-static const char s_ModelExtension[]          = ".mdl";
-constexpr std::size_t s_ModelExtensionLength  = sizeof(s_ModelExtension) - 1;
-static const char s_TextureModelSuffix[]      = "T";
-static const char s_ModelDirectory[]          = "models";
-static const char s_TemporaryFileExtension[]  = ".tmp";
+static const char     s_ModelExtension[]         = ".mdl";
+constexpr std::size_t s_ModelExtensionLength     = sizeof(s_ModelExtension) - 1;
+static const char     s_TextureModelSuffix[]     = "T";
+static const char     s_ModelDirectory[]         = "models";
+static const char     s_TemporaryFileExtension[] = ".tmp";
 
 //Options of map conversions, which a model conversion refuses.
 static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--svengine", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
@@ -701,8 +701,7 @@ public:
 };
 
 //Converts the model at modelPath, a game path with the file system and a local path without, into the output directory.
-static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFileSystem, const std::string& modelPath, std::string sourceModelPath, float scaleFactor,
-                        const std::filesystem::path& outputDirectory)
+static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFileSystem, const std::string& modelPath, std::string sourceModelPath, float scaleFactor, const std::filesystem::path& outputDirectory)
 {
     std::vector<std::uint8_t> model;
 
