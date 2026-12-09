@@ -305,8 +305,7 @@ static nlohmann::json AddSkyBoxNode(const BSPSkyboxImages& images, CGLTFDocument
     gltf.meshes.push_back(std::move(mesh));
     ++statistics.meshCount;
 
-    if (std::find(gltf.extensionsUsed.begin(), gltf.extensionsUsed.end(), s_UnlitExtension) == gltf.extensionsUsed.end())
-        gltf.extensionsUsed.push_back(s_UnlitExtension);
+    AddExtensionUsed(gltf, s_UnlitExtension);
 
     tinygltf::Node node;
     node.name = s_SkyBoxName;

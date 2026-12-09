@@ -125,8 +125,9 @@ of bone `i` drives joint `bones[i].joint`, and `JOINTS_0` holds joints, not bone
 | `node` | integer | the mesh's node, `-1` without mesh |
 | `primitives` | object[] | every mesh of the submodel, in file order: `sourceMesh` (its index in the submodel), `skinRef` (`mstudiomesh_t::skinref`) and `primitive` (its index in the glTF mesh, `-1` for a mesh without triangles) |
 
-A primitive's material is the texture skin family 0 gives its skin reference. Another family `f` draws it with
-`textures[skinFamilies[f][skinRef]].material`.
+A primitive's material is the texture skin family 0 gives its skin reference. Another family `f` draws the texture
+`skinFamilies[f][skinRef]`; its material is the primitive's `KHR_materials_variants` mapping of variant `f`, which
+scales the texture coordinates when that texture differs in size (see "Skin variants").
 
 ### `textures[]`
 
@@ -137,10 +138,37 @@ A primitive's material is the texture skin family 0 gives its skin reference. An
 | `width`, `height` | integer | size in texels |
 | `material` | integer | the texture's material |
 | `image` | integer | the texture's image |
+| `remap` | object | present for a texture a player's colors remap: `low`, `mid` and `high`, the palette entries as its name gives them (see `GoldSrcRender::ResolveMDLRemapTexture`), unclamped, and `mask`, the image of its remap mask |
+
+### Remap mask
+
+A PNG image of one channel with the texture's size, rows from the top row as the base color image's. Each texel holds
+the color that remaps its palette entry:
+
+| Value | Entries | Color |
+| --- | --- | --- |
+| `0` | the others | none |
+| `1` | `low` to `mid` | the top color |
+| `2` | `mid + 1` to `high`, when `high` is not 0 | the bottom color |
+
+Entries outside the palette (0 to 255) are left out. A remapped texel keeps the brightness and saturation of its base
+color and takes the hue of its color, `color * 360 / 255` degrees for a 0-255 player color, as GoldSrc's
+`PaletteHueReplace` remaps the palette.
 
 ## Material extras
 
 `materials[].extras.goldsrc.textureIndex`: the index of the material's texture in `textures`.
+`materials[].extras.goldsrc.texcoordScale`: present on the copy of a texture's material that a skin family draws at
+scaled texture coordinates (see "Skin variants"): the scale of s and t, also the material's `KHR_texture_transform`.
+
+## Skin variants
+
+With more than one skin family, the document's `KHR_materials_variants` has a variant per family, in family order,
+named `Skin<f>`. A primitive whose families draw it with different materials has a mapping for each family that draws
+its mesh; a family that draws none keeps the primitive's material, and `skinFamilies` tells that GoldSrc leaves the mesh
+out. `TEXCOORD_0` is normalized by the size of the texture the first drawing family draws: a family whose texture
+differs in size maps to a copy of its texture's material whose base color texture has `KHR_texture_transform` with the
+scale `(width / drawnWidth, height / drawnHeight)`, width and height being the normalizing texture's.
 
 ## Vertex attributes and conventions
 
