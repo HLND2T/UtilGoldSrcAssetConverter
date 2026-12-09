@@ -148,7 +148,7 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 const auto& group   = world.textureGroups[surfaceGroups[entry.surface]];
 
                 key.kind           = BSPGeometryKind::Surface;
-                key.binding        = GoldSrcRender::SelectBSPTextureFrame(world, group, false, 0).binding;
+                key.binding        = GoldSrcRender::SelectBSPTextureFrame(world, group, {}, 0).binding;
                 key.animationFirst = group.animation.firstFrame;
                 key.animationCount = group.animation.frameCount;
                 key.alternateFirst = group.alternateAnimation.firstFrame;
