@@ -355,7 +355,7 @@ static void PrintUsage(std::ostream& stream)
               "      wider face extents and water bounds); GoldSrc otherwise\n"
               "  --source-model: the game path of a local model outside a models directory, which names its outputs\n"
               "  --emissive-scale: texture emission multiplier (default 4; 0 disables emission)\n"
-              "  --point-light-intensity-scale: point light multiplier (default 1; 0 keeps entities without lights)\n"
+              "  --point-light-intensity-scale: multiplier of point lights calibrated against the sun (default 1; 0 keeps entities without lights)\n"
               "  --environment-light-intensity-scale: light_environment sun multiplier in lux (default 0.2; 0 keeps entities without lights)\n"
               "  --environment-light-angular-size: sun angular diameter in degrees, in [0, 180] (default 2; 0 requests hard shadows)\n"
               "  --no-sky-environment-map: export neither the sky's cube map nor its environment light (sky images come from -basedir's gfx/env)\n"

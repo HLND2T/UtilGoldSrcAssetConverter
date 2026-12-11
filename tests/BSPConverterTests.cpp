@@ -1528,12 +1528,32 @@ static const json& EntityPointLight(const Document& document)
     return light;
 }
 
+//GoldSrc's light compiler weighs a point light of peak channel P as P * P^2 / 10 against the sun's brightness, and the
+//default sun gives 0.2 lux per unit of it (see BSPConversion.md, "point lights").
+constexpr double s_QRADPointLightPeakDivisor  = 10;
+constexpr double s_DefaultSunLuxPerBrightness = 0.2;
+
+//The candela of a point light of peak channel peak, at scale 1 and multiplier 1.
+static double CalibratedPointLightIntensity(double peak)
+{
+    return peak * peak * peak / s_QRADPointLightPeakDivisor * s_DefaultSunLuxPerBrightness;
+}
+
+//Whether actual is expected within s_UnitTolerance relative to the larger of 1 and expected: the float intensities of
+//calibrated lights are too large for an absolute tolerance.
+static bool IsNearIntensity(double expected, double actual)
+{
+    return std::fabs(expected - actual) <= s_UnitTolerance * std::max(1.0, std::fabs(expected));
+}
+
 static void TestPointLightEntities()
 {
-    ConversionRun baselineRun;
-    const auto    baseline      = ConvertAndParse(MakeConverterTestBSP(), {}, baselineRun);
-    const auto&   baselineLight = EntityPointLight(baseline);
-    Require(std::fabs(baselineLight.value("intensity", 1.0) - 200) < s_UnitTolerance, "the fixture light exports its brightness");
+    ConversionRun    baselineRun;
+    const auto       baseline            = ConvertAndParse(MakeConverterTestBSP(), {}, baselineRun);
+    const auto&      baselineLight       = EntityPointLight(baseline);
+    constexpr double s_FixtureBrightness = 200;
+    Require(IsNearIntensity(CalibratedPointLightIntensity(s_FixtureBrightness), baselineLight.value("intensity", 1.0)), "the fixture light exports its brightness calibrated against the sun");
+    Require(BSPConversionOptions{}.environmentLightIntensityScale == static_cast<float>(s_DefaultSunLuxPerBrightness), "point lights are calibrated against the default sun");
     const auto entity = FindEntityNode(baseline, ConverterTestLightEntity);
     Require(Near(Transform(GlobalMatrix(baseline, entity), {}), {0, 64, 0}), "the point light uses the root coordinate conversion");
     const auto used     = baseline.gltf.value("extensionsUsed", std::vector<std::string>{});
@@ -1568,8 +1588,12 @@ static void TestPointLightEntities()
         if (intensity == 0)
             Require(color == std::array<double, 3>{1, 1, 1}, "zero source contributions export a white zero-intensity light");
 
+        //qrad scales every channel by the square of the peak over 10, keeping the color.
+        const auto peak       = *std::max_element(test.contribution.begin(), test.contribution.end());
+        const auto peakFactor = peak > 0 ? CalibratedPointLightIntensity(peak) / peak : 0.0;
+
         for (std::size_t channel = 0; channel < color.size(); ++channel)
-            Require(color[channel] >= 0 && color[channel] <= 1 && std::fabs(color[channel] * intensity - test.contribution[channel]) < s_UnitTolerance, "light color times intensity preserves linear source contributions");
+            Require(color[channel] >= 0 && color[channel] <= 1 && IsNearIntensity(test.contribution[channel] * peakFactor, color[channel] * intensity), "light color times intensity preserves linear source contributions, calibrated");
 
         Require(!HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue), "valid light formats and ignored control fields cause no light warning");
         Require(run.result.statistics.entityCount == baselineRun.result.statistics.entityCount && run.result.statistics.pointEntityNodeCount == baselineRun.result.statistics.pointEntityNodeCount, "light children do not change entity statistics");
@@ -1739,7 +1763,7 @@ static void TestPointLightIntensityScale()
             WriteOutput("converter_point_lights_off.glb", run.result.data);
         }
         else
-            Require(std::fabs(s_FixtureBrightness * scale - EntityPointLight(document).value("intensity", 1.0)) < s_UnitTolerance, "custom light multipliers scale intensity");
+            Require(IsNearIntensity(CalibratedPointLightIntensity(s_FixtureBrightness) * scale, EntityPointLight(document).value("intensity", 1.0)), "custom light multipliers scale intensity");
     }
 
     options.pointLightIntensityScale = 1;
@@ -1749,7 +1773,7 @@ static void TestPointLightIntensityScale()
         options.scaleFactor = scale;
         ConversionRun run;
         const auto    document = ConvertAndParse(file, options, run);
-        Require(std::fabs(s_FixtureBrightness * scale * scale - EntityPointLight(document).value("intensity", 1.0)) < s_UnitTolerance, "scene scaling compensates light intensity quadratically");
+        Require(IsNearIntensity(CalibratedPointLightIntensity(s_FixtureBrightness) * scale * scale, EntityPointLight(document).value("intensity", 1.0)), "scene scaling compensates light intensity quadratically");
         const auto child = FindNode(document, "ent_0006_light_PointLight");
         Require(Near(Transform(GlobalMatrix(document, child), {}), {0, 64 * scale, 0}), "the light position scales with the scene");
     }

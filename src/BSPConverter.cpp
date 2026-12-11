@@ -36,6 +36,15 @@ constexpr double      s_LightRGBNormalization  = 255;
 constexpr std::size_t s_LightColorComponents   = 3;
 constexpr std::size_t s_LightMaxComponents     = s_LightColorComponents + 1;
 
+//GoldSrc's light compiler (qrad) multiplies every channel of a light other than the sun by the square of its peak
+//channel over this divisor, so that a point light grows with the cube of its brightness while the sun keeps its own;
+//both then add to the lightmap alike, a point light divided by the squared distance in units.
+constexpr double s_QRADPointLightPeakDivisor = 10;
+
+//Lux per unit of that lightmap contribution: the sun's at the default environmentLightIntensityScale, which point
+//lights are calibrated against, whatever sun a request converts.
+static const double s_PointLightLuxPerLightmapUnit = BSPConversionOptions{}.environmentLightIntensityScale;
+
 //glTF directional lights shine along their local -z; this rotation about y turns -z into +x, the forward axis that
 //GoldSrc angles rotate.
 constexpr double s_LightAxisToForwardRotationY = -90.0;
@@ -917,7 +926,8 @@ AddPointLights
 
 Only preserved point entities of class "light" gain an identity-transform child. The original node and metadata
 stay intact. The child's extras name the entity's lightstyle, which a renderer scales the light by as GoldSrc scales
-the lightmap layer of the style (switched and animated lights), and its targetname. Compensate intensity for the
+the lightmap layer of the style (switched and animated lights), and its targetname. The intensity is calibrated
+against the sun as qrad weighs the two (see s_QRADPointLightPeakDivisor), times the request's multiplier. Compensate intensity for the
 root scale explicitly: KHR_lights_punctual does not scale light intensity with node transforms. All validation finishes before
 any output is sent to the caller; a malformed entity is warned and kept, while overflowing final intensity fails.
 ====================
@@ -931,7 +941,7 @@ static bool AddPointLights(const BSPConversionSource& source, const BSPSceneNode
 
     auto&        gltf           = document.GetModel();
     const double scale          = options.scaleFactor;
-    const double intensityScale = options.pointLightIntensityScale * scale * scale;
+    const double intensityScale = s_PointLightLuxPerLightmapUnit * options.pointLightIntensityScale * scale * scale;
 
     for (std::size_t entity = 0; entity < source.entities.size(); ++entity)
     {
@@ -949,7 +959,10 @@ static bool AddPointLights(const BSPConversionSource& source, const BSPSceneNode
             continue;
         }
 
-        light.intensity *= intensityScale;
+        //light.intensity is the peak channel P (see ParseLightValue), which qrad turns into P * P^2 / 10 lightmap units at
+        //a distance of one unit.
+        const double peak = light.intensity;
+        light.intensity   = peak * peak * peak / s_QRADPointLightPeakDivisor * intensityScale;
 
         if (!std::isfinite(light.intensity) || light.intensity > std::numeric_limits<float>::max())
         {
