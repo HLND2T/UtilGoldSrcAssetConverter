@@ -382,6 +382,7 @@ static void RequireValidDocument(const Document& document)
                 const Vec3 ac{static_cast<double>(positions[c]) - positions[a], static_cast<double>(positions[c + 1]) - positions[a + 1], static_cast<double>(positions[c + 2]) - positions[a + 2]};
                 const Vec3 cross{ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z, ab.x * ac.y - ab.y * ac.x};
 
+                Require(cross.x * cross.x + cross.y * cross.y + cross.z * cross.z > 0, "triangles have area");
                 Require(cross.x * normals[a] + cross.y * normals[a + 1] + cross.z * normals[a + 2] >= 0, "triangle winding agrees with the exported face normal");
             }
         }
@@ -506,6 +507,73 @@ static void TestTriangleWinding()
                 Require(material.value("doubleSided", false) == (material["extras"]["goldsrc"]["surfaceType"] == "water"), "only water is double sided; ordinary faces rely on correct winding");
         }
     }
+}
+
+//Triangles without area are left out (#2344 of HLND2T-DiligentGraphics): a vertex in the middle of the quad's first
+//edge, as compilers leave where a neighboring face splits an edge, makes the first triangle of every fan collinear, and
+//a sky face of only collinear corners loses all of its triangles.
+static void TestZeroAreaTriangles()
+{
+    constexpr std::uint32_t s_QuadEdges           = 4;
+    constexpr std::uint32_t s_QuadTriangleIndices = 6;
+    constexpr std::uint32_t s_FaceFirstEdgeOffset = TestBSPFaceSideOffset + sizeof(std::int16_t);
+    constexpr std::uint16_t s_SplitVertex         = 4;
+    constexpr std::uint16_t s_SplitEdges[][2]     = {{0, s_SplitVertex}, {s_SplitVertex, 1}};
+    constexpr std::int32_t  s_FirstSplitEdge      = 5;
+    constexpr std::uint16_t s_SplitQuadFirstEdge  = 1;
+    constexpr std::uint16_t s_SplitQuadEdges      = s_QuadEdges + 1;
+    constexpr std::uint16_t s_CollinearFirstEdge  = 0;
+    constexpr std::uint16_t s_CollinearFaceEdges  = 3;
+    constexpr float         s_SplitVertexX        = TestBSPQuadSize / 2;
+
+    auto lumps = MakeConverterTestLumps();
+
+    CBSPWriter vertices;
+    vertices.Vector(s_SplitVertexX, 0, 0);
+    lumps[BSPVertexLump].insert(lumps[BSPVertexLump].end(), vertices.Bytes().begin(), vertices.Bytes().end());
+
+    CBSPWriter edges;
+    for (const auto& edge : s_SplitEdges)
+    {
+        edges.UInt16(edge[0]);
+        edges.UInt16(edge[1]);
+    }
+    lumps[BSPEdgeLump].insert(lumps[BSPEdgeLump].end(), edges.Bytes().begin(), edges.Bytes().end());
+
+    //Surfedge 0 runs from corner 1 back to corner 0, so that surfedges 0 to 2 are the collinear corners 1, 0 and the
+    //split vertex; surfedges 1 to 5 are the quad with the split vertex after corner 0.
+    CBSPWriter surfEdges;
+    surfEdges.Int32(-1);
+    surfEdges.Int32(s_FirstSplitEdge);
+    surfEdges.Int32(s_FirstSplitEdge + 1);
+    for (std::int32_t edge = 2; edge <= static_cast<std::int32_t>(s_QuadEdges); ++edge)
+        surfEdges.Int32(edge);
+    lumps[BSPSurfEdgeLump] = std::move(surfEdges.Bytes());
+
+    //Every first edge is below 2^16, so patching the low half of the little-endian int32 sets it.
+    for (std::uint32_t face = 0; face < TestBSPFaceCount; ++face)
+    {
+        if (face == TestBSPDegenerateFace)
+            continue;
+
+        const bool bCollinear = face == TestBSPSkyFace;
+        PatchUInt16(lumps[BSPFaceLump], face * TestBSPFaceBytes + s_FaceFirstEdgeOffset, bCollinear ? s_CollinearFirstEdge : s_SplitQuadFirstEdge);
+        PatchUInt16(lumps[BSPFaceLump], face * TestBSPFaceBytes + TestBSPFaceEdgesOffset, bCollinear ? s_CollinearFaceEdges : s_SplitQuadEdges);
+    }
+
+    //RequireValidDocument checks that every exported triangle has area.
+    ConversionRun run;
+    const auto    document = ConvertAndParse(AssembleTestBSP(lumps), {}, run);
+    WriteOutput("converter_zero_area.glb", run.result.data);
+
+    const auto surfaces = MeshFaces(document, ModelMesh(document, 0, "surface"));
+    Require(surfaces.size() == 5, "the split quads are still drawn");
+
+    for (const auto& [face, location] : surfaces)
+        Require(location.record[2].get<std::uint32_t>() == s_QuadTriangleIndices, "a split quad keeps the two triangles with area");
+
+    Require(ModelMesh(document, 0, "sky") < 0 && ModelMesh(document, ConverterTestSkyModel, "sky") < 0, "a primitive left without faces is not exported");
+    Require(document.Goldsrc()["models"][0]["degenerateFaces"] == json::array({TestBSPSkyFace, TestBSPDegenerateFace}), "a face of collinear corners is degenerate");
 }
 
 //16.2 Sky faces become real triangles in the model that lists them: the world's and submodel 2's.
@@ -2778,6 +2846,7 @@ int main(int argc, char** argv)
 
     TestWorldGeometry();
     TestTriangleWinding();
+    TestZeroAreaTriangles();
     TestSkyGeometry();
     TestSkyBox();
     TestEntityNodes();

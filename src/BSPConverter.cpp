@@ -1179,7 +1179,7 @@ static void CountFaces(const std::vector<BSPModelGeometry>& models, ConversionSt
         const auto label = "model " + std::to_string(geometry.model) + ": ";
 
         if (!geometry.degenerateFaces.empty())
-            diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::DegenerateFace, label + std::to_string(geometry.degenerateFaces.size()) + " faces have fewer than 3 edges and no area; they are listed in the model's degenerateFaces");
+            diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::DegenerateFace, label + std::to_string(geometry.degenerateFaces.size()) + " faces have no area (fewer than 3 edges, or collinear corners); they are listed in the model's degenerateFaces");
 
         if (!geometry.unexportedFaces.empty())
             diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnexportedFace, label + std::to_string(geometry.unexportedFaces.size()) + " faces are neither drawn, water nor sky surfaces; they are listed in the model's unexportedFaces");

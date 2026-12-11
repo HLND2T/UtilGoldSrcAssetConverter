@@ -162,12 +162,24 @@ Vector2 ToLightmapAtlasTexcoord(const BSPLightmapAtlasLayout& layout, std::uint3
 //The RGB texels of lightstyle layer layer of every page, placed in the atlas.
 void BuildLightmapAtlas(const GoldSrcRender::BSPWorld& world, std::uint32_t layer, const BSPLightmapAtlasLayout& layout, std::vector<std::uint8_t>& texels);
 
+//The squared length of the cross product of two edges of a triangle, in GoldSrc units, at or below which the triangle
+//has no area. Compilers leave collinear vertices on face edges where neighboring faces split them, and the fan of the
+//face turns three of them into such a triangle; a path tracer sampling an emissive one as a light divides by its area
+//(#2344).
+constexpr double BSPZeroAreaEpsilon = 1e-12;
+
+//Whether the triangle (a, b, c) has no area by BSPZeroAreaEpsilon, in double precision (BSPGeometryConverter.cpp).
+bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
+
 //Builds the geometry of every model (BSPGeometryConverter.cpp): drawn surfaces and water from the BSPWorld, sky faces
-//from the file (see ExtractBSPSkyFace), each face in exactly one primitive of its model.
+//from the file (see ExtractBSPSkyFace), each face in exactly one primitive of its model. Triangles without area are
+//left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left without faces is
+//removed.
 void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Appends the triangles of a sky face, which BuildBSPWorld leaves out, to primitive (BSPSkyGeometryExtractor.cpp): its
-//polygon as a fan in the file's winding, with the plane normal and the texture coordinates of its texinfo.
+//polygon as a fan in the file's winding, without the triangles that have no area, with the plane normal and the
+//texture coordinates of its texinfo.
 void ExtractBSPSkyFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
