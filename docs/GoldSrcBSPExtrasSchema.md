@@ -59,7 +59,7 @@ General rules:
 | `firstFace`, `faceCount` | integer | the model's face range |
 | `entities` | integer[] | indices of the entities whose node shows the model; empty for an unreferenced submodel |
 | `meshes` | object | `{"surface": m, "sky": m, "water": m}`, glTF mesh indices or `-1`; meshes of an unreferenced submodel are outside the scene |
-| `degenerateFaces` | integer[] | faces with fewer than 3 edges (no area); omitted when empty |
+| `degenerateFaces` | integer[] | faces with no area: fewer than 3 edges, or (ConverterVersion 22) collinear corners; omitted when empty |
 | `unexportedFaces` | integer[] | faces that are neither drawn, water nor sky; omitted when empty |
 | `omittedSkyFaces` | integer[] | sky faces left out by `bPreserveSkyGeometry = false`; omitted when empty |
 
@@ -214,7 +214,7 @@ Face record columns:
 | Column | Meaning |
 | --- | --- |
 | `face` | BSP face index |
-| `firstIndex`, `indexCount` | the face's triangles in the primitive's index accessor |
+| `firstIndex`, `indexCount` | the face's triangles in the primitive's index accessor; since ConverterVersion 22 without the triangles that have no area, so possibly fewer than the polygon's corners minus two |
 | `texInfo` | the face's texinfo |
 | `sourceSurface` | `BSPWorld` surface (surface kind) or water surface (water kind) index; `-1` for sky |
 | `lightmapPage`, `lightmapX`, `lightmapY` | page and luxel position of the face's lightmap block (0 when unlit) |

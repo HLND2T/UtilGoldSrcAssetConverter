@@ -31,6 +31,9 @@ void ExtractBSPSkyFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrim
     //BSP faces are convex; a fan keeps their winding, as AppendFaceVertices builds the drawn surfaces.
     for (std::uint32_t i = 1; i + 1 < data.edgeCount; ++i)
     {
+        if (IsZeroAreaTriangle(polygon[0], polygon[i], polygon[i + 1]))
+            continue;
+
         primitive.indices.push_back(firstVertex);
         primitive.indices.push_back(firstVertex + i);
         primitive.indices.push_back(firstVertex + i + 1);

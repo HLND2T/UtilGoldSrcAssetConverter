@@ -14,7 +14,7 @@
 namespace GoldSrcAssetConverter
 {
 //Changes whenever the same input converts to different output; part of the cache key (see BSPConversionSummary).
-constexpr std::uint32_t ConverterVersion = 21;
+constexpr std::uint32_t ConverterVersion = 22;
 
 //Version of the extras.goldsrc schema (docs/GoldSrcBSPExtrasSchema.md).
 constexpr std::uint32_t ExtrasSchemaVersion = 5;

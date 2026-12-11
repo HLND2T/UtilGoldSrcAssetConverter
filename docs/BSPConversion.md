@@ -172,10 +172,11 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 20 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 22 and the
 extras schema is 5. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
-their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout.
+their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
+leaves out triangles without area (see "Faces").
 
 ## Environment light
 
@@ -273,9 +274,16 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, the forward fans only; materials are double sided instead of the bridge's reversed fans |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
-| Fewer than 3 edges | the model's `degenerateFaces` list (no area) |
+| Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |
 | Sky faces with `bPreserveSkyGeometry` off | the model's `omittedSkyFaces` list |
 | Anything else | the model's `unexportedFaces` list, with an `UnexportedFace` warning |
+
+Since ConverterVersion 22 the meshes have no triangle without area: one whose doubled area, the cross product of two
+of its edges, has a squared length of at most `1e-12` square GoldSrc units is left out of its face's record. Compilers
+leave collinear vertices on face edges where neighboring faces split them, and the fan of the face turns three of them
+into such a triangle; a path tracer sampling an emissive one as a light divides by its area (#2344 of
+HLND2T-DiligentGraphics, three such triangles on c1a0). A face left without triangles goes to `degenerateFaces`, and a
+primitive left without faces is not exported.
 
 `BuildBSPWorld` skips sky faces because the renderer draws the sky box in their place. The converter rebuilds them
 inside the model that lists them: sky faces of submodels stay with that submodel and move with its entity.

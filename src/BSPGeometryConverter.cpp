@@ -29,9 +29,33 @@ static std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFac
     return static_cast<std::uint32_t>(reader.ReadTexInfo(face.texInfo).miptex);
 }
 
+//Corners of a triangle in an index list.
+static constexpr std::uint32_t s_TriangleCorners = 3;
+
+bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c)
+{
+    const double ab[] = {static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y, static_cast<double>(b.z) - a.z};
+    const double ac[] = {static_cast<double>(c.x) - a.x, static_cast<double>(c.y) - a.y, static_cast<double>(c.z) - a.z};
+
+    const double cross[] = {ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]};
+
+    return cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2] <= BSPZeroAreaEpsilon;
+}
+
+//Drops the vertices of primitive from vertexCount on.
+static void TruncatePrimitiveVertices(BSPPrimitive& primitive, std::size_t vertexCount)
+{
+    primitive.positions.resize(vertexCount);
+    primitive.normals.resize(vertexCount);
+    primitive.texcoords.resize(vertexCount);
+
+    if (!primitive.lightmapTexcoords.empty())
+        primitive.lightmapTexcoords.resize(vertexCount);
+}
+
 //Copies the vertices that indices first to first + count of the BSPWorld reference, which belong to one face and are
-//consecutive, into primitive, and appends the indices of its triangles. Lightmap coordinates are moved into the
-//atlas cell of lightmapPage when the primitive is lightmapped.
+//consecutive, into primitive, and appends the indices of its triangles that have area. Lightmap coordinates are moved
+//into the atlas cell of lightmapPage when the primitive is lightmapped.
 static void AppendWorldTriangles(const GoldSrcRender::BSPWorld& world, std::uint32_t first, std::uint32_t count, const BSPLightmapAtlasLayout* pAtlas, std::uint32_t lightmapPage, BSPPrimitive& primitive)
 {
     if (!count)
@@ -58,8 +82,19 @@ static void AppendWorldTriangles(const GoldSrcRender::BSPWorld& world, std::uint
             primitive.lightmapTexcoords.push_back(ToLightmapAtlasTexcoord(*pAtlas, lightmapPage, world.lightmapTexcoords[vertex]));
     }
 
-    for (auto i = first; i < first + count; ++i)
-        primitive.indices.push_back(base + world.indices[i] - minVertex);
+    for (auto i = first; i < first + count; i += s_TriangleCorners)
+    {
+        const auto a = world.indices[i];
+        const auto b = world.indices[i + 1];
+        const auto c = world.indices[i + 2];
+
+        if (IsZeroAreaTriangle(world.positions[a], world.positions[b], world.positions[c]))
+            continue;
+
+        primitive.indices.push_back(base + a - minVertex);
+        primitive.indices.push_back(base + b - minVertex);
+        primitive.indices.push_back(base + c - minVertex);
+    }
 }
 
 //The surface's group, by the groups' surface ranges.
@@ -140,7 +175,8 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
             BSPMaterialKey key;
             key.miptex = GetFaceMiptex(reader, data);
 
-            BSPPrimitive* pPrimitive = nullptr;
+            BSPPrimitive* pPrimitive  = nullptr;
+            std::size_t   firstVertex = 0;
 
             if (entry.surface != BSPNoSurface)
             {
@@ -163,6 +199,7 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 
                 record.sourceSurface  = entry.surface;
                 record.firstIndex     = static_cast<std::uint32_t>(pPrimitive->indices.size());
+                firstVertex           = pPrimitive->positions.size();
                 record.textureMins[0] = entry.textureMins[0];
                 record.textureMins[1] = entry.textureMins[1];
 
@@ -190,8 +227,8 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 
                 record.sourceSurface = entry.waterSurface;
                 record.firstIndex    = static_cast<std::uint32_t>(pPrimitive->indices.size());
+                firstVertex          = pPrimitive->positions.size();
 
-                const auto firstVertex = static_cast<std::uint32_t>(pPrimitive->positions.size());
                 AppendWorldTriangles(world, water.firstIndex, water.indexCount, nullptr, 0, *pPrimitive);
 
                 //The BSPWorld keeps the warp's raw coordinates; the asset has the texture coordinates of the texinfo.
@@ -232,12 +269,26 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 pPrimitive = &FindPrimitive(geometry.primitives[static_cast<std::uint32_t>(key.kind)], primitiveIndices[static_cast<std::uint32_t>(key.kind)], materials.Register(key));
 
                 record.firstIndex = static_cast<std::uint32_t>(pPrimitive->indices.size());
+                firstVertex       = pPrimitive->positions.size();
                 ExtractBSPSkyFace(reader, face, *pPrimitive);
             }
 
             record.indexCount = static_cast<std::uint32_t>(pPrimitive->indices.size()) - record.firstIndex;
+
+            //All triangles of a face whose corners are collinear have no area.
+            if (!record.indexCount)
+            {
+                TruncatePrimitiveVertices(*pPrimitive, firstVertex);
+                geometry.degenerateFaces.push_back(face);
+                continue;
+            }
+
             pPrimitive->faces.push_back(record);
         }
+
+        //A primitive all of whose faces were left without triangles.
+        for (auto& primitives : geometry.primitives)
+            primitives.erase(std::remove_if(primitives.begin(), primitives.end(), [](const BSPPrimitive& primitive) { return primitive.faces.empty(); }), primitives.end());
     }
 }
 } // namespace GoldSrcAssetConverter
