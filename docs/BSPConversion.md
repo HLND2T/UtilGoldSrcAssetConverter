@@ -132,10 +132,20 @@ duplicate its entity identity. Entity statistics count the original entities, no
 | Missing `_light` | `(300, 300, 300)` |
 
 For `P = max(V)`, the exported color is `V / P` and intensity is
-`P * options.pointLightIntensityScale * options.scaleFactor²` candela. Zero contributions export white with
-intensity 0. HDR color values are retained through intensity, without gamma conversion. The squared scale factor
+`P³ / 10 * 0.2 * options.pointLightIntensityScale * options.scaleFactor²` candela. Zero contributions export white
+with intensity 0. HDR color values are retained through intensity, without gamma conversion. The squared scale factor
 explicitly compensates illumination for scene scaling: the glTF extension does not scale intensity with node
 transforms. No `range` is written, so lights use inverse-square falloff without a distance cutoff.
+
+The cube and the 0.2 calibrate point lights against the `light_environment` sun as GoldSrc's light compiler weighs
+them. `qrad` multiplies every channel of a light other than the sun by `P² / 10`, then adds `value * cos / d²` of a
+point light at `d` units and `value * cos` of the sun to the lightmap alike (Valve's HLSDK `utils/qrad/lightmap.c`;
+VHLT-derived compilers keep both). With the sun at the default 0.2 lux per brightness unit
+(`environmentLightIntensityScale`), a point light gives `0.2 * P³ / (10 d²)` lux at `d` units, which the squared
+scale factor turns into candela in glTF units. The point lights use the default 0.2 whatever sun a request converts,
+so a disabled or rescaled sun leaves them alone. For example, `_light` "255 255 255 200" exports 160000 cd at scale 1
+and about 103 cd at `--scale 0.0254`; ConverterVersion 20 and earlier exported `P` candela (200, or 0.129 at
+`--scale 0.0254`), which left maps lit by light entities far darker than their lightmaps.
 
 An optional entity key `_forwardplus_cutoff_lux` writes `extras.goldsrc.forwardPlus.cutoffLux` on that light child.
 It accepts one finite number in `[1e-6, 1e6]`, independently of root scale and intensity scale. Missing or invalid
@@ -143,7 +153,8 @@ values inherit the renderer's global cutoff; invalid values warn and keep the li
 illuminance-equivalent threshold is a Forward+ range policy, not a photopic measurement or standard glTF `range`.
 Other renderers may ignore it. No automatic radius is baked into the standard light definition.
 
-`pointLightIntensityScale` defaults to 1, independently of texture `emissiveScale`. It must be finite and
+`pointLightIntensityScale` multiplies that calibrated intensity and defaults to 1, independently of texture
+`emissiveScale`. It must be finite and
 nonnegative. Set it to 0 to omit generated lights while keeping original entities; this also skips `_light`
 parsing. Invalid parameters or final intensities exceeding float range fail with `InvalidRequest` before any output
 is published. Malformed entity values instead produce an `InvalidEntityValue` warning and omit only that light.
@@ -521,7 +532,7 @@ GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-n
 `GoldSrcAssetConverterCLI c1a0 -basedir <game-directory> --emissive-scale 8 -o <output-directory>`.
 Use `--emissive-scale 0` to disable texture emission. Invalid numeric strings are rejected rather than parsed as 0.
 
-`--point-light-intensity-scale` independently adjusts entity point lights (default 1). Use 0 to retain the original
+`--point-light-intensity-scale` independently multiplies the calibrated entity point lights (default 1). Use 0 to retain the original
 entity nodes without generating lights; it does not change texture emission. For example,
 `GoldSrcAssetConverterCLI c1a0 -basedir <game-directory> --point-light-intensity-scale 4 -o <output-directory>`.
 

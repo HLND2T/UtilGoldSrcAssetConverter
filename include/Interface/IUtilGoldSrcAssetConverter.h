@@ -66,7 +66,9 @@ struct BSPConversionOptions
     //The resulting emissive strengths must fit in a float. This does not affect base colors or lightmap metadata.
     float emissiveScale{4.0f};
 
-    //Multiplier for constant point lights generated as children of preserved "light" entities. Finite and
+    //Multiplier for constant point lights generated as children of preserved "light" entities, whose intensity in
+    //candela is 0.02 * P^3 for the peak channel P of "_light": GoldSrc's light compiler weighs point lights by the cube
+    //of their brightness over 10 against the sun, here at the default environmentLightIntensityScale. Finite and
     //nonnegative; 0 disables conversion and leaves the entity nodes intact. Intensity is also multiplied by
     //scaleFactor squared to preserve illumination when scaling the map. Final intensities must fit in a float.
     float pointLightIntensityScale{1.0f};
