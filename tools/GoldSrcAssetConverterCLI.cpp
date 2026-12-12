@@ -48,6 +48,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -738,13 +739,108 @@ private:
     std::vector<std::uint8_t>                     m_Texels;
 };
 
+//Check each directory before creating anything below it. Do not publish two spellings of the same game path,
+//even on a case-sensitive volume.
+static bool PrepareStudioPath(const std::filesystem::path& directory, const std::filesystem::path& relative)
+{
+    if (relative.empty() || relative.has_root_path())
+        return false;
+
+    std::filesystem::create_directories(directory);
+    auto parent = std::filesystem::canonical(directory);
+    for (auto it = relative.begin(); it != relative.end(); ++it)
+    {
+        if (it->empty() || *it == "." || *it == "..")
+            return false;
+
+        const auto name = it->u8string();
+        for (const auto& entry : std::filesystem::directory_iterator(parent))
+        {
+            const auto existing = entry.path().filename().u8string();
+            if (existing != name && EqualIgnoringCase(existing, name))
+                return false;
+        }
+
+        const auto path   = parent / *it;
+        const auto status = std::filesystem::symlink_status(path);
+        if (std::next(it) == relative.end())
+        {
+            auto temporary = path;
+            temporary += s_TemporaryFileExtension;
+            return (!std::filesystem::exists(status) || std::filesystem::is_regular_file(status)) &&
+                !std::filesystem::exists(std::filesystem::symlink_status(temporary));
+        }
+
+        if (!std::filesystem::exists(status))
+            std::filesystem::create_directory(path);
+        else if (!std::filesystem::is_directory(status) || std::filesystem::canonical(path) != path)
+            return false;
+
+        parent = path;
+    }
+    return false;
+}
+
+//Keep the previous GLB until the manifest has been replaced. On a failed restore leave the backup in place.
+class CStudioPublication
+{
+public:
+    bool PrepareAsset(const std::filesystem::path& path)
+    {
+        m_Asset  = path;
+        m_Backup = path;
+        m_Backup += ".bak";
+        if (std::filesystem::exists(std::filesystem::symlink_status(m_Backup)))
+            return false;
+        if (!std::filesystem::exists(path))
+            return true;
+        m_bBackup = std::filesystem::copy_file(path, m_Backup);
+        return m_bBackup;
+    }
+
+    void FilePublished()
+    {
+        if (m_bAssetWritten)
+            m_bManifestWritten = true;
+        else
+            m_bAssetWritten = true;
+    }
+
+    ~CStudioPublication()
+    {
+        std::error_code error;
+        if (m_bAssetWritten && !m_bManifestWritten)
+        {
+            if (m_bBackup)
+                std::filesystem::rename(m_Backup, m_Asset, error);
+            else
+                std::filesystem::remove(m_Asset, error);
+            if (error)
+                std::cerr << "could not restore the previous studio package, error " << error.value() << '\n';
+        }
+        else if (m_bBackup)
+        {
+            std::filesystem::remove(m_Backup, error);
+            if (error)
+                std::cerr << "could not remove studio backup, error " << error.value() << '\n';
+        }
+    }
+
+private:
+    std::filesystem::path m_Asset;
+    std::filesystem::path m_Backup;
+    bool                  m_bBackup{};
+    bool                  m_bAssetWritten{};
+    bool                  m_bManifestWritten{};
+};
+
 //Writes every file under the output directory, beside its path and then renamed over it, and remembers the asset's path, the first file written, and the
 //manifest's, the last.
 class CDirectoryOutputSink final : public IConversionOutputSink
 {
 public:
-    explicit CDirectoryOutputSink(const std::filesystem::path& directory) :
-        m_Directory(directory)
+    explicit CDirectoryOutputSink(const std::filesystem::path& directory, CStudioPublication* pStudio = nullptr) :
+        m_Directory(directory), m_pStudio(pStudio)
     {
     }
 
@@ -752,10 +848,25 @@ public:
     {
         try
         {
-            const auto path = m_Directory / std::filesystem::u8path(szRelativePath);
+            const auto relative = std::filesystem::u8path(szRelativePath);
+            const auto path     = m_Directory / relative;
 
             std::error_code error;
-            std::filesystem::create_directories(path.parent_path(), error);
+            if (m_pStudio)
+            {
+                if (!PrepareStudioPath(m_Directory, relative))
+                    return false;
+                if (m_AssetPath.empty() && !m_pStudio->PrepareAsset(path))
+                    return false;
+            }
+            else
+            {
+                std::filesystem::create_directories(path.parent_path(), error);
+            }
+
+            if (m_AssetPath.empty())
+                m_AssetPath = path;
+            m_LastPath = path;
 
             auto temporaryPath = path;
             temporaryPath += s_TemporaryFileExtension;
@@ -774,10 +885,8 @@ public:
                 return false;
             }
 
-            if (m_AssetPath.empty())
-                m_AssetPath = path;
-
-            m_LastPath = path;
+            if (m_pStudio)
+                m_pStudio->FilePublished();
 
             return true;
         }
@@ -801,6 +910,7 @@ private:
     std::filesystem::path m_Directory;
     std::filesystem::path m_AssetPath;
     std::filesystem::path m_LastPath;
+    CStudioPublication*   m_pStudio{};
 };
 
 class CConsoleDiagnosticSink final : public IDiagnosticSink
@@ -947,7 +1057,8 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
     if (!materialFile.empty() && !pFileSystem && !gameDirectory)
         std::cerr << modelPath << " is not at its game path " << sourceModelPath << ": the images its material file names are not read\n";
 
-    CDirectoryOutputSink   outputSink(outputDirectory);
+    CStudioPublication     publication;
+    CDirectoryOutputSink   outputSink(outputDirectory, &publication);
     CConsoleDiagnosticSink diagnosticSink;
     CGameFileReader        fileReader(pFileSystem, gameDirectory);
 

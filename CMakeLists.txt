@@ -212,7 +212,8 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
     "${UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR}/interface.cpp")
   target_compile_features(UtilGoldSrcAssetConverterDllTests PRIVATE cxx_std_17)
   # The core only builds the test BSP; the converter is reached through the interface alone.
-  target_link_libraries(UtilGoldSrcAssetConverterDllTests PRIVATE UtilGoldSrcAssetConverterInterface GoldSrcRenderCoreTestFiles)
+  find_package(Threads REQUIRED)
+  target_link_libraries(UtilGoldSrcAssetConverterDllTests PRIVATE UtilGoldSrcAssetConverterInterface GoldSrcRenderCoreTestFiles Threads::Threads)
   if(NOT WIN32)
     target_link_libraries(UtilGoldSrcAssetConverterDllTests PRIVATE ${CMAKE_DL_LIBS})
   endif()
@@ -221,6 +222,12 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
 
   if(UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    if(TARGET GoldSrcAssetConverterCLI)
+      add_test(NAME UtilGoldSrcAssetConverter.StudioCLI
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_cli.py"
+          "$<TARGET_FILE:GoldSrcAssetConverterCLI>" "$<TARGET_FILE:UtilGoldSrcAssetConverterMDLTests>"
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:UtilGoldSrcAssetConverter>")
+    endif()
     add_test(NAME UtilGoldSrcAssetConverter.GLTFValidator
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gltf_validator.py"
         --cache "${CMAKE_CURRENT_BINARY_DIR}/gltf-validator" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")

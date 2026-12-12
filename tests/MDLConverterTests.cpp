@@ -19,12 +19,15 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -669,6 +672,28 @@ static void TestJointMapping()
     }
 
     Require(MatchesSourceModel(reordered, source), "reordered joints with their mapping still reproduce the model");
+
+    //Swap bone nodes independently of joint order. The source bone and the joint slots stay the same.
+    auto&      nodes  = reordered.gltf["nodes"];
+    auto&      bones  = reordered.gltf["asset"]["extras"]["goldsrc"]["skeleton"]["bones"];
+    const auto first  = bones[0]["node"].get<int>();
+    const auto second = bones[1]["node"].get<int>();
+    std::swap(nodes[first], nodes[second]);
+    for (auto& node : nodes)
+    {
+        if (node.contains("children"))
+        {
+            for (auto& child : node["children"])
+            {
+                if (child == first || child == second)
+                    child = child == first ? second : first;
+            }
+        }
+    }
+    std::swap(skin["joints"][0], skin["joints"][1]);
+    Require(!MatchesSourceModel(reordered, source), "stale bone node mapping");
+    std::swap(bones[0]["node"], bones[1]["node"]);
+    Require(MatchesSourceModel(reordered, source), "node order is independent of joint and bone order");
 }
 
 //The package: the render asset, then the manifest beside its directory, which names it and records the digests of the
@@ -1768,8 +1793,176 @@ static void TestMaterialImageEdges()
     Require(HasDiagnostic(run, DiagnosticCode::InvalidMaterialFile) && textures[1]["texcoordSize"] == json::array({TestMDLTextureSize, TestMDLTextureSize}), "an unusable replace scale spans the texture's size");
 }
 
+static bool MatchesStudioMaterials(const Document& document, const GoldSrcRender::MDLModel& model, const json& primitive, std::int32_t skinRef)
+{
+    const auto& families  = document.Goldsrc().at("skinFamilies");
+    const auto  materials = ReadVariantMaterials(primitive, model.skinFamilyCount);
+    bool        bDrawn    = false;
+    for (std::uint32_t family = 0; family < model.skinFamilyCount; ++family)
+    {
+        const auto texture = GoldSrcRender::ResolveMDLTexture(model, family, skinRef);
+        if (texture < 0)
+            continue;
+
+        bDrawn = true;
+        if (families.at(family).at(skinRef) != texture)
+            return false;
+
+        const auto  material = materials[family] < 0 ? primitive.at("material").get<int>() : materials[family];
+        const auto& record   = document.gltf.at("materials").at(material);
+        if (record.at("extras").at("goldsrc").at("textureIndex") != texture)
+            return false;
+    }
+    return bDrawn == primitive.contains("material");
+}
+
+static bool MatchesStudioSubmodel(const Document& document, const GoldSrcRender::MDLModel& model, const GoldSrcRender::MDLSubmodel& submodel, const json& record)
+{
+    const auto& mappings = record.at("primitives");
+    if (mappings.size() != submodel.meshCount)
+        return false;
+
+    const auto meshIndex = record.at("mesh").get<int>();
+    if (meshIndex == -1)
+        return record.at("node") == -1 && !submodel.meshCount;
+
+    const auto& node = document.gltf.at("nodes").at(record.at("node").get<std::size_t>());
+    if (node.at("mesh") != meshIndex || node.at("skin") != document.Goldsrc().at("skeleton").at("skin"))
+        return false;
+
+    const auto& primitives = document.gltf.at("meshes").at(meshIndex).at("primitives");
+    std::size_t primitiveCount{};
+    for (std::size_t k = 0; k < submodel.meshCount; ++k)
+    {
+        const auto& mesh    = model.meshes[submodel.firstMesh + k];
+        const auto& mapping = mappings.at(k);
+        if (mapping.at("sourceMesh") != k || mapping.at("skinRef") != mesh.skinref)
+            return false;
+
+        if (!mesh.indexCount)
+        {
+            if (mapping.at("primitive") != -1)
+                return false;
+            continue;
+        }
+        if (mapping.at("primitive") != primitiveCount)
+            return false;
+        const auto& primitive = primitives.at(primitiveCount++);
+        if (!MatchesStudioMaterials(document, model, primitive, mesh.skinref))
+            return false;
+    }
+    return primitiveCount == primitives.size();
+}
+
+//Check the published package against the source fixture before any unchecked accessor reads in the pose oracle.
+static bool MatchesStudioReferences(const Package& package, const SourceModel& source)
+{
+    try
+    {
+        const auto& extras   = package.document.gltf.at("asset").at("extras").at("goldsrc");
+        const auto& manifest = package.manifest;
+        const auto& model    = source.model;
+        for (const auto* szField : {"assetType", "sourceModel", "cacheKey", "converterVersion", "coordinateSystem", "unitScale"})
+        {
+            if (manifest.at(szField) != extras.at(szField))
+                return false;
+        }
+
+        const auto signature = GoldSrcRender::SerializeMDLSkeletonSignature(source.skeleton);
+        if (manifest.at("schemaVersion") != StudioManifestSchemaVersion || manifest.at("studioExtrasSchemaVersion") != StudioExtrasSchemaVersion ||
+            extras.at("schemaVersion") != StudioExtrasSchemaVersion || manifest.at("sourceMDLSHA256") != extras.at("sourceHash") ||
+            manifest.at("skeletonSignature") != HashBytes(signature) || extras.at("skeleton").at("signature") != manifest.at("skeletonSignature"))
+            return false;
+
+        const auto& skeleton = extras.at("skeleton");
+        const auto& nodes    = package.document.gltf.at("nodes");
+        const auto& skin     = package.document.gltf.at("skins").at(skeleton.at("skin").get<std::size_t>());
+        if (skeleton.at("rootNode") != skin.at("skeleton") || skin.at("joints").size() != source.skeleton.bones.size())
+            return false;
+        std::set<std::size_t> joints;
+        for (const auto& bone : skeleton.at("bones"))
+        {
+            const auto joint = bone.at("joint").get<std::size_t>();
+            if (!joints.insert(joint).second || skin.at("joints").at(joint) != bone.at("node") || bone.at("node").get<std::size_t>() >= nodes.size())
+                return false;
+        }
+        if (joints.size() != source.skeleton.bones.size())
+            return false;
+
+        const auto& parts    = extras.at("bodyParts");
+        const auto& families = extras.at("skinFamilies");
+        if (parts.size() != model.bodyParts.size() || families.size() != model.skinFamilyCount)
+            return false;
+        for (std::size_t i = 0; i < parts.size(); ++i)
+        {
+            const auto& part     = model.bodyParts[i];
+            const auto& variants = parts.at(i).at("submodels");
+            if (parts.at(i).at("base") != part.base || variants.size() != part.submodelCount)
+                return false;
+            for (std::size_t j = 0; j < variants.size(); ++j)
+            {
+                const auto& submodel = model.submodels[part.firstSubmodel + j];
+                if (!MatchesStudioSubmodel(package.document, model, submodel, variants.at(j)))
+                    return false;
+            }
+        }
+        return true;
+    }
+    catch (const json::exception&)
+    {
+        return false;
+    }
+    catch (const std::out_of_range&)
+    {
+        return false;
+    }
+}
+
+static void CheckStudioPackage(const std::filesystem::path& path)
+{
+    const auto    file   = MakePosedTestMDL();
+    const auto    source = ReadSourceModel(file.bytes);
+    std::ifstream stream(path, std::ios::binary);
+    Package       package;
+    stream >> package.manifest;
+    const auto& manifest = package.manifest;
+    Require(manifest.at("renderAsset") == s_TestManifestGLB && manifest.at("sourceMDLSHA256") == HashBytes(file.bytes), "source and relative GLB path");
+    std::ifstream             payload(path.parent_path() / manifest.at("renderAsset").get<std::string>(), std::ios::binary);
+    std::vector<std::uint8_t> bytes(std::istreambuf_iterator<char>{payload}, {});
+    Require(!bytes.empty() && manifest.at("renderAssetSHA256") == HashBytes(bytes), "published payload digest");
+    package.document = ParseGLB(bytes);
+    Require(MatchesStudioReferences(package, source), "manifest, skeleton, body parts and skin materials agree");
+    Require(MatchesSourceModel(package.document, source), "CLI package reproduces every posed triangle");
+
+    auto changed                          = package;
+    changed.manifest["skeletonSignature"] = "";
+    Require(!MatchesStudioReferences(changed, source), "a mismatched skeleton signature");
+    changed                                                                             = package;
+    changed.document.gltf["asset"]["extras"]["goldsrc"]["skeleton"]["bones"][0]["node"] = package.document.gltf.at("nodes").size();
+    Require(!MatchesStudioReferences(changed, source), "a missing bone node");
+    changed                                                                                                           = package;
+    changed.document.gltf["asset"]["extras"]["goldsrc"]["bodyParts"][0]["submodels"][0]["primitives"][0]["primitive"] = -1;
+    Require(!MatchesStudioReferences(changed, source), "a missing primitive");
+    changed                                                         = package;
+    changed.document.gltf["meshes"][0]["primitives"][0]["material"] = package.document.gltf.at("materials").size();
+    Require(!MatchesStudioReferences(changed, source), "a missing material");
+}
+
 int main(int argc, char** argv)
 {
+    constexpr int s_CommandWithPath = 3;
+    if (argc == s_CommandWithPath && std::strcmp(argv[1], "--fixture") == 0)
+    {
+        const auto path       = std::filesystem::path(argv[2]);
+        TestOutputDirectory() = path.parent_path();
+        WriteOutput(path.filename().string(), MakePosedTestMDL().bytes);
+        return EXIT_SUCCESS;
+    }
+    if (argc == s_CommandWithPath && std::strcmp(argv[1], "--check") == 0)
+    {
+        CheckStudioPackage(argv[2]);
+        return EXIT_SUCCESS;
+    }
     if (argc > 1)
         TestOutputDirectory() = argv[1];
 

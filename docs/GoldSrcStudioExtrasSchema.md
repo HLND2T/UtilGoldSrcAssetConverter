@@ -73,7 +73,7 @@ IEEE 754 bits of its default position and rotation (`mstudiobone_t::value[0..5]`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `1` |
+| `schemaVersion` | integer | `2` |
 | `converterVersion` | integer | `StudioConverterVersion` |
 | `assetType` | string | `"studio"` |
 | `sourceFormat` | string | `"MDL10"` |
@@ -145,6 +145,10 @@ animation of bone `i` drives joint `bones[i].joint`, and `JOINTS_0` holds joints
 | `mesh` | integer | the glTF mesh, `-1` for a submodel without triangles |
 | `node` | integer | the mesh's node, `-1` without mesh |
 | `primitives` | object[] | every mesh of the submodel, in file order: `sourceMesh` (its index in the submodel), `skinRef` (`mstudiomesh_t::skinref`) and `primitive` (its index in the glTF mesh, `-1` for a mesh without triangles) |
+
+The converter derives `sourceMesh` from the position in the submodel's ordered range of Core meshes. This keeps
+the original numbering even when a mesh contributes no triangles. Empty submodels retain their slot with both
+indices set to `-1`, so a body value still selects the same submodel.
 
 A primitive's material is the texture skin family 0 gives its skin reference. Another family `f` draws the texture
 `skinFamilies[f][skinRef]`; its material is the primitive's `KHR_materials_variants` mapping of variant `f`, which
@@ -221,6 +225,13 @@ named `<texture>@<width>x<height>`, whose base color and normal textures have `K
 extent of each map.
 
 ## Vertex attributes and conventions
+
+Use column vectors and multiply a child's local transform on the right of its parent's global transform.
+For a joint with source bind matrix B and animated model-space matrix A, the point stored is B p. In the GLB
+scene the skinned point is R A inverse(B) B p, where R is the rotation and scale on `Studio_Root`. An importer
+working from scene-space joint matrices removes R once by left-multiplying by inverse(R). An importer using
+GoldSrc bone matrices directly already has the correct basis and skips R. Apply the entity transform once for
+model-space bones and omit it for bones already in world space. The identity mesh node contributes no transform.
 
 - Positions and normals are in model coordinates of the bind pose (`B * p` and `rotation(B) * n` of their own bones).
   Inverse bind matrices are the inverses of the bones' bind matrices, column-major as glTF stores matrices; the joint

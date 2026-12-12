@@ -213,6 +213,10 @@ the coordinates normalized by the texture's size.
 
 ## Output layout
 
+The API_010 material input is the optional material file plus an `IConversionFileReader` for image bytes.
+Core resolves names, roles and flags from the file. Callers can supply an in-memory file and image data without
+building a second set of material records or passing renderer handles through the interface.
+
 The source model path is the main file's path relative to the game directory, as the engine names models:
 `models/scientist.mdl`, `models/player/gign/gign.mdl`. Its directory and file name name the package:
 
@@ -225,10 +229,13 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
 - Absolute paths, empty components, `.` and `..`, control characters, `<>:"|?*`, components ending with `.` or a
   space and device names Windows reserves (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, whatever
   their case and extension) are `InvalidRequest`, so every package is a valid relative path on Windows and Linux.
-- The GLB is written first, then the manifest. A caller that publishes files atomically (as `GoldSrcAssetConverterCLI`
-  does, by renaming) never exposes a manifest whose render asset is missing; a reader checks `renderAssetSHA256`
-  against the GLB to detect a render asset from another conversion. Two conversions writing the same package at once
-  may interleave their files: run one conversion per package at a time.
+- The CLI checks the spelling of each output component, rejects case collisions and refuses links below the
+  output directory. Use a stable output tree and one writer per package.
+- The CLI renames each temporary file into place, GLB first. Until the manifest succeeds it keeps a copy of the
+  old GLB at `<name>.glb.bak`. If publication fails it restores that copy or removes a newly created GLB.
+  A reader must check `renderAssetSHA256` before use because it can observe the interval between renames.
+  After an interruption or failed restore, compare the GLB and backup against the manifest digest before recovery.
+  The CLI refuses to overwrite existing temporary or backup files. Custom output sinks handle their own recovery.
 
 ## Diagnostics and errors
 
@@ -311,10 +318,18 @@ models.
 
 `UtilGoldSrcAssetConverter.DLL` converts a model through the published interface, and
 `UtilGoldSrcAssetConverter.GLTFValidator` validates the GLBs the MDL tests write.
+With the CLI and validator tests enabled, `UtilGoldSrcAssetConverter.StudioCLI` generates a model, converts it
+through the CLI and reopens the manifest and GLB for the pose and material checks. It also exercises recovery
+from a failed manifest write and rejection of a truncated payload.
 
 ## Limitations
 
 These are left to later stages:
+
+- Blender 4.3 and 4.5 can fail to import the two custom attributes when their importer iterates its set of
+  attribute names in a different order from the arrays it allocated. The error reports dimensions 4 and 2.
+  In the Linux Blender 4.5.17 Python module, starting Python with `PYTHONHASHSEED=3` allowed both the test
+  model and a multi-mesh model to import with their armatures. This workaround depends on the Python build.
 
 - Images of a material file in formats other than TGA, PNG, BMP and JPEG (DDS, KTX, WebP and the others FreeImage
   reads), and animated replacements, which the engine shows frame by frame.

@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -91,6 +92,48 @@ public:
 
     std::uint32_t m_Count{};
 };
+
+class CMissingStudioImage final : public IConversionFileReader
+{
+public:
+    bool ReadFile(const char* szPath, const std::uint8_t**, std::uint64_t*) noexcept override
+    {
+        if (std::strcmp(szPath, "models/test/missing.tga") == 0)
+            m_bRequested = true;
+        return false;
+    }
+
+    bool m_bRequested{};
+};
+
+static void TestStudioCallbacks(IUtilGoldSrcAssetConverter* pConverter, const MDLConversionRequestView& model)
+{
+    static constexpr char s_Material[] = R"({ "classname" "studio_texture" "basetexture" "skin_a" "replacetexture" "models/test/missing.tga" })";
+    const auto            Convert      = [pConverter, &model]() {
+        auto                    request = model;
+        CMissingStudioImage     reader;
+        CCountingDiagnosticSink diagnostics;
+        CCollectingOutputSink   sink(true);
+        request.pFileReader       = &reader;
+        request.pMaterialFile     = reinterpret_cast<const std::uint8_t*>(s_Material);
+        request.materialFileBytes = sizeof(s_Material) - 1;
+        request.pDiagnosticSink   = &diagnostics;
+        request.pOutputSink       = &sink;
+        const auto result         = pConverter->ConvertMDL(request);
+        Require(result.error == ConversionError::None && reader.m_bRequested, "DLL calls the model file reader");
+        Require(diagnostics.m_Count && diagnostics.m_Count == result.warningCount, "missing image diagnostics reach the caller");
+        Require(sink.m_Files.size() == s_ConvertedModelFileCount, "a missing replacement keeps the model texture");
+        return sink.m_Files;
+    };
+
+    auto                  rejected = model;
+    CCollectingOutputSink sink(false);
+    rejected.pOutputSink = &sink;
+    Require(pConverter->ConvertMDL(rejected).error == ConversionError::OutputFailed, "the DLL propagates a failed model write");
+    const auto expected   = Convert();
+    auto       concurrent = std::async(std::launch::async, Convert);
+    Require(expected == Convert() && expected == concurrent.get(), "concurrent DLL conversions use independent callbacks and produce identical files");
+}
 
 int main(int argc, char** argv)
 {
@@ -236,6 +279,7 @@ int main(int argc, char** argv)
             "the model summary carries the digests and cache key");
     Require(modelSummary.statistics.boneCount == GoldSrcRenderTest::TestMDLBoneCount, "the model summary carries the statistics");
 
+    TestStudioCallbacks(pConverter, modelRequest);
     modelRequest.options.scaleFactor = 0;
     const auto invalidScale          = pConverter->ConvertMDL(modelRequest);
     Require(invalidScale.error == ConversionError::InvalidRequest && invalidScale.szErrorMessage[0], "the DLL validates the model scale");
