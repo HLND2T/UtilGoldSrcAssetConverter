@@ -1596,7 +1596,23 @@ static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const 
     return manifest;
 }
 
-static void ConvertMDLInternal(const MDLConversionRequestView& request, CConversionDiagnostics& diagnostics, MDLConversionSummary& result)
+//What a studio model conversion reads before it builds the package: the package's paths, the model with its texture
+//model, its skeleton, what its material file sets and the digests that make the cache key. asset names paths'
+//source model, so a StudioSources is filled in place and not moved.
+struct StudioSources
+{
+    StudioPackagePaths          paths;
+    GoldSrcRender::MDLAssetView asset;
+    MDLModel                    model;
+    MDLSkeleton                 skeleton;
+    StudioMaterialFileData      materialFile;
+    StudioDigests               digests;
+};
+
+//Checks request and reads its files into sources, up to the cache key, failing result as ConvertMDL fails on the same
+//request. The output sink, which only the conversion uses, is not checked.
+template <typename Summary>
+static void PrepareStudioSources(const MDLConversionRequestView& request, CConversionDiagnostics& diagnostics, Summary& result, StudioSources& sources)
 {
     std::string error;
 
@@ -1612,24 +1628,21 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     if (!request.pMaterialFile != !request.materialFileBytes)
         return Fail(result, ConversionError::InvalidRequest, "the material file has no bytes or no data");
 
-    if (!request.pOutputSink)
-        return Fail(result, ConversionError::InvalidRequest, "the request has no output sink");
-
     if (!request.szSourceModelPath || !ValidRequestString(request.szSourceModelPath))
         return Fail(result, ConversionError::InvalidRequest, "the request needs a source model path of at most " + std::to_string(MaxConversionStringLength) + " bytes");
 
-    StudioPackagePaths paths;
+    auto& paths = sources.paths;
 
     if (!MakeStudioPackagePaths(request.szSourceModelPath, paths))
         return Fail(result, ConversionError::InvalidRequest, std::string("the source model path \"") + request.szSourceModelPath + "\" is not a relative path of a .mdl file in the game directory");
 
-    GoldSrcRender::MDLAssetView asset;
+    auto& asset        = sources.asset;
     asset.szIdentifier = paths.sourceModel.c_str();
     asset.pFile        = request.pModelFile;
     asset.fileBytes    = request.modelFileBytes;
 
     //The whole file is checked before anything is read from it (see GoldSrcRender::ValidateMDLFile).
-    MDLModel model;
+    auto& model = sources.model;
 
     if (!GoldSrcRender::Succeeded(GoldSrcRender::BuildMDLModel(asset, model)))
         return Fail(result, ConversionError::InvalidMDL, "the studio model failed validation (not an IDST version 10 file, truncated, or an index or offset out of range)");
@@ -1660,21 +1673,63 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     if (std::any_of(model.textures.begin(), model.textures.end(), IsEmptyTexture))
         return Fail(result, ConversionError::InvalidMDL, "a texture has no texels: its width or height is 0");
 
-    MDLSkeleton skeleton;
+    auto& skeleton = sources.skeleton;
 
     if (!GoldSrcRender::Succeeded(GoldSrcRender::BuildMDLSkeleton(asset, skeleton)))
         return Fail(result, ConversionError::InvalidMDL, "the bones cannot be chained: a parent after its child, or default values or bind matrices that are not finite");
 
-    StudioMaterialFileData materialFile;
+    auto& materialFile = sources.materialFile;
     LoadStudioMaterialFile(request, asset, model, paths.materialFile, diagnostics, materialFile);
 
-    const auto    signatureBytes = GoldSrcRender::SerializeMDLSkeletonSignature(skeleton);
-    StudioDigests digests;
+    const auto signatureBytes = GoldSrcRender::SerializeMDLSkeletonSignature(skeleton);
+    auto&      digests        = sources.digests;
     digests.skeletonSignature = HashBytes(signatureBytes.data(), signatureBytes.size());
     digests.source            = HashBytes(request.pModelFile, request.modelFileBytes);
     digests.textureModel      = request.pTextureModelFile ? HashBytes(request.pTextureModelFile, request.textureModelFileBytes) : std::string();
     digests.materialFile      = materialFile.hash;
     digests.cacheKey          = MakeStudioCacheKey(digests, request.options, paths, materialFile.dependencies);
+
+    if (digests.cacheKey.size() >= CacheKeyCapacity)
+        return Fail(result, ConversionError::InternalError, "the cache key does not fit the summary");
+}
+
+//Copies the digests of the sources and the cache key, which MDLConversionSummary and MDLCacheKeySummary share, into
+//result.
+template <typename Summary>
+static void CopySourceDigests(const StudioDigests& digests, Summary& result)
+{
+    CopyTruncatedString(result.szSourceHash, digests.source);
+    CopyTruncatedString(result.szTextureModelHash, digests.textureModel);
+    CopyTruncatedString(result.szMaterialFileHash, digests.materialFile);
+    CopyTruncatedString(result.szCacheKey, digests.cacheKey);
+}
+
+static void ComputeMDLCacheKeyInternal(const MDLConversionRequestView& request, CConversionDiagnostics& diagnostics, MDLCacheKeySummary& result)
+{
+    StudioSources sources;
+    PrepareStudioSources(request, diagnostics, result, sources);
+
+    if (result.error == ConversionError::None)
+        CopySourceDigests(sources.digests, result);
+}
+
+static void ConvertMDLInternal(const MDLConversionRequestView& request, CConversionDiagnostics& diagnostics, MDLConversionSummary& result)
+{
+    if (!request.pOutputSink)
+        return Fail(result, ConversionError::InvalidRequest, "the request has no output sink");
+
+    StudioSources sources;
+    PrepareStudioSources(request, diagnostics, result, sources);
+
+    if (result.error != ConversionError::None)
+        return;
+
+    const auto& paths        = sources.paths;
+    const auto& asset        = sources.asset;
+    const auto& model        = sources.model;
+    const auto& skeleton     = sources.skeleton;
+    const auto& materialFile = sources.materialFile;
+    auto&       digests      = sources.digests;
 
     auto& statistics           = result.statistics;
     statistics.boneCount       = static_cast<std::uint32_t>(skeleton.bones.size());
@@ -1769,21 +1824,16 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     gltf.asset.extras    = ToGLTFValue(assetExtras);
 
     std::vector<std::uint8_t> file;
+    std::string               error;
 
     if (!document.Write(OutputFormat::GLB, file, error))
         return Fail(result, ConversionError::InternalError, error);
 
     digests.renderAsset = HashBytes(file.data(), file.size());
 
-    if (digests.cacheKey.size() >= CacheKeyCapacity)
-        return Fail(result, ConversionError::InternalError, "the cache key does not fit the summary");
-
-    CopyTruncatedString(result.szSourceHash, digests.source);
-    CopyTruncatedString(result.szTextureModelHash, digests.textureModel);
-    CopyTruncatedString(result.szMaterialFileHash, digests.materialFile);
+    CopySourceDigests(digests, result);
     CopyTruncatedString(result.szSkeletonSignature, digests.skeletonSignature);
     CopyTruncatedString(result.szRenderAssetHash, digests.renderAsset);
-    CopyTruncatedString(result.szCacheKey, digests.cacheKey);
 
     //The manifest goes last: it is only written once the render asset it names has been accepted.
     const auto manifestText = MakeStudioManifest(paths, request.options, digests, materialFile.dependencies).dump(s_ManifestIndent);
@@ -1797,9 +1847,12 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     result.error = ConversionError::None;
 }
 
-MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcept
+//Runs one studio model request through process, which fails summary on error: the studio versions, an exception
+//turned into its error and the count of the diagnostics given to the request's sink.
+template <typename Summary, typename Process>
+static Summary RunStudioRequest(const MDLConversionRequestView& request, Process process) noexcept
 {
-    MDLConversionSummary   summary;
+    Summary                summary;
     CConversionDiagnostics diagnostics(request.pDiagnosticSink);
 
     summary.converterVersion    = StudioConverterVersion;
@@ -1807,7 +1860,7 @@ MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcep
 
     try
     {
-        ConvertMDLInternal(request, diagnostics, summary);
+        process(request, diagnostics, summary);
     }
     catch (const std::bad_alloc&)
     {
@@ -1825,5 +1878,15 @@ MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcep
     summary.warningCount = diagnostics.GetCount();
 
     return summary;
+}
+
+MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcept
+{
+    return RunStudioRequest<MDLConversionSummary>(request, ConvertMDLInternal);
+}
+
+MDLCacheKeySummary ComputeMDLCacheKey(const MDLConversionRequestView& request) noexcept
+{
+    return RunStudioRequest<MDLCacheKeySummary>(request, ComputeMDLCacheKeyInternal);
 }
 } // namespace GoldSrcAssetConverter

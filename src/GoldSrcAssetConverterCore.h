@@ -44,6 +44,9 @@ bool FindWAD3Texture(const std::uint8_t* pWad, std::uint64_t wadBytes, const cha
 
 //See IUtilGoldSrcAssetConverter::ConvertMDL.
 MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcept;
+
+//See IUtilGoldSrcAssetConverter::ComputeMDLCacheKey.
+MDLCacheKeySummary ComputeMDLCacheKey(const MDLConversionRequestView& request) noexcept;
 } // namespace GoldSrcAssetConverter
 
 #endif
