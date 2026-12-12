@@ -22,6 +22,9 @@ materials record their flags, and the cache key covers the material file and the
 record the offsets of `Packed_` columns. The manifest schema version stays 1: its fields are new. The interface is
 `UtilGoldSrcAssetConverterAPI_010`, whose request adds the material file and its file reader.
 
+`UtilGoldSrcAssetConverterAPI_011` adds `ComputeMDLCacheKey`, which gives a request's cache key without converting it
+(see "Cache key" under "Usage"). Output and versions are unchanged.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -296,6 +299,28 @@ directory holding the model's game path (the one before its `models` directory);
 with its game path, as `--source-model` may give, has none, and its images are missing. Map options are refused for
 models.
 
+### Cache key
+
+`ComputeMDLCacheKey` takes the same request and returns an `MDLCacheKeySummary`: the error, diagnostics count,
+versions, source digests and cache key `ConvertMDL` gives it, without building or writing the package. The output sink
+is not used and may be null. It runs every step of the conversion up to the cache key: the request and the model are
+checked, the texture model read and the material file's images read and decoded through the file reader, since the
+files the key covers depend on which images decode (see "Material file"). It skips building the GLB and encoding its
+images, which take most of a conversion.
+
+A caller keeping converted packages, such as a cache of the engine, computes the key first and converts only when it
+has no package under that key. A request that fails here fails `ConvertMDL` with the same error; one that passes can
+still fail `ConvertMDL` on what only building the package finds, such as a vertex that is not finite in the bind pose,
+or on its output sink. The key's diagnostics are those the conversion reports before it builds the package, in the
+same order.
+
+```cpp
+request.pOutputSink = nullptr;
+
+const auto key = pConverter->ComputeMDLCacheKey(request);
+// key.error, key.szCacheKey, key.szSourceHash, key.szTextureModelHash, key.szMaterialFileHash
+```
+
 ## Building and testing
 
 `UtilGoldSrcAssetConverter.MDL` (`tests/MDLConverterTests.cpp`) builds its models in code with GoldSrcRenderCore's
@@ -312,11 +337,16 @@ models.
   converter does not decode, not decoding or truncated, the last request that loads, Latin-1 paths, the dependencies
   in the manifest and the cache key, a replace scale giving an unusable extent, a file with a syntax error and a
   request without file reader.
+- **Cache key without conversion.** For a model with textures of its own, a scaled one, one without textures with and
+  without its texture model, and one with a material file and images, `ComputeMDLCacheKey` gives the conversion's
+  cache key, digests and versions, reads the same files in the same order and reports the diagnostics the conversion
+  reports before building the package; requests the conversion rejects early are rejected with the same error, and
+  only the conversion needs an output sink.
 - **Packed textures.** The whole image offset to each column for the base color, normal, parallax and specular maps,
   coordinates normalized by the whole image, a material file's normal map over a packed texture, a column past the
   last one, and columns that do not divide the image.
 
-`UtilGoldSrcAssetConverter.DLL` converts a model through the published interface, and
+`UtilGoldSrcAssetConverter.DLL` converts a model through the published interface and computes its cache key, and
 `UtilGoldSrcAssetConverter.GLTFValidator` validates the GLBs the MDL tests write.
 With the CLI and validator tests enabled, `UtilGoldSrcAssetConverter.StudioCLI` generates a model, converts it
 through the CLI and reopens the manifest and GLB for the pose and material checks. It also exercises recovery

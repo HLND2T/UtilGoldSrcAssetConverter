@@ -170,20 +170,16 @@ struct TestRequest
     std::optional<std::uint32_t> textureModelBytes;
 };
 
-static MDLRun ConvertModel(const TestRequest& request)
+//The view of request, writing to pOutputSink and reporting to pDiagnosticSink.
+static MDLConversionRequestView MakeRequestView(const TestRequest& request, IConversionOutputSink* pOutputSink, IDiagnosticSink* pDiagnosticSink)
 {
-    MDLRun run;
-
-    CTestOutputSink     outputSink(run.files, request.acceptedFiles);
-    CTestDiagnosticSink diagnosticSink(run.diagnostics);
-
     MDLConversionRequestView view;
     view.pModelFile        = request.pModel ? request.pModel->data() : nullptr;
     view.modelFileBytes    = request.pModel ? static_cast<std::uint32_t>(request.pModel->size()) : 0;
     view.options           = request.options;
     view.szSourceModelPath = request.szSourceModelPath;
-    view.pOutputSink       = &outputSink;
-    view.pDiagnosticSink   = &diagnosticSink;
+    view.pOutputSink       = pOutputSink;
+    view.pDiagnosticSink   = pDiagnosticSink;
 
     if (request.pTextureModel)
     {
@@ -199,7 +195,36 @@ static MDLRun ConvertModel(const TestRequest& request)
 
     view.pFileReader = request.pFileReader;
 
-    run.summary = ConvertMDL(view);
+    return view;
+}
+
+static MDLRun ConvertModel(const TestRequest& request)
+{
+    MDLRun run;
+
+    CTestOutputSink     outputSink(run.files, request.acceptedFiles);
+    CTestDiagnosticSink diagnosticSink(run.diagnostics);
+
+    run.summary = ConvertMDL(MakeRequestView(request, &outputSink, &diagnosticSink));
+
+    return run;
+}
+
+//The cache key of a request computed without converting it, and the diagnostics given to its sink.
+struct MDLCacheKeyRun
+{
+    MDLCacheKeySummary          summary;
+    std::vector<DiagnosticCode> diagnostics;
+};
+
+//The cache key of request, computed without an output sink.
+static MDLCacheKeyRun ComputeModelCacheKey(const TestRequest& request)
+{
+    MDLCacheKeyRun run;
+
+    CTestDiagnosticSink diagnosticSink(run.diagnostics);
+
+    run.summary = ComputeMDLCacheKey(MakeRequestView(request, nullptr, &diagnosticSink));
 
     return run;
 }
@@ -1615,6 +1640,112 @@ static void TestMaterialFile()
     Require(!plain.Goldsrc()["textures"][0].contains("materialFile") && plain.Goldsrc()["textures"][0]["texcoordSize"] == json::array({TestMDLTextureSize, TestMDLTextureSize}), "textures without material file");
 }
 
+//The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
+//conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
+//package; a request the conversion rejects before that is rejected with the same error.
+static void TestCacheKeyWithoutConversion()
+{
+    const auto plain    = MakePlainTestMDL();
+    const auto model    = MakeTestMDL(TestMDLParts::Model);
+    const auto textures = MakeTestMDL(TestMDLParts::Textures);
+    const auto text     = MakeTestMaterialFile();
+
+    //Whether request, its images read from files, gives the conversion's cache key without converting.
+    const auto IsKeyOfConversion = [](const TestRequest& request, const CTestFileReader& files) {
+        auto converting = files;
+        auto keying     = files;
+
+        auto convertRequest        = request;
+        convertRequest.pFileReader = &converting;
+
+        auto keyRequest        = request;
+        keyRequest.pFileReader = &keying;
+
+        const auto  run        = ConvertModel(convertRequest);
+        const auto  key        = ComputeModelCacheKey(keyRequest);
+        const auto& conversion = run.summary;
+        const auto& computed   = key.summary;
+
+        const bool bSucceeded  = conversion.error == ConversionError::None && computed.error == ConversionError::None && !computed.szErrorMessage[0];
+        const bool bSameKey    = std::string(computed.szCacheKey) == conversion.szCacheKey && computed.szCacheKey[0];
+        const bool bSameHashes = std::string(computed.szSourceHash) == conversion.szSourceHash && std::string(computed.szTextureModelHash) == conversion.szTextureModelHash &&
+            std::string(computed.szMaterialFileHash) == conversion.szMaterialFileHash;
+        const bool bSameVersions = computed.converterVersion == conversion.converterVersion && computed.extrasSchemaVersion == conversion.extrasSchemaVersion;
+        const bool bSameReads    = keying.m_Asked == converting.m_Asked;
+
+        //The conversion reports what it finds while building the package after what it finds reading the sources.
+        const bool bLeadingDiagnostics = key.diagnostics.size() <= run.diagnostics.size() && std::equal(key.diagnostics.begin(), key.diagnostics.end(), run.diagnostics.begin()) &&
+            computed.warningCount == key.diagnostics.size();
+
+        return bSucceeded && bSameKey && bSameHashes && bSameVersions && bSameReads && bLeadingDiagnostics;
+    };
+
+    constexpr float       s_KeyedScale = 0.0254f;
+    const CTestFileReader noFiles;
+
+    TestRequest request;
+    request.pModel = &plain.bytes;
+    Require(IsKeyOfConversion(request, noFiles), "a model with textures of its own");
+
+    request.options.scaleFactor = s_KeyedScale;
+    Require(IsKeyOfConversion(request, noFiles), "a scaled model");
+
+    request.options = {};
+    request.pModel  = &model.bytes;
+    Require(IsKeyOfConversion(request, noFiles), "a model without textures and without its texture model");
+
+    request.pTextureModel = &textures.bytes;
+    Require(IsKeyOfConversion(request, noFiles), "a model with its texture model");
+
+    request.pModel        = &plain.bytes;
+    request.pTextureModel = nullptr;
+    request.pMaterialFile = &text;
+    Require(IsKeyOfConversion(request, MakeTestMaterialReader()), "a model with its material file and images");
+
+    //Rejected before the package is built, with the conversion's error.
+    const auto IsRejectedAsConversion = [&noFiles](const TestRequest& rejected) {
+        auto converting = noFiles;
+        auto keying     = noFiles;
+
+        auto convertRequest        = rejected;
+        convertRequest.pFileReader = &converting;
+
+        auto keyRequest        = rejected;
+        keyRequest.pFileReader = &keying;
+
+        const auto conversion = ConvertModel(convertRequest).summary;
+        const auto computed   = ComputeModelCacheKey(keyRequest).summary;
+
+        return computed.error != ConversionError::None && computed.error == conversion.error && computed.szErrorMessage[0] && !computed.szCacheKey[0];
+    };
+
+    TestRequest rejected;
+    rejected.pModel            = &plain.bytes;
+    rejected.szSourceModelPath = nullptr;
+    Require(IsRejectedAsConversion(rejected), "no source model path");
+
+    rejected.szSourceModelPath   = s_TestSourceModel;
+    rejected.options.scaleFactor = 0;
+    Require(IsRejectedAsConversion(rejected), "a zero scale");
+
+    rejected.options       = {};
+    rejected.pTextureModel = &textures.bytes;
+    Require(IsRejectedAsConversion(rejected), "a texture model for a model with textures of its own");
+
+    rejected.pModel        = &textures.bytes;
+    rejected.pTextureModel = nullptr;
+    Require(IsRejectedAsConversion(rejected), "a texture model as the main model");
+
+    rejected.pModel = nullptr;
+    Require(IsRejectedAsConversion(rejected), "no model");
+
+    //Only the conversion writes, so only it needs an output sink.
+    TestRequest unwritten;
+    unwritten.pModel = &plain.bytes;
+    Require(ConvertMDL(MakeRequestView(unwritten, nullptr, nullptr)).error == ConversionError::InvalidRequest, "the conversion needs an output sink");
+    Require(ComputeMDLCacheKey(MakeRequestView(unwritten, nullptr, nullptr)).error == ConversionError::None, "the cache key needs none");
+}
+
 //A material file with a syntax error sets nothing, as GoldSrc ignores it, but its digest is recorded; one whose images
 //cannot be read leaves them out.
 static void TestInvalidMaterialFile()
@@ -1975,6 +2106,7 @@ int main(int argc, char** argv)
     TestRemapTextures();
     TestMaterialFile();
     TestInvalidMaterialFile();
+    TestCacheKeyWithoutConversion();
     TestPackedTextures();
     TestMaterialImageEdges();
     TestTextureModel();

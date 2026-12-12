@@ -353,7 +353,8 @@ public:
 //(see IConversionOutputSink), keeping its case, and the manifest records it with '/' separators. It is null-terminated
 //UTF-8 of at most MaxConversionStringLength bytes. pMaterialFile is the model's material file "<model>_external.txt",
 //which the engine reads beside the main file, null without one; its text ends at its first null byte. pFileReader reads
-//the images it names and may be null, leaving them missing. pOutputSink is required; pDiagnosticSink may be null.
+//the images it names and may be null, leaving them missing. pOutputSink is required by ConvertMDL; pDiagnosticSink
+//may be null.
 struct MDLConversionRequestView
 {
     const std::uint8_t*    pModelFile{};
@@ -413,8 +414,25 @@ struct MDLConversionSummary
     char                    szCacheKey[CacheKeyCapacity]{};
 };
 
+//The cache key of a studio model conversion, without converting it (see IUtilGoldSrcAssetConverter::ComputeMDLCacheKey):
+//error, szErrorMessage, warningCount, the versions and the digests as MDLConversionSummary has them for the same
+//request.
+struct MDLCacheKeySummary
+{
+    ConversionError error{ConversionError::None};
+    char            szErrorMessage[ErrorMessageCapacity]{};
+    std::uint32_t   warningCount{};
+    std::uint32_t   converterVersion{};
+    std::uint32_t   extrasSchemaVersion{};
+    char            szSourceHash[SHA256HexCapacity]{};
+    char            szTextureModelHash[SHA256HexCapacity]{};
+    char            szMaterialFileHash[SHA256HexCapacity]{};
+    char            szCacheKey[CacheKeyCapacity]{};
+};
+
 static_assert(GoldSrcRender::IsABIStable<MDLConversionOptions> && GoldSrcRender::IsABIStable<MDLConversionRequestView>);
 static_assert(GoldSrcRender::IsABIStable<MDLConversionStatistics> && GoldSrcRender::IsABIStable<MDLConversionSummary>);
+static_assert(GoldSrcRender::IsABIStable<MDLCacheKeySummary>);
 } // namespace GoldSrcAssetConverter
 
 //Stateless: conversions may run on several threads at once, each calling back on its own thread.
@@ -432,8 +450,16 @@ public:
     //Converts one studio model into a Studio Runtime Replacement package: a self-contained GLB with every bodypart,
     //submodel, skin family and bone of the model, and the manifest naming it (see docs/MDLConversion.md).
     virtual GoldSrcAssetConverter::MDLConversionSummary ConvertMDL(const GoldSrcAssetConverter::MDLConversionRequestView& request) noexcept = 0;
+
+    //The cache key ConvertMDL gives request, without building or writing the package: the request is checked, the
+    //model and its texture model read, and the material file's images read and decoded through the file reader as
+    //ConvertMDL does, since which files the key covers depends on which images decode. The output sink is not used and
+    //may be null. A request that fails here fails ConvertMDL with the same error; one that passes can still fail
+    //ConvertMDL on what only building the package finds, such as a vertex that is not finite. Callers use it to find
+    //a package converted before (see "Cache key" in docs/MDLConversion.md).
+    virtual GoldSrcAssetConverter::MDLCacheKeySummary ComputeMDLCacheKey(const GoldSrcAssetConverter::MDLConversionRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_010"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_011"
 
 #endif

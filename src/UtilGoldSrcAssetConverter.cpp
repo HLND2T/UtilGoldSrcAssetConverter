@@ -19,6 +19,11 @@ public:
     {
         return GoldSrcAssetConverter::ConvertMDL(request);
     }
+
+    MDLCacheKeySummary ComputeMDLCacheKey(const MDLConversionRequestView& request) noexcept override
+    {
+        return GoldSrcAssetConverter::ComputeMDLCacheKey(request);
+    }
 };
 
 EXPOSE_SINGLE_INTERFACE(CUtilGoldSrcAssetConverter, IUtilGoldSrcAssetConverter, UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION);

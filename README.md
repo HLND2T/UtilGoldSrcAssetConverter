@@ -41,7 +41,8 @@ const auto summary = pConverter->ConvertBSP(request);
 
 `ConvertMDL` takes an `MDLConversionRequestView` with the model, its `T.mdl` when its textures are there, its material
 file `<model>_external.txt` with an `IConversionFileReader` for the images it names, and its path in the game directory,
-which names the package (see "Usage" in `docs/MDLConversion.md`).
+which names the package (see "Usage" in `docs/MDLConversion.md`). `ComputeMDLCacheKey` gives the cache key of the
+same request without converting it, for callers that keep converted packages.
 
 `GoldSrcAssetConverterCLI` (`tools/GoldSrcAssetConverterCLI.cpp`) loads the DLL from its own directory and resolves
 textures from WAD files, given on the command line or, with `-basedir`, found through the game's search paths by

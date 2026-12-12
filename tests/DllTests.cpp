@@ -154,6 +154,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_007", nullptr), "the request layout without the sun angular size is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_008", nullptr), "the interface without studio model conversion is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_009", nullptr), "the model request layout without material file is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_010", nullptr), "the interface without the studio cache key is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -279,10 +280,23 @@ int main(int argc, char** argv)
             "the model summary carries the digests and cache key");
     Require(modelSummary.statistics.boneCount == GoldSrcRenderTest::TestMDLBoneCount, "the model summary carries the statistics");
 
+    //The cache key without conversion needs no output sink and matches the conversion's.
+    auto keyRequest        = modelRequest;
+    keyRequest.pOutputSink = nullptr;
+
+    const auto keySummary = pConverter->ComputeMDLCacheKey(keyRequest);
+    Require(keySummary.error == ConversionError::None && std::strcmp(keySummary.szCacheKey, modelSummary.szCacheKey) == 0 && std::strcmp(keySummary.szSourceHash, modelSummary.szSourceHash) == 0,
+            "the cache key computed through the interface is the conversion's");
+    Require(keySummary.converterVersion == modelSummary.converterVersion && keySummary.extrasSchemaVersion == modelSummary.extrasSchemaVersion, "the cache key summary carries the versions");
+
     TestStudioCallbacks(pConverter, modelRequest);
     modelRequest.options.scaleFactor = 0;
     const auto invalidScale          = pConverter->ConvertMDL(modelRequest);
     Require(invalidScale.error == ConversionError::InvalidRequest && invalidScale.szErrorMessage[0], "the DLL validates the model scale");
+
+    keyRequest.options.scaleFactor = 0;
+    const auto invalidKeyScale     = pConverter->ComputeMDLCacheKey(keyRequest);
+    Require(invalidKeyScale.error == ConversionError::InvalidRequest && invalidKeyScale.szErrorMessage[0] && !invalidKeyScale.szCacheKey[0], "the cache key validates the model scale");
 
     Sys_UnloadModule(hModule);
 
