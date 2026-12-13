@@ -134,6 +134,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/GLTFDocumentBuilder.cpp
   src/ImageDecoder.cpp
   src/MDLConverter.cpp
+  src/MDLVertexFrames.cpp
   src/MDLMaterialFile.cpp
   src/PNGEncoder.cpp
   src/SHA256.cpp
