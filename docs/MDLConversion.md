@@ -28,6 +28,9 @@ record the offsets of `Packed_` columns. The manifest schema version stays 1: it
 `StudioConverterVersion` 4 and `StudioExtrasSchemaVersion` 3 require a baked tangent and smooth normal on every
 primitive. Discard old generated Studio packages and convert their source models again. The manifest stays at v1.
 
+`StudioConverterVersion` 5 makes the material of a texture with `MDLTextureAlpha` (`STUDIO_NF_ALPHA`) `BLEND`, so that
+it is blended by the alpha of its base color (see "Materials"). The schema versions stay: no field changes.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -130,8 +133,11 @@ A material per texture of the texture header, in texture order, including textur
   normalized by the base color map's (`extras.goldsrc.textures[].texcoordSize`). A map of another extent samples at
   `TEXCOORD_0` scaled by the ratio, and a column of a `Packed_` texture at it offset to the column, with
   `KHR_texture_transform`.
-- The flags are the texture's after the material file's: `MDLTextureMasked` makes the material `MASK` with cutoff 0.5,
-  `MDLTextureDoubleFace` double sided.
+- The flags are the texture's after the material file's: `MDLTextureAlpha` makes the material `BLEND`, blended by the
+  alpha of its base color as GoldSrc draws it, whose own image is opaque but where masked, so that only a material
+  file's replacement with an alpha channel makes it translucent; otherwise `MDLTextureMasked` makes it `MASK` with
+  cutoff 0.5. A texture with both is `BLEND`: its masked texels are transparent either way. `MDLTextureDoubleFace`
+  makes it double sided.
 - Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
 - Samplers repeat. The texture's own image is mipmapped (`LINEAR_MIPMAP_LINEAR`) unless its file's flags have
   `MDLTextureNoMips` (`LINEAR`); an image of the material file is mipmapped unless the flags after the entity naming it
