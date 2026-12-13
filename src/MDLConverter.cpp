@@ -53,19 +53,18 @@ constexpr const char* s_ReservedDeviceNames[] = {"CON", "PRN", "AUX", "NUL", "CO
                                                  "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
 
 //Names of the document's objects and the values of extras.goldsrc and the manifest that name the package's kind.
-constexpr char        s_RootNodeName[]           = "Studio_Root";
-constexpr char        s_SkinName[]               = "Studio_Skeleton";
-constexpr char        s_DefaultSceneName[]       = "Default";
-constexpr char        s_AllVariantsSceneName[]   = "AllVariants";
-constexpr char        s_AssetType[]              = "studio";
-constexpr char        s_SourceFormat[]           = "MDL10";
-constexpr char        s_CoordinateSystem[]       = "GoldSrc_Z_UP";
-constexpr char        s_SkinningProfile[]        = "GoldSrcRigid";
-constexpr char        s_AnimationSource[]        = "originalMDL";
-constexpr char        s_BonesAttribute[]         = "_GOLDSRC_BONES";
-constexpr char        s_TexelTexcoordAttribute[] = "_GOLDSRC_TEXEL_UV";
-constexpr char        s_SmoothNormalAttribute[]  = "_GOLDSRC_SMOOTH_NORMAL";
-constexpr std::size_t s_TangentComponents        = 4;
+constexpr char s_RootNodeName[]           = "Studio_Root";
+constexpr char s_SkinName[]               = "Studio_Skeleton";
+constexpr char s_DefaultSceneName[]       = "Default";
+constexpr char s_AllVariantsSceneName[]   = "AllVariants";
+constexpr char s_AssetType[]              = "studio";
+constexpr char s_SourceFormat[]           = "MDL10";
+constexpr char s_CoordinateSystem[]       = "GoldSrc_Z_UP";
+constexpr char s_SkinningProfile[]        = "GoldSrcRigid";
+constexpr char s_AnimationSource[]        = "originalMDL";
+constexpr char s_BonesAttribute[]         = "_GOLDSRC_BONES";
+constexpr char s_TexelTexcoordAttribute[] = "_GOLDSRC_TEXEL_UV";
+constexpr char s_SmoothNormalAttribute[]  = "_GOLDSRC_SMOOTH_NORMAL";
 
 //The manifest is written indented, for people to read.
 constexpr int s_ManifestIndent = 2;
@@ -79,6 +78,9 @@ constexpr int s_AllVariantsScene = 1;
 constexpr std::size_t                              s_InfluenceComponents = 4;
 constexpr std::array<float, s_InfluenceComponents> s_RigidWeights{1, 0, 0, 0};
 
+//TANGENT holds the unit tangent, then its handedness.
+constexpr std::size_t s_TangentComponents = 4;
+
 //The scale Studio_Root leaves out.
 constexpr float s_UnitScale = 1.0f;
 
@@ -87,7 +89,7 @@ constexpr std::size_t s_MatrixDimension = 4;
 constexpr std::size_t s_MatrixElements  = s_MatrixDimension * s_MatrixDimension;
 
 //Points of a triangle, of which the converter swaps the last two (see AddMeshTriangles).
-constexpr std::size_t s_TriangleVertices = 3;
+constexpr std::size_t s_TriangleVertices = StudioTriangleCorners;
 
 //Masked textures are alpha tested at this cutoff; palette index 255 of a masked texture is transparent.
 constexpr double       s_AlphaCutoff     = 0.5;
@@ -842,7 +844,9 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
     }
 }
 
-//Average tangents only for corners sharing the exact bind attributes and UV orientation.
+//The bits of every value of a vertex but its tangent, which tell equal vertices apart from different ones for merging:
+//the fourteen floats of its position, normal, smooth normal, both texture coordinates and handedness, then its two
+//bones. Merged vertices sum their tangents (see CStudioSubmodelGeometry::AddVertex).
 constexpr std::size_t s_VertexKeyValues = 14;
 constexpr std::size_t s_VertexKeyBones  = 2;
 
@@ -850,10 +854,13 @@ using StudioVertexKey = std::array<std::uint32_t, s_VertexKeyValues + s_VertexKe
 
 static StudioVertexKey MakeVertexKey(const StudioVertex& vertex)
 {
-    const float values[] = {vertex.position.x, vertex.position.y, vertex.position.z,
-                            vertex.normal.x, vertex.normal.y, vertex.normal.z,
-                            vertex.smoothNormal.x, vertex.smoothNormal.y, vertex.smoothNormal.z,
-                            vertex.texcoord.x, vertex.texcoord.y, vertex.texelTexcoord.x, vertex.texelTexcoord.y, vertex.handedness};
+    const float values[] = {
+        vertex.position.x, vertex.position.y, vertex.position.z,
+        vertex.normal.x, vertex.normal.y, vertex.normal.z,
+        vertex.smoothNormal.x, vertex.smoothNormal.y, vertex.smoothNormal.z,
+        vertex.texcoord.x, vertex.texcoord.y,
+        vertex.texelTexcoord.x, vertex.texelTexcoord.y,
+        vertex.handedness};
     static_assert(std::size(values) == s_VertexKeyValues, "a key holds every value and both bones");
 
     StudioVertexKey key{};
@@ -880,20 +887,17 @@ struct StudioPrimitive
 class CStudioSubmodelGeometry
 {
 public:
-    //A half turn of a UV island reverses the tangent but preserves handedness. Split opposing
-    //directions even when every other attribute matches at the seam.
+    //Index of vertex, added unless an equal vertex whose tangent does not oppose it was, which then sums both tangents.
+    //A half turn of a UV island reverses the tangent but preserves handedness, so opposing directions stay apart even
+    //when every other attribute matches at the seam.
     std::uint32_t AddVertex(const StudioVertex& vertex)
     {
         const auto key           = MakeVertexKey(vertex);
         const auto [first, last] = m_Indices.equal_range(key);
         for (auto it = first; it != last; ++it)
         {
-            auto& existing = m_Vertices[it->second];
-            if (CanShareStudioTangent(existing, vertex))
-            {
-                AccumulateStudioTangent(existing, vertex);
+            if (TryMergeStudioTangent(m_Vertices[it->second], vertex))
                 return it->second;
-            }
         }
 
         const auto index = static_cast<std::uint32_t>(m_Vertices.size());
@@ -902,9 +906,14 @@ public:
         return index;
     }
 
-    const std::vector<StudioVertex>& FinishVertices()
+    //Makes the summed tangents unit and orthogonal, once every triangle is added.
+    void FinishTangents()
     {
         FinishStudioTangents(m_Vertices);
+    }
+
+    const std::vector<StudioVertex>& GetVertices() const
+    {
         return m_Vertices;
     }
 
@@ -1068,12 +1077,45 @@ static void AddSkinVariants(const MDLModel& model, tinygltf::Model& gltf)
     }
 }
 
-//What building the geometry found, including limits on source coordinates and split vertex count.
+//Why building the geometry failed.
+enum class StudioGeometryError
+{
+    None,
+    NotFinite,          //a vertex is not finite in the bind pose
+    PositionOutOfRange, //a position is too large to group for smoothing
+    TooManyVertices,    //splitting tangent seams makes more vertices than a model can have
+};
+
+static const char* GetStudioGeometryErrorMessage(StudioGeometryError error)
+{
+    switch (error)
+    {
+        case StudioGeometryError::NotFinite:
+            return "a vertex is not finite in the bind pose";
+        case StudioGeometryError::PositionOutOfRange:
+            return "a vertex position is too large to group for smoothing";
+        case StudioGeometryError::TooManyVertices:
+            return "splitting tangent seams exceeds the vertex count";
+        case StudioGeometryError::None:
+            break;
+    }
+
+    return "";
+}
+
+//What building the geometry found: points whose normals have no direction, and the first error.
 struct StudioGeometryCounts
 {
-    std::uint32_t zeroLengthNormals{};
-    bool          bValid{true};
+    std::uint32_t       zeroLengthNormals{};
+    StudioGeometryError error{StudioGeometryError::None};
 };
+
+//Records error unless an earlier one is recorded.
+static void SetStudioGeometryError(StudioGeometryCounts& counts, StudioGeometryError error)
+{
+    if (counts.error == StudioGeometryError::None)
+        counts.error = error;
+}
 
 //The vertex of point i of model in the bind pose: position and normal through the bind matrices of their bones, the
 //normal normalized, texture coordinates divided by the base color size of the drawn texture (left in texels without
@@ -1102,8 +1144,12 @@ static StudioVertex MakeVertex(const GoldSrcRender::MDLVertex& point, const MDLS
     if (pTexcoordSize)
         vertex.texcoord = {point.texcoord.x / pTexcoordSize->x, point.texcoord.y / pTexcoordSize->y};
 
-    const bool bFiniteUV = std::isfinite(vertex.texcoord.x) && std::isfinite(vertex.texcoord.y);
-    counts.bValid        = counts.bValid && bFiniteUV && std::isfinite(length) && IsFinite(vertex.position) && IsFinite(vertex.normal) && IsFinite(vertex.smoothNormal);
+    const bool bFiniteUV         = std::isfinite(vertex.texcoord.x) && std::isfinite(vertex.texcoord.y);
+    const bool bFiniteDirections = std::isfinite(length) && IsFinite(vertex.normal) && IsFinite(vertex.smoothNormal);
+    const bool bFinite           = bFiniteUV && bFiniteDirections && IsFinite(vertex.position);
+
+    if (!bFinite)
+        SetStudioGeometryError(counts, StudioGeometryError::NotFinite);
 
     return vertex;
 }
@@ -1214,7 +1260,7 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
     const bool           bSmoothed = BakeStudioSmoothNormals(model, skeleton, smoothNormals);
     if (!bSmoothed)
     {
-        counts.bValid = false;
+        SetStudioGeometryError(counts, StudioGeometryError::PositionOutOfRange);
         return result;
     }
 
@@ -1272,14 +1318,17 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
             tinygltf::Mesh gltfMesh;
             gltfMesh.name = submodelRecord["name"].get<std::string>();
 
-            const bool  bTriangles = std::any_of(geometry.primitives.begin(), geometry.primitives.end(), [](const StudioPrimitive& primitive) { return !primitive.indices.empty(); });
-            const auto& points     = geometry.FinishVertices();
+            const bool bTriangles = std::any_of(geometry.primitives.begin(), geometry.primitives.end(), [](const StudioPrimitive& primitive) { return !primitive.indices.empty(); });
+            geometry.FinishTangents();
+            const auto& points = geometry.GetVertices();
+
             //Splitting mirrored seams can produce more vertices than there were command points.
             if (points.size() > GoldSrcRender::MaxVertices - statistics.vertexCount)
             {
-                counts.bValid = false;
+                SetStudioGeometryError(counts, StudioGeometryError::TooManyVertices);
                 return result;
             }
+
             const auto accessors = bTriangles ? AddVertexAccessors(points, document) : StudioAttributeAccessors();
             const auto vertices  = static_cast<std::uint32_t>(points.size());
 
@@ -1803,8 +1852,8 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     StudioGeometryCounts counts;
     auto                 meshes = AddMeshes(model, skeleton, materials, document, diagnostics, statistics, counts);
 
-    if (!counts.bValid)
-        return Fail(result, ConversionError::InvalidMDL, "studio geometry exceeds the vertex count or coordinate range");
+    if (counts.error != StudioGeometryError::None)
+        return Fail(result, ConversionError::InvalidMDL, GetStudioGeometryErrorMessage(counts.error));
 
     int  rootNode{};
     auto boneNodes = AddSkeletonNodes(skeleton, request.options.scaleFactor, gltf, rootNode);

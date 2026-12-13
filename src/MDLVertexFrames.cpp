@@ -43,31 +43,49 @@ static float Length(Vector3 v)
 //Scale before normalization to keep very large finite input vectors representable.
 static Vector3 UnitVector(Vector3 v)
 {
-    const auto largest = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
-    if (!(largest > 0) || !std::isfinite(largest))
+    const auto largest    = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
+    const bool bDirection = largest > 0 && std::isfinite(largest);
+    if (!bDirection)
         return {};
 
     const Vector3 scaled{v.x / largest, v.y / largest, v.z / largest};
     return scaled * (1 / Length(scaled));
 }
 
-constexpr float s_PositionScale         = 1000;
-constexpr float s_GeometryThreshold     = 0.0001f;
-constexpr float s_CancellationThreshold = 0.001f;
-constexpr float s_MinimumCosine         = 0.5f;
+//The smoothing rules of the renderer's MDL path. Keep in sync with DiligentSmoothNormal.h of
+//GoldSrcRenderBackend_DiligentGraphics, whose tests compare the baked directions with it.
+//Positions are grouped in thousandths of a unit.
+constexpr float s_PositionQuantizationScale = 1000;
+//Shorter edges, and triangles with less than this double area, add nothing.
+constexpr float s_GeometryEpsilon = 0.0001f;
+//A shorter weighted sum means opposite faces cancelled.
+constexpr float s_AverageEpsilon = 0.001f;
+//Faces at least this far from the original normal (cosine) keep the hard edge.
+constexpr float s_MinimumNormalDot = 0.5f;
+
+GoldSrcRender::Vector3 GetModelUpAxisInBone(const GoldSrcRender::Matrix4& bindMatrix)
+{
+    constexpr std::size_t Columns = 4;
+    constexpr std::size_t UpRow   = 2;
+    const auto*           pRow    = &bindMatrix.values[UpRow * Columns];
+
+    return {pRow[0], pRow[1], pRow[2]};
+}
 
 //Positions in different bone spaces cannot share a group. Truncate each coordinate towards zero.
 using PointGroup = std::tuple<std::uint8_t, std::int64_t, std::int64_t, std::int64_t>;
 
-static bool GetPointGroup(const GoldSrcRender::MDLVertex& vertex, PointGroup& group)
+//The group of vertex, unless a scaled coordinate overflows the group's integers, which returns false.
+static bool TryQuantizePointGroup(const GoldSrcRender::MDLVertex& vertex, PointGroup& group)
 {
-    const auto      scaled = vertex.position * s_PositionScale;
-    constexpr float Limit  = static_cast<float>(std::numeric_limits<std::int64_t>::max());
-    if (!(std::abs(scaled.x) < Limit && std::abs(scaled.y) < Limit && std::abs(scaled.z) < Limit))
-        return false;
+    constexpr float QuantizableLimit = static_cast<float>(std::numeric_limits<std::int64_t>::max());
+    const auto      scaled           = vertex.position * s_PositionQuantizationScale;
+    const bool      bQuantizable     = std::abs(scaled.x) < QuantizableLimit && std::abs(scaled.y) < QuantizableLimit && std::abs(scaled.z) < QuantizableLimit;
 
-    group = {vertex.positionBone, static_cast<std::int64_t>(scaled.x), static_cast<std::int64_t>(scaled.y), static_cast<std::int64_t>(scaled.z)};
-    return true;
+    if (bQuantizable)
+        group = {vertex.positionBone, static_cast<std::int64_t>(scaled.x), static_cast<std::int64_t>(scaled.y), static_cast<std::int64_t>(scaled.z)};
+
+    return bQuantizable;
 }
 
 struct SmoothGroup
@@ -83,7 +101,7 @@ static void AddCorner(SmoothGroup& group, Vector3 area, Vector3 a, Vector3 b)
 {
     const float lengthA = Length(a);
     const float lengthB = Length(b);
-    if (lengthA < s_GeometryThreshold || lengthB < s_GeometryThreshold)
+    if (lengthA < s_GeometryEpsilon || lengthB < s_GeometryEpsilon)
         return;
 
     a                 = a * (1 / lengthA);
@@ -99,18 +117,18 @@ static Vector3 SmoothDirection(const SmoothGroup& group, Vector3 original)
     if (!group.edgeCount)
         return original;
 
-    if (Length(group.weighted) < s_CancellationThreshold)
+    if (Length(group.weighted) < s_AverageEpsilon)
     {
         const auto mean = group.edges * (1.0f / static_cast<float>(group.edgeCount));
-        return Length(mean) > s_CancellationThreshold ? UnitVector(mean) : Vector3{};
+        return Length(mean) > s_AverageEpsilon ? UnitVector(mean) : Vector3{};
     }
 
     const auto average = UnitVector(group.weighted);
     const auto cosine  = Dot(original, average);
-    if (cosine <= s_MinimumCosine)
+    if (cosine <= s_MinimumNormalDot)
         return original;
 
-    const auto blend = std::min(1.0f, (cosine - s_MinimumCosine) / (1 - s_MinimumCosine));
+    const auto blend = std::min(1.0f, (cosine - s_MinimumNormalDot) / (1 - s_MinimumNormalDot));
     return UnitVector(original + (average - original) * blend);
 }
 
@@ -122,14 +140,13 @@ bool BakeStudioSmoothNormals(const GoldSrcRender::MDLModel& model, const GoldSrc
     for (const auto& vertex : model.vertices)
     {
         PointGroup key;
-        if (!GetPointGroup(vertex, key))
+        if (!TryQuantizePointGroup(vertex, key))
             return false;
         byVertex.push_back(&groups[key]);
     }
 
     //Reverse GoldSrc's clockwise order. All meshes and submodels participate before the GLB splits them.
-    constexpr std::size_t Corners = 3;
-    for (std::size_t i = 0; i < model.indices.size(); i += Corners)
+    for (std::size_t i = 0; i < model.indices.size(); i += StudioTriangleCorners)
     {
         const auto a    = model.indices[i + 2];
         const auto b    = model.indices[i + 1];
@@ -138,7 +155,7 @@ bool BakeStudioSmoothNormals(const GoldSrcRender::MDLModel& model, const GoldSrc
         const auto q    = model.vertices[b].position;
         const auto r    = model.vertices[c].position;
         const auto area = Cross(q - p, r - p);
-        if (Length(area) < s_GeometryThreshold)
+        if (Length(area) < s_GeometryEpsilon)
             continue;
 
         AddCorner(*byVertex[a], area, q - p, r - p);
@@ -151,32 +168,34 @@ bool BakeStudioSmoothNormals(const GoldSrcRender::MDLModel& model, const GoldSrc
     {
         const auto& point = model.vertices[i];
         //The replacement for a missing normal is bind-pose +Z. Rotate it back to the normal bone first.
-        const auto& m        = skeleton.bones[point.normalBone].bindMatrix.values;
-        const auto  original = Length(point.normal) < StudioMinimumNormalLength ? Vector3{m[8], m[9], m[10]} : UnitVector(point.normal);
-        normals[i]           = SmoothDirection(*byVertex[i], original);
+        const bool bZeroLength = Length(point.normal) < StudioMinimumNormalLength;
+        const auto original    = bZeroLength ? GetModelUpAxisInBone(skeleton.bones[point.normalBone].bindMatrix) : UnitVector(point.normal);
+        normals[i]             = SmoothDirection(*byVertex[i], original);
     }
     return true;
 }
 
 //Differentiate exported bind-pose positions in glTF winding. A positive scale on either derivative
 //does not change its direction, so only the sign of the UV determinant is needed.
-void SetStudioTriangleTangents(std::array<StudioVertex, 3>& triangle)
+void SetStudioTriangleTangents(std::array<StudioVertex, StudioTriangleCorners>& triangle)
 {
     const auto&  a           = triangle[0];
     const auto&  b           = triangle[1];
     const auto&  c           = triangle[2];
     const auto   ab          = b.position - a.position;
     const auto   ac          = c.position - a.position;
-    const auto   du          = b.texcoord.x - a.texcoord.x;
-    const auto   dv          = b.texcoord.y - a.texcoord.y;
-    const auto   eu          = c.texcoord.x - a.texcoord.x;
-    const auto   ev          = c.texcoord.y - a.texcoord.y;
-    const double determinant = double(du) * ev - double(dv) * eu;
+    const auto   abU         = b.texcoord.x - a.texcoord.x;
+    const auto   abV         = b.texcoord.y - a.texcoord.y;
+    const auto   acU         = c.texcoord.x - a.texcoord.x;
+    const auto   acV         = c.texcoord.y - a.texcoord.y;
+    const double determinant = double(abU) * acV - double(abV) * acU;
+
+    //A collapsed UV chart has no U direction. FinishStudioTangents gives its corners one.
     if (determinant == 0)
         return;
 
     const float orientation = determinant < 0 ? -1.0f : 1.0f;
-    const auto  tangent     = UnitVector(ab * ev - ac * dv) * orientation;
+    const auto  tangent     = UnitVector(ab * acV - ac * abV) * orientation;
     const auto  face        = Cross(ab, ac);
     const auto  normalSum   = a.normal + b.normal + c.normal;
     const auto  handedness  = Dot(face, normalSum) < 0 ? -orientation : orientation;
@@ -190,14 +209,13 @@ void SetStudioTriangleTangents(std::array<StudioVertex, 3>& triangle)
     }
 }
 
-bool CanShareStudioTangent(const StudioVertex& vertex, const StudioVertex& corner)
+bool TryMergeStudioTangent(StudioVertex& vertex, const StudioVertex& corner)
 {
-    return Dot(vertex.tangent, corner.tangent) >= 0;
-}
+    const bool bSameDirection = Dot(vertex.tangent, corner.tangent) >= 0;
+    if (bSameDirection)
+        vertex.tangent = vertex.tangent + corner.tangent;
 
-void AccumulateStudioTangent(StudioVertex& vertex, const StudioVertex& corner)
-{
-    vertex.tangent = vertex.tangent + corner.tangent;
+    return bSameDirection;
 }
 
 void FinishStudioTangents(std::vector<StudioVertex>& vertices)
