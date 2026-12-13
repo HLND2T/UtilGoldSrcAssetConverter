@@ -1747,6 +1747,49 @@ static void TestMaterialFile()
     Require(!plain.Goldsrc()["textures"][0].contains("materialFile") && plain.Goldsrc()["textures"][0]["texcoordSize"] == json::array({TestMDLTextureSize, TestMDLTextureSize}), "textures without material file");
 }
 
+//The translucent replacement TestBlendedMaterials draws texture 1 as: s_GlassSize texels square, its colors starting at
+//s_GlassFirstByte, its alpha s_GlassAlpha.
+constexpr std::uint32_t s_GlassSize      = 2;
+constexpr std::uint8_t  s_GlassFirstByte = 150;
+constexpr std::uint8_t  s_GlassAlpha     = 128;
+
+//Textures with MDLTextureAlpha are blended by the alpha of their base color, whether the model or its material file
+//flags them: texture 0, flagged by the model and also masked, is blended, as its masked texels are transparent either
+//way; texture 1, flagged by the material file, is drawn as a replacement whose translucent alpha the package keeps.
+static void TestBlendedMaterials()
+{
+    auto file = MakePlainTestMDL();
+    PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, MDLTextureAlpha | MDLTextureMasked);
+
+    const std::string text = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"flags\" \"STUDIO_NF_ALPHA\"\n\"replacetexture\" \"models/test/glass.png\"\n}\n";
+
+    auto glass = MakeTestTexels(s_GlassSize, s_GlassSize, s_GlassFirstByte);
+    for (std::size_t i = s_AlphaChannel; i < glass.size(); i += GoldSrcRender::RGBABytes)
+        glass[i] = s_GlassAlpha;
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/glass.png"] = EncodeTestPNG(glass, s_GlassSize, s_GlassSize);
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  package  = ReadPackage(ConvertModel(request), "mdl_blended_materials.glb");
+    const auto& gltf     = package.document.gltf;
+    const auto& textures = package.Goldsrc()["textures"];
+    const auto& masked   = gltf["materials"][textures[0]["material"].get<int>()];
+    const auto& replaced = gltf["materials"][textures[1]["material"].get<int>()];
+    const auto  flags    = textures[1]["flags"].get<std::uint32_t>() | MDLTextureAlpha;
+
+    Require(masked["alphaMode"] == "BLEND", "the model's alpha flag blends its texture, though masked");
+    Require(replaced["alphaMode"] == "BLEND" && replaced["extras"]["goldsrc"]["flags"] == flags, "the material file's alpha flag blends the texture");
+
+    int        width{}, height{};
+    const auto drawn = DecodeTexture(package.document, replaced["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>(), width, height);
+    Require(drawn == glass, "the replacement keeps its translucent alpha");
+}
+
 //The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
 //conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
 //package; a request the conversion rejects before that is rejected with the same error.
@@ -2214,6 +2257,7 @@ int main(int argc, char** argv)
     TestSkinVariants();
     TestRemapTextures();
     TestMaterialFile();
+    TestBlendedMaterials();
     TestInvalidMaterialFile();
     TestCacheKeyWithoutConversion();
     TestPackedTextures();

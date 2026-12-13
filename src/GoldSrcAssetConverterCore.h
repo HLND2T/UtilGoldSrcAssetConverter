@@ -28,7 +28,7 @@ constexpr double MaxForwardPlusCutoffLux = 1e6;
 constexpr std::uint32_t RenderManifestSchemaVersion = 2;
 
 //Changes whenever the same studio model converts to different output; part of its cache key (see MDLConversionSummary).
-constexpr std::uint32_t StudioConverterVersion = 4;
+constexpr std::uint32_t StudioConverterVersion = 5;
 
 //Version of the studio extras.goldsrc schema (docs/GoldSrcStudioExtrasSchema.md).
 constexpr std::uint32_t StudioExtrasSchemaVersion = 3;
