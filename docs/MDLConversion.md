@@ -103,9 +103,10 @@ for any pose.
   by the size of the texture it draws: a family whose base color map differs in size draws a scaled material (see
   "Skin families").
 - **Smoothing.** Group points across the model by position bone and coordinates truncated to thousandths of a
-  GoldSrc unit. Accumulate face directions weighted by area and corner angle. Keep the original direction at
-  hard edges (dot product at most 0.5), blending toward the average above that cutoff. Opposite faces use the
-  mean negative edge direction, or zero when that cancels too. Rotate the result with the normal bone.
+  GoldSrc unit. Accumulate face directions weighted by area and corner angle. The source normal is compared and
+  blended at its stored length, as the renderer's MDL path does. Keep the original direction at hard edges (dot
+  product below 0.5), blending toward the average from that cutoff. Opposite faces use the mean negative edge
+  direction, or zero when that cancels too. Normalize the result and rotate it with the normal bone.
 - **Tangents.** Compute the U derivative from bind positions and exported UVs. Keep mirrored orientations
   separate, sum projected directions for matching corners, and orthogonalize against the exported normal.
   A collapsed UV chart or a cancelled sum uses a deterministic perpendicular direction.

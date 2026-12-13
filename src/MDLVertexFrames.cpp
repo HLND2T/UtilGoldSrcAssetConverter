@@ -97,25 +97,28 @@ struct SmoothGroup
 
 //Accumulate the oriented double area times the angle at this corner. Keep the negative edge sum for
 //coincident front and back faces whose normals cancel.
-static void AddCorner(SmoothGroup& group, Vector3 area, Vector3 a, Vector3 b)
+static void AddCorner(SmoothGroup& group, Vector3 area, Vector3 edgeA, Vector3 edgeB)
 {
-    const float lengthA = Length(a);
-    const float lengthB = Length(b);
+    const float lengthA = Length(edgeA);
+    const float lengthB = Length(edgeB);
     if (lengthA < s_GeometryEpsilon || lengthB < s_GeometryEpsilon)
         return;
 
-    a                 = a * (1 / lengthA);
-    b                 = b * (1 / lengthB);
-    const float angle = std::acos(std::clamp(Dot(a, b), -1.0f, 1.0f));
-    group.weighted    = group.weighted + area * angle;
-    group.edges       = group.edges - a - b;
+    const auto  unitA = edgeA * (1 / lengthA);
+    const auto  unitB = edgeB * (1 / lengthB);
+    const float angle = std::acos(std::clamp(Dot(unitA, unitB), -1.0f, 1.0f));
+
+    group.weighted = group.weighted + area * angle;
+    group.edges    = group.edges - unitA - unitB;
     group.edgeCount += 2;
 }
 
+//The smooth direction of a point whose normal is original, which is compared and blended at its source length, as the
+//renderer's MDL path does, and returned as a unit vector.
 static Vector3 SmoothDirection(const SmoothGroup& group, Vector3 original)
 {
     if (!group.edgeCount)
-        return original;
+        return UnitVector(original);
 
     if (Length(group.weighted) < s_AverageEpsilon)
     {
@@ -125,8 +128,8 @@ static Vector3 SmoothDirection(const SmoothGroup& group, Vector3 original)
 
     const auto average = UnitVector(group.weighted);
     const auto cosine  = Dot(original, average);
-    if (cosine <= s_MinimumNormalDot)
-        return original;
+    if (cosine < s_MinimumNormalDot)
+        return UnitVector(original);
 
     const auto blend = std::min(1.0f, (cosine - s_MinimumNormalDot) / (1 - s_MinimumNormalDot));
     return UnitVector(original + (average - original) * blend);
@@ -148,30 +151,32 @@ bool BakeStudioSmoothNormals(const GoldSrcRender::MDLModel& model, const GoldSrc
     //Reverse GoldSrc's clockwise order. All meshes and submodels participate before the GLB splits them.
     for (std::size_t i = 0; i < model.indices.size(); i += StudioTriangleCorners)
     {
-        const auto a    = model.indices[i + 2];
-        const auto b    = model.indices[i + 1];
-        const auto c    = model.indices[i];
-        const auto p    = model.vertices[a].position;
-        const auto q    = model.vertices[b].position;
-        const auto r    = model.vertices[c].position;
-        const auto area = Cross(q - p, r - p);
+        const auto indexA    = model.indices[i + 2];
+        const auto indexB    = model.indices[i + 1];
+        const auto indexC    = model.indices[i];
+        const auto positionA = model.vertices[indexA].position;
+        const auto positionB = model.vertices[indexB].position;
+        const auto positionC = model.vertices[indexC].position;
+        const auto area      = Cross(positionB - positionA, positionC - positionA);
         if (Length(area) < s_GeometryEpsilon)
             continue;
 
-        AddCorner(*byVertex[a], area, q - p, r - p);
-        AddCorner(*byVertex[b], area, r - q, p - q);
-        AddCorner(*byVertex[c], area, p - r, q - r);
+        AddCorner(*byVertex[indexA], area, positionB - positionA, positionC - positionA);
+        AddCorner(*byVertex[indexB], area, positionC - positionB, positionA - positionB);
+        AddCorner(*byVertex[indexC], area, positionA - positionC, positionB - positionC);
     }
 
     normals.resize(model.vertices.size());
     for (std::size_t i = 0; i < normals.size(); ++i)
     {
         const auto& point = model.vertices[i];
+
         //The replacement for a missing normal is bind-pose +Z. Rotate it back to the normal bone first.
         const bool bZeroLength = Length(point.normal) < StudioMinimumNormalLength;
-        const auto original    = bZeroLength ? GetModelUpAxisInBone(skeleton.bones[point.normalBone].bindMatrix) : UnitVector(point.normal);
+        const auto original    = bZeroLength ? GetModelUpAxisInBone(skeleton.bones[point.normalBone].bindMatrix) : point.normal;
         normals[i]             = SmoothDirection(*byVertex[i], original);
     }
+
     return true;
 }
 
@@ -222,15 +227,16 @@ void FinishStudioTangents(std::vector<StudioVertex>& vertices)
 {
     for (auto& vertex : vertices)
     {
-        const auto n = vertex.normal;
-        auto       t = vertex.tangent - n * Dot(n, vertex.tangent);
-        if (Length(t) < StudioMinimumNormalLength)
+        const auto normal  = vertex.normal;
+        auto       tangent = vertex.tangent - normal * Dot(normal, vertex.tangent);
+        if (Length(tangent) < StudioMinimumNormalLength)
         {
             //Collapsed UVs or opposing derivatives. Pick the less parallel axis for a stable unit tangent.
-            const auto axis = std::abs(n.x) < std::abs(n.y) ? Vector3{1, 0, 0} : Vector3{0, 1, 0};
-            t               = Cross(axis, n);
+            const auto axis = std::abs(normal.x) < std::abs(normal.y) ? Vector3{1, 0, 0} : Vector3{0, 1, 0};
+            tangent         = Cross(axis, normal);
         }
-        vertex.tangent = UnitVector(t);
+
+        vertex.tangent = UnitVector(tangent);
     }
 }
 } // namespace GoldSrcAssetConverter

@@ -66,6 +66,12 @@ constexpr int           s_FilterLinear        = 9729;
 constexpr int           s_FilterLinearMipmaps = 9987;
 constexpr int           s_WrapRepeat          = 10497;
 
+//Handedness of a TANGENT, and the U directions the tangent tests expect.
+constexpr float s_RightHanded = 1;
+constexpr float s_LeftHanded  = -1;
+constexpr float s_IncreasingU = 1;
+constexpr float s_DecreasingU = -1;
+
 //The oracle: random poses, their range of translations, and the tolerances of skinned positions (relative to their
 //size, at least this much) and of skinned normals (the cosine of the angle between them).
 constexpr std::uint32_t s_PoseCount          = 16;
@@ -526,14 +532,19 @@ static bool MatchesSourceModel(const Document& document, const SourceModel& sour
                 const auto  positions        = ReadFloats(document, attributes["POSITION"].get<int>(), s_PositionComponents);
                 const auto  normals          = ReadFloats(document, attributes["NORMAL"].get<int>(), s_PositionComponents);
                 const auto  smoothNormalName = goldsrc["attributes"]["smoothNormal"].get<std::string>();
-                Require(attributes.contains("TANGENT") && attributes.contains(smoothNormalName), "bake both vertex directions");
+                const bool  bBakedFrames     = attributes.contains("TANGENT") && attributes.contains(smoothNormalName);
+                Require(bBakedFrames, "bake both vertex directions");
+
                 const auto tangents = ReadFloats(document, attributes.at("TANGENT").get<int>(), s_TangentComponents);
                 const auto smooth   = ReadFloats(document, attributes.at(smoothNormalName).get<int>(), s_PositionComponents);
-                Require(smooth.size() == positions.size() && tangents.size() == positions.size() / s_PositionComponents * s_TangentComponents, "one frame per vertex");
-                const auto texels  = ReadFloats(document, attributes[goldsrc["attributes"]["texelTexcoord"].get<std::string>()].get<int>(), s_TexcoordComponents);
-                const auto joints  = ReadByte4(document, attributes["JOINTS_0"].get<int>());
-                const auto weights = ReadFloats(document, attributes["WEIGHTS_0"].get<int>(), s_InfluenceComponents);
-                const auto boneIDs = ReadByte4(document, attributes[goldsrc["attributes"]["bones"].get<std::string>()].get<int>());
+                const auto texels   = ReadFloats(document, attributes[goldsrc["attributes"]["texelTexcoord"].get<std::string>()].get<int>(), s_TexcoordComponents);
+                const auto joints   = ReadByte4(document, attributes["JOINTS_0"].get<int>());
+                const auto weights  = ReadFloats(document, attributes["WEIGHTS_0"].get<int>(), s_InfluenceComponents);
+                const auto boneIDs  = ReadByte4(document, attributes[goldsrc["attributes"]["bones"].get<std::string>()].get<int>());
+
+                const auto vertexCount        = positions.size() / s_PositionComponents;
+                const bool bOneFramePerVertex = smooth.size() == positions.size() && tangents.size() == vertexCount * s_TangentComponents;
+                Require(bOneFramePerVertex, "one frame per vertex");
 
                 if (indices.size() != mesh.indexCount)
                     return false;
@@ -557,16 +568,22 @@ static bool MatchesSourceModel(const Document& document, const SourceModel& sour
                     if (texels[texel] != point.texcoord.x || texels[texel + 1] != point.texcoord.y)
                         return false;
 
-                    const auto   first = vertex * s_PositionComponents;
-                    const Vec3   position{positions[first], positions[first + 1], positions[first + 2]};
-                    const Vec3   normal{normals[first], normals[first + 1], normals[first + 2]};
-                    const auto   offset = vertex * s_TangentComponents;
-                    const Vec3   tangent{tangents[offset], tangents[offset + 1], tangents[offset + 2]};
-                    const Vec3   direction{smooth[first], smooth[first + 1], smooth[first + 2]};
-                    const double dot = normal.x * tangent.x + normal.y * tangent.y + normal.z * tangent.z;
-                    Require(std::abs(Length(tangent) - 1) < s_PositionTolerance && std::abs(dot) < s_PositionTolerance, "unit orthogonal tangent");
-                    Require(std::abs(tangents[offset + s_HandednessComponent]) == 1, "tangent handedness");
-                    Require(Length(direction) == 0 || std::abs(Length(direction) - 1) < s_PositionTolerance, "smooth direction or cancellation");
+                    const auto first = vertex * s_PositionComponents;
+                    const Vec3 position{positions[first], positions[first + 1], positions[first + 2]};
+                    const Vec3 normal{normals[first], normals[first + 1], normals[first + 2]};
+                    const auto offset = vertex * s_TangentComponents;
+                    const Vec3 tangent{tangents[offset], tangents[offset + 1], tangents[offset + 2]};
+                    const Vec3 direction{smooth[first], smooth[first + 1], smooth[first + 2]};
+
+                    const double dot              = normal.x * tangent.x + normal.y * tangent.y + normal.z * tangent.z;
+                    const bool   bUnitTangent     = std::abs(Length(tangent) - 1) < s_PositionTolerance;
+                    const bool   bOrthogonal      = std::abs(dot) < s_PositionTolerance;
+                    const bool   bValidHandedness = s_RightHanded == std::abs(tangents[offset + s_HandednessComponent]);
+                    const bool   bCancelled       = 0 == Length(direction);
+                    const bool   bUnitDirection   = std::abs(Length(direction) - 1) < s_PositionTolerance;
+                    Require(bUnitTangent && bOrthogonal, "unit orthogonal tangent");
+                    Require(bValidHandedness, "tangent handedness");
+                    Require(bCancelled || bUnitDirection, "smooth direction or cancellation");
 
                     for (const auto& pose : poses)
                     {
@@ -689,10 +706,14 @@ static void PatchTexcoords(TestMDLFile& file, std::uint32_t commands, const Test
 //without changing the tangent sign. Averaging the two directions would erase both.
 static void TestOpposingTangents()
 {
+    constexpr TestUVs StripChart{{{1, 1}, {2, 1}, {1, 2}, {2, 2}}};
+    constexpr TestUVs HalfTurnFanChart{{{1, 1}, {0, 1}, {1, 0}, {0, 0}}};
+
     auto       file = MakeTestMDL();
     const auto fan  = GoldSrcRender::ReadUInt32(file.bytes.data(), file.meshes + TestMDLMeshBytes + TestMDLMeshCommandsOffset);
-    PatchTexcoords(file, file.mainCommands, {{{1, 1}, {2, 1}, {1, 2}, {2, 2}}});
-    PatchTexcoords(file, fan, {{{1, 1}, {0, 1}, {1, 0}, {0, 0}}});
+    PatchTexcoords(file, file.mainCommands, StripChart);
+    PatchTexcoords(file, fan, HalfTurnFanChart);
+
     const auto  package    = ReadPackage(ConvertModel(file.bytes), "mdl_opposing.glb");
     const auto& primitives = package.document.gltf.at("meshes")[0].at("primitives");
     for (std::size_t i = 0; i < primitives.size(); ++i)
@@ -701,8 +722,9 @@ static void TestOpposingTangents()
         const auto  indices   = ReadIndices(package.document, primitive.at("indices").get<int>());
         const auto  tangents  = ReadFloats(package.document, primitive.at("attributes").at("TANGENT").get<int>(), s_TangentComponents);
         const auto  offset    = indices.front() * s_TangentComponents;
-        Require((i == 0 ? 1 : -1) == tangents[offset], "opposing U directions stay separate");
-        Require(1 == tangents[offset + s_HandednessComponent], "a half turn keeps the handedness");
+        const bool  bStrip    = i == 0;
+        Require((bStrip ? s_IncreasingU : s_DecreasingU) == tangents[offset], "opposing U directions stay separate");
+        Require(s_RightHanded == tangents[offset + s_HandednessComponent], "a half turn keeps the handedness");
     }
 }
 
@@ -710,22 +732,25 @@ static void TestOpposingTangents()
 //keep their positions, normals and UVs, but must split because their tangent orientation changes.
 static void TestMirroredTangents()
 {
+    constexpr TestUVs     MirroredSquareChart{{{0, 0}, {1, 0}, {0, 1}, {0, 0}}};
+    constexpr std::size_t StripTriangles = 2;
+
     auto file = MakeTestMDL();
-    PatchTexcoords(file, file.mainCommands, {{{0, 0}, {1, 0}, {0, 1}, {0, 0}}});
+    PatchTexcoords(file, file.mainCommands, MirroredSquareChart);
 
     const auto  package   = ReadPackage(ConvertModel(file.bytes), "mdl_mirrored.glb");
     const auto& primitive = package.document.gltf.at("meshes")[0].at("primitives")[0];
     const auto  indices   = ReadIndices(package.document, primitive.at("indices").get<int>());
     const auto  tangents  = ReadFloats(package.document, primitive.at("attributes").at("TANGENT").get<int>(), s_TangentComponents);
 
-    Require(2 * s_TriangleVertices == indices.size(), "two triangles of the mirrored strip");
+    Require(StripTriangles * s_TriangleVertices == indices.size(), "two triangles of the mirrored strip");
     for (std::size_t i = 0; i < indices.size(); ++i)
     {
         const auto offset    = indices[i] * s_TangentComponents;
         const bool bMirrored = i >= s_TriangleVertices;
         const Vec3 tangent{tangents[offset], tangents[offset + 1], tangents[offset + 2]};
         Require(SamePosition(bMirrored ? Vec3{0, -1, 0} : Vec3{1, 0, 0}, tangent), "tangent follows increasing U");
-        Require((bMirrored ? -1 : 1) == tangents[offset + s_HandednessComponent], "consistent orientation on either side of a mirrored seam");
+        Require((bMirrored ? s_LeftHanded : s_RightHanded) == tangents[offset + s_HandednessComponent], "consistent orientation on either side of a mirrored seam");
     }
 }
 

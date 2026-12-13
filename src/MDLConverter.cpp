@@ -1117,10 +1117,16 @@ static void SetStudioGeometryError(StudioGeometryCounts& counts, StudioGeometryE
         counts.error = error;
 }
 
-//The vertex of point i of model in the bind pose: position and normal through the bind matrices of their bones, the
-//normal normalized, texture coordinates divided by the base color size of the drawn texture (left in texels without
-//one, pTexcoordSize null).
-static StudioVertex MakeVertex(const GoldSrcRender::MDLVertex& point, const MDLSkeleton& skeleton, const Vector3& smoothNormal, const Vector2* pTexcoordSize, StudioGeometryCounts& counts)
+//The vertex of point in the bind pose: position and normal through the bind matrices of their bones, the normal
+//normalized, smoothNormal (in the normal bone's coordinates, see BakeStudioSmoothNormals) through the normal bone's,
+//texture coordinates divided by the base color size of the drawn texture (left in texels without one, pTexcoordSize
+//null).
+static StudioVertex MakeVertex(
+    const GoldSrcRender::MDLVertex& point,
+    const MDLSkeleton&              skeleton,
+    const Vector3&                  smoothNormal,
+    const Vector2*                  pTexcoordSize,
+    StudioGeometryCounts&           counts)
 {
     const auto position = TransformPoint(skeleton.bones[point.positionBone].bindMatrix, point.position, true);
     const auto normal   = TransformPoint(skeleton.bones[point.normalBone].bindMatrix, point.normal, false);
@@ -1179,6 +1185,7 @@ static void AddMeshTriangles(
 
         std::swap(triangle[1], triangle[2]);
         SetStudioTriangleTangents(triangle);
+
         for (const auto& corner : triangle)
             primitive.indices.push_back(geometry.AddVertex(corner));
     }
@@ -1256,6 +1263,7 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
     auto& gltf = document.GetModel();
 
     StudioSubmodelMeshes result;
+
     std::vector<Vector3> smoothNormals;
     const bool           bSmoothed = BakeStudioSmoothNormals(model, skeleton, smoothNormals);
     if (!bSmoothed)
@@ -1319,6 +1327,7 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
             gltfMesh.name = submodelRecord["name"].get<std::string>();
 
             const bool bTriangles = std::any_of(geometry.primitives.begin(), geometry.primitives.end(), [](const StudioPrimitive& primitive) { return !primitive.indices.empty(); });
+
             geometry.FinishTangents();
             const auto& points = geometry.GetVertices();
 
