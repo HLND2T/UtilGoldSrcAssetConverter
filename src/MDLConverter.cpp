@@ -8,6 +8,7 @@
 #include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMDL.h"
 #include "MDLMaterialFile.h"
+#include "MDLVertexFrames.h"
 #include "PNGEncoder.h"
 
 #include <nlohmann/json.hpp>
@@ -52,17 +53,19 @@ constexpr const char* s_ReservedDeviceNames[] = {"CON", "PRN", "AUX", "NUL", "CO
                                                  "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
 
 //Names of the document's objects and the values of extras.goldsrc and the manifest that name the package's kind.
-constexpr char s_RootNodeName[]           = "Studio_Root";
-constexpr char s_SkinName[]               = "Studio_Skeleton";
-constexpr char s_DefaultSceneName[]       = "Default";
-constexpr char s_AllVariantsSceneName[]   = "AllVariants";
-constexpr char s_AssetType[]              = "studio";
-constexpr char s_SourceFormat[]           = "MDL10";
-constexpr char s_CoordinateSystem[]       = "GoldSrc_Z_UP";
-constexpr char s_SkinningProfile[]        = "GoldSrcRigid";
-constexpr char s_AnimationSource[]        = "originalMDL";
-constexpr char s_BonesAttribute[]         = "_GOLDSRC_BONES";
-constexpr char s_TexelTexcoordAttribute[] = "_GOLDSRC_TEXEL_UV";
+constexpr char        s_RootNodeName[]           = "Studio_Root";
+constexpr char        s_SkinName[]               = "Studio_Skeleton";
+constexpr char        s_DefaultSceneName[]       = "Default";
+constexpr char        s_AllVariantsSceneName[]   = "AllVariants";
+constexpr char        s_AssetType[]              = "studio";
+constexpr char        s_SourceFormat[]           = "MDL10";
+constexpr char        s_CoordinateSystem[]       = "GoldSrc_Z_UP";
+constexpr char        s_SkinningProfile[]        = "GoldSrcRigid";
+constexpr char        s_AnimationSource[]        = "originalMDL";
+constexpr char        s_BonesAttribute[]         = "_GOLDSRC_BONES";
+constexpr char        s_TexelTexcoordAttribute[] = "_GOLDSRC_TEXEL_UV";
+constexpr char        s_SmoothNormalAttribute[]  = "_GOLDSRC_SMOOTH_NORMAL";
+constexpr std::size_t s_TangentComponents        = 4;
 
 //The manifest is written indented, for people to read.
 constexpr int s_ManifestIndent = 2;
@@ -115,8 +118,7 @@ constexpr char          s_VariantNamePrefix[]          = "Skin";
 constexpr char s_ScaledMaterialSeparator[] = "@";
 constexpr char s_SizeSeparator[]           = "x";
 
-//Normals shorter than this have no direction; they are written as the model's up axis.
-constexpr double  s_MinNormalLength = 1e-6;
+//Normals shorter than StudioMinimumNormalLength are written as the model's up axis.
 constexpr Vector3 s_ZeroNormalReplacement{0, 0, 1};
 
 //Where a package goes: the source model path as given, with '/' separators, the name of its file without extension, and
@@ -840,29 +842,18 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
     }
 }
 
-//A vertex as the GLB stores it: position and normal in model coordinates of the bind pose, the texture coordinates
-//normalized by the size of the texture the mesh draws and as the file stores them, in texels, and the bones of the
-//position and of the normal.
-struct StudioVertex
-{
-    Vector3      position;
-    Vector3      normal;
-    Vector2      texcoord;
-    Vector2      texelTexcoord;
-    std::uint8_t positionBone{};
-    std::uint8_t normalBone{};
-};
-
-//The bits of every value of a vertex, which tell equal vertices apart from different ones for merging: the ten floats of
-//its position, normal and both texture coordinates, then its two bones.
-constexpr std::size_t s_VertexKeyValues = 10;
+//Average tangents only for corners sharing the exact bind attributes and UV orientation.
+constexpr std::size_t s_VertexKeyValues = 14;
 constexpr std::size_t s_VertexKeyBones  = 2;
 
 using StudioVertexKey = std::array<std::uint32_t, s_VertexKeyValues + s_VertexKeyBones>;
 
 static StudioVertexKey MakeVertexKey(const StudioVertex& vertex)
 {
-    const float values[] = {vertex.position.x, vertex.position.y, vertex.position.z, vertex.normal.x, vertex.normal.y, vertex.normal.z, vertex.texcoord.x, vertex.texcoord.y, vertex.texelTexcoord.x, vertex.texelTexcoord.y};
+    const float values[] = {vertex.position.x, vertex.position.y, vertex.position.z,
+                            vertex.normal.x, vertex.normal.y, vertex.normal.z,
+                            vertex.smoothNormal.x, vertex.smoothNormal.y, vertex.smoothNormal.z,
+                            vertex.texcoord.x, vertex.texcoord.y, vertex.texelTexcoord.x, vertex.texelTexcoord.y, vertex.handedness};
     static_assert(std::size(values) == s_VertexKeyValues, "a key holds every value and both bones");
 
     StudioVertexKey key{};
@@ -889,27 +880,39 @@ struct StudioPrimitive
 class CStudioSubmodelGeometry
 {
 public:
-    //Index of vertex, added unless an equal vertex was.
+    //A half turn of a UV island reverses the tangent but preserves handedness. Split opposing
+    //directions even when every other attribute matches at the seam.
     std::uint32_t AddVertex(const StudioVertex& vertex)
     {
-        const auto [found, bAdded] = m_Indices.emplace(MakeVertexKey(vertex), static_cast<std::uint32_t>(m_Vertices.size()));
+        const auto key           = MakeVertexKey(vertex);
+        const auto [first, last] = m_Indices.equal_range(key);
+        for (auto it = first; it != last; ++it)
+        {
+            auto& existing = m_Vertices[it->second];
+            if (CanShareStudioTangent(existing, vertex))
+            {
+                AccumulateStudioTangent(existing, vertex);
+                return it->second;
+            }
+        }
 
-        if (bAdded)
-            m_Vertices.push_back(vertex);
-
-        return found->second;
+        const auto index = static_cast<std::uint32_t>(m_Vertices.size());
+        m_Indices.emplace_hint(last, key, index);
+        m_Vertices.push_back(vertex);
+        return index;
     }
 
-    const std::vector<StudioVertex>& GetVertices() const
+    const std::vector<StudioVertex>& FinishVertices()
     {
+        FinishStudioTangents(m_Vertices);
         return m_Vertices;
     }
 
     std::vector<StudioPrimitive> primitives;
 
 private:
-    std::vector<StudioVertex>                m_Vertices;
-    std::map<StudioVertexKey, std::uint32_t> m_Indices;
+    std::vector<StudioVertex>                     m_Vertices;
+    std::multimap<StudioVertexKey, std::uint32_t> m_Indices;
 };
 
 //The families of the model's skin table. A header without skin references has no table, whatever family count it
@@ -1065,34 +1068,33 @@ static void AddSkinVariants(const MDLModel& model, tinygltf::Model& gltf)
     }
 }
 
-//What building a conversion's geometry found: points whose normals have no direction, and whether every vertex is
-//finite in the bind pose.
+//What building the geometry found, including limits on source coordinates and split vertex count.
 struct StudioGeometryCounts
 {
     std::uint32_t zeroLengthNormals{};
-    bool          bFinite{true};
+    bool          bValid{true};
 };
 
 //The vertex of point i of model in the bind pose: position and normal through the bind matrices of their bones, the
 //normal normalized, texture coordinates divided by the base color size of the drawn texture (left in texels without
 //one, pTexcoordSize null).
-static StudioVertex MakeVertex(const MDLModel& model, const MDLSkeleton& skeleton, std::uint32_t i, const Vector2* pTexcoordSize, StudioGeometryCounts& counts)
+static StudioVertex MakeVertex(const GoldSrcRender::MDLVertex& point, const MDLSkeleton& skeleton, const Vector3& smoothNormal, const Vector2* pTexcoordSize, StudioGeometryCounts& counts)
 {
-    const auto& point = model.vertices[i];
-
     const auto position = TransformPoint(skeleton.bones[point.positionBone].bindMatrix, point.position, true);
     const auto normal   = TransformPoint(skeleton.bones[point.normalBone].bindMatrix, point.normal, false);
+    const auto smooth   = TransformPoint(skeleton.bones[point.normalBone].bindMatrix, smoothNormal, false);
     const auto length   = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
 
     StudioVertex vertex;
     vertex.position      = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])};
     vertex.normal        = s_ZeroNormalReplacement;
+    vertex.smoothNormal  = {static_cast<float>(smooth[0]), static_cast<float>(smooth[1]), static_cast<float>(smooth[2])};
     vertex.texcoord      = point.texcoord;
     vertex.texelTexcoord = point.texcoord;
     vertex.positionBone  = point.positionBone;
     vertex.normalBone    = point.normalBone;
 
-    if (length >= s_MinNormalLength)
+    if (length >= StudioMinimumNormalLength)
         vertex.normal = {static_cast<float>(normal[0] / length), static_cast<float>(normal[1] / length), static_cast<float>(normal[2] / length)};
     else
         ++counts.zeroLengthNormals;
@@ -1100,7 +1102,8 @@ static StudioVertex MakeVertex(const MDLModel& model, const MDLSkeleton& skeleto
     if (pTexcoordSize)
         vertex.texcoord = {point.texcoord.x / pTexcoordSize->x, point.texcoord.y / pTexcoordSize->y};
 
-    counts.bFinite = counts.bFinite && IsFinite(vertex.position) && IsFinite(vertex.normal);
+    const bool bFiniteUV = std::isfinite(vertex.texcoord.x) && std::isfinite(vertex.texcoord.y);
+    counts.bValid        = counts.bValid && bFiniteUV && std::isfinite(length) && IsFinite(vertex.position) && IsFinite(vertex.normal) && IsFinite(vertex.smoothNormal);
 
     return vertex;
 }
@@ -1108,16 +1111,30 @@ static StudioVertex MakeVertex(const MDLModel& model, const MDLSkeleton& skeleto
 //Appends the triangles of mesh to primitive. GoldSrc draws studio models culling counterclockwise triangles, so the
 //front faces of its triangle commands are clockwise; glTF's are counterclockwise, and every triangle has its last two
 //points swapped.
-static void AddMeshTriangles(const MDLModel& model, const MDLSkeleton& skeleton, const GoldSrcRender::MDLMesh& mesh, const Vector2* pTexcoordSize, CStudioSubmodelGeometry& geometry, StudioPrimitive& primitive, StudioGeometryCounts& counts)
+static void AddMeshTriangles(
+    const MDLModel&               model,
+    const MDLSkeleton&            skeleton,
+    const std::vector<Vector3>&   smoothNormals,
+    const GoldSrcRender::MDLMesh& mesh,
+    const Vector2*                pTexcoordSize,
+    CStudioSubmodelGeometry&      geometry,
+    StudioPrimitive&              primitive,
+    StudioGeometryCounts&         counts)
 {
     for (std::uint32_t i = 0; i + s_TriangleVertices <= mesh.indexCount; i += s_TriangleVertices)
     {
-        std::uint32_t triangle[s_TriangleVertices];
+        std::array<StudioVertex, s_TriangleVertices> triangle;
 
         for (std::size_t j = 0; j < s_TriangleVertices; ++j)
-            triangle[j] = geometry.AddVertex(MakeVertex(model, skeleton, model.indices[mesh.firstIndex + i + j], pTexcoordSize, counts));
+        {
+            const auto index = model.indices[mesh.firstIndex + i + j];
+            triangle[j]      = MakeVertex(model.vertices[index], skeleton, smoothNormals[index], pTexcoordSize, counts);
+        }
 
-        primitive.indices.insert(primitive.indices.end(), {triangle[0], triangle[2], triangle[1]});
+        std::swap(triangle[1], triangle[2]);
+        SetStudioTriangleTangents(triangle);
+        for (const auto& corner : triangle)
+            primitive.indices.push_back(geometry.AddVertex(corner));
     }
 }
 
@@ -1126,6 +1143,8 @@ struct StudioAttributeAccessors
 {
     int position{};
     int normal{};
+    int smoothNormal{};
+    int tangent{};
     int texcoord{};
     int joints{};
     int weights{};
@@ -1137,10 +1156,12 @@ struct StudioAttributeAccessors
 //the skin's joints are the bones in file order (see AddSkeleton). GoldSrcRigid skinning gives it the whole weight.
 static StudioAttributeAccessors AddVertexAccessors(const std::vector<StudioVertex>& vertices, CGLTFDocumentBuilder& document)
 {
-    std::vector<Vector3> positions;
-    std::vector<Vector3> normals;
-    std::vector<Vector2> texcoords;
-    std::vector<Vector2> texelTexcoords;
+    std::vector<Vector3>                                positions;
+    std::vector<Vector3>                                normals;
+    std::vector<Vector3>                                smoothNormals;
+    std::vector<std::array<float, s_TangentComponents>> tangents;
+    std::vector<Vector2>                                texcoords;
+    std::vector<Vector2>                                texelTexcoords;
 
     std::vector<std::array<std::uint8_t, s_InfluenceComponents>> joints;
     std::vector<std::array<float, s_InfluenceComponents>>        weights;
@@ -1150,6 +1171,8 @@ static StudioAttributeAccessors AddVertexAccessors(const std::vector<StudioVerte
     {
         positions.push_back(vertex.position);
         normals.push_back(vertex.normal);
+        smoothNormals.push_back(vertex.smoothNormal);
+        tangents.push_back({vertex.tangent.x, vertex.tangent.y, vertex.tangent.z, vertex.handedness});
         texcoords.push_back(vertex.texcoord);
         texelTexcoords.push_back(vertex.texelTexcoord);
         joints.push_back({vertex.positionBone, 0, 0, 0});
@@ -1160,6 +1183,8 @@ static StudioAttributeAccessors AddVertexAccessors(const std::vector<StudioVerte
     StudioAttributeAccessors accessors;
     accessors.position      = document.AddVec3Accessor(positions, true);
     accessors.normal        = document.AddVec3Accessor(normals, false);
+    accessors.smoothNormal  = document.AddVec3Accessor(smoothNormals, false);
+    accessors.tangent       = document.AddAccessor(tangents.data(), tangents.size(), sizeof(tangents[0]), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
     accessors.texcoord      = document.AddVec2Accessor(texcoords);
     accessors.joints        = document.AddAccessor(joints.data(), joints.size(), sizeof(joints[0]), TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
     accessors.weights       = document.AddAccessor(weights.data(), weights.size(), sizeof(weights[0]), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
@@ -1185,6 +1210,13 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
     auto& gltf = document.GetModel();
 
     StudioSubmodelMeshes result;
+    std::vector<Vector3> smoothNormals;
+    const bool           bSmoothed = BakeStudioSmoothNormals(model, skeleton, smoothNormals);
+    if (!bSmoothed)
+    {
+        counts.bValid = false;
+        return result;
+    }
 
     for (std::uint32_t part = 0; part < model.bodyParts.size(); ++part)
     {
@@ -1225,7 +1257,7 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
 
                 const auto* pTexcoordSize = texture >= 0 ? &materials.textures[static_cast<std::size_t>(texture)].baseColor.size : nullptr;
 
-                AddMeshTriangles(model, skeleton, mesh, pTexcoordSize, geometry, primitive, counts);
+                AddMeshTriangles(model, skeleton, smoothNormals, mesh, pTexcoordSize, geometry, primitive, counts);
 
                 geometry.primitives.push_back(std::move(primitive));
             }
@@ -1240,9 +1272,16 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
             tinygltf::Mesh gltfMesh;
             gltfMesh.name = submodelRecord["name"].get<std::string>();
 
-            const bool bTriangles = std::any_of(geometry.primitives.begin(), geometry.primitives.end(), [](const StudioPrimitive& primitive) { return !primitive.indices.empty(); });
-            const auto accessors  = bTriangles ? AddVertexAccessors(geometry.GetVertices(), document) : StudioAttributeAccessors();
-            const auto vertices   = static_cast<std::uint32_t>(geometry.GetVertices().size());
+            const bool  bTriangles = std::any_of(geometry.primitives.begin(), geometry.primitives.end(), [](const StudioPrimitive& primitive) { return !primitive.indices.empty(); });
+            const auto& points     = geometry.FinishVertices();
+            //Splitting mirrored seams can produce more vertices than there were command points.
+            if (points.size() > GoldSrcRender::MaxVertices - statistics.vertexCount)
+            {
+                counts.bValid = false;
+                return result;
+            }
+            const auto accessors = bTriangles ? AddVertexAccessors(points, document) : StudioAttributeAccessors();
+            const auto vertices  = static_cast<std::uint32_t>(points.size());
 
             for (const auto& primitive : geometry.primitives)
             {
@@ -1259,6 +1298,8 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
                     gltfPrimitive.indices                              = document.AddIndexAccessor(primitive.indices, vertices);
                     gltfPrimitive.attributes["POSITION"]               = accessors.position;
                     gltfPrimitive.attributes["NORMAL"]                 = accessors.normal;
+                    gltfPrimitive.attributes["TANGENT"]                = accessors.tangent;
+                    gltfPrimitive.attributes[s_SmoothNormalAttribute]  = accessors.smoothNormal;
                     gltfPrimitive.attributes["TEXCOORD_0"]             = accessors.texcoord;
                     gltfPrimitive.attributes["JOINTS_0"]               = accessors.joints;
                     gltfPrimitive.attributes["WEIGHTS_0"]              = accessors.weights;
@@ -1762,8 +1803,8 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     StudioGeometryCounts counts;
     auto                 meshes = AddMeshes(model, skeleton, materials, document, diagnostics, statistics, counts);
 
-    if (!counts.bFinite)
-        return Fail(result, ConversionError::InvalidMDL, "a vertex is not finite in the bind pose");
+    if (!counts.bValid)
+        return Fail(result, ConversionError::InvalidMDL, "studio geometry exceeds the vertex count or coordinate range");
 
     int  rootNode{};
     auto boneNodes = AddSkeletonNodes(skeleton, request.options.scaleFactor, gltf, rootNode);
@@ -1784,6 +1825,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     nlohmann::json attributes;
     attributes["bones"]         = s_BonesAttribute;
     attributes["texelTexcoord"] = s_TexelTexcoordAttribute;
+    attributes["smoothNormal"]  = s_SmoothNormalAttribute;
 
     nlohmann::json scenes;
     scenes["default"]     = s_DefaultScene;

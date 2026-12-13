@@ -25,6 +25,9 @@ record the offsets of `Packed_` columns. The manifest schema version stays 1: it
 `UtilGoldSrcAssetConverterAPI_011` adds `ComputeMDLCacheKey`, which gives a request's cache key without converting it
 (see "Cache key" under "Usage"). Output and versions are unchanged.
 
+`StudioConverterVersion` 4 and `StudioExtrasSchemaVersion` 3 require a baked tangent and smooth normal on every
+primitive. Discard old generated Studio packages and convert their source models again. The manifest stays at v1.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -84,6 +87,8 @@ for any pose.
 | --- | --- | --- |
 | `POSITION` | float VEC3 | position in the bind pose, with bounds |
 | `NORMAL` | float VEC3 | unit normal in the bind pose |
+| `TANGENT` | float VEC4 | unit tangent perpendicular to the normal, followed by the orientation sign |
+| `_GOLDSRC_SMOOTH_NORMAL` | float VEC3 | independent direction for outline expansion in the bind pose |
 | `TEXCOORD_0` | float VEC2 | texel coordinates divided by the size of the texture the mesh draws |
 | `JOINTS_0` | ubyte VEC4 | `{positionBone, 0, 0, 0}`: the joint of a bone is its index |
 | `WEIGHTS_0` | float VEC4 | `{1, 0, 0, 0}`: GoldSrc skinning is rigid |
@@ -97,8 +102,16 @@ for any pose.
   "Materials"); a mesh no family draws keeps texel coordinates and is reported as `UndrawnMesh`. The engine normalizes
   by the size of the texture it draws: a family whose base color map differs in size draws a scaled material (see
   "Skin families").
-- **Vertices.** The points of a submodel's meshes are merged when every attribute is bit-identical; the primitives of a
-  submodel share its vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
+- **Smoothing.** Group points across the model by position bone and coordinates truncated to thousandths of a
+  GoldSrc unit. Accumulate face directions weighted by area and corner angle. Keep the original direction at
+  hard edges (dot product at most 0.5), blending toward the average above that cutoff. Opposite faces use the
+  mean negative edge direction, or zero when that cancels too. Rotate the result with the normal bone.
+- **Tangents.** Compute the U derivative from bind positions and exported UVs. Keep mirrored orientations
+  separate, sum projected directions for matching corners, and orthogonalize against the exported normal.
+  A collapsed UV chart or a cancelled sum uses a deterministic perpendicular direction.
+- **Vertices.** The points of a submodel's meshes are merged when their bind attributes, UVs, bones, smooth
+  normals and tangent signs match bit for bit and the incoming tangent does not oppose the accumulated one.
+  Primitives share submodel vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
   file order, so a primitive's skin reference and the source mesh index stay known.
 - **Normal bones.** Rigid skinning moves a normal with its position's bone. Normals of points whose normal bone differs
   from their position bone move with the wrong bone in a generic glTF viewer; `_GOLDSRC_BONES` lets a GoldSrc-aware
@@ -363,8 +376,5 @@ These are left to later stages:
 
 - Images of a material file in formats other than TGA, PNG, BMP and JPEG (DDS, KTX, WebP and the others FreeImage
   reads), and animated replacements, which the engine shows frame by frame.
-- Tangents: primitives drawn with a normal map have no `TANGENT`, so glTF-Validator reports
-  `MESH_PRIMITIVE_GENERATED_TANGENT_SPACE` warnings and viewers generate them; the engine computes its own from the
-  texel coordinates of the first skin family's texture.
 - The material file's `studio_sequence` and `studio_lowerbody_control` entities, and animations, bone controllers,
   hitboxes and attachments, which the original MDL keeps providing.

@@ -1,11 +1,13 @@
 # Studio `extras.goldsrc` and manifest schema
 
-Studio extras schema version 2 (`MDLConversionSummary::extrasSchemaVersion`, `StudioExtrasSchemaVersion`) and studio
+Studio extras schema version 3 (`MDLConversionSummary::extrasSchemaVersion`, `StudioExtrasSchemaVersion`) and studio
 manifest schema version 1 (`StudioManifestSchemaVersion`), written by `ConvertMDL` (see
 [MDLConversion.md](MDLConversion.md)). They are versioned apart from the BSP schema
 ([GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)). Readers must check `schemaVersion` and ignore fields they do
 not know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key.
+
+Version 3 requires both `TANGENT` and `_GOLDSRC_SMOOTH_NORMAL`. Regenerate earlier Studio packages from the MDL.
 
 Version 2 normalizes `TEXCOORD_0` by `textures[].texcoordSize`, the size of the base color map a texture is drawn with,
 where version 1 normalized it by the texture's own size; they differ for a material file's replacement. It also keeps a
@@ -73,7 +75,7 @@ IEEE 754 bits of its default position and rotation (`mstudiobone_t::value[0..5]`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `2` |
+| `schemaVersion` | integer | `3` |
 | `converterVersion` | integer | `StudioConverterVersion` |
 | `assetType` | string | `"studio"` |
 | `sourceFormat` | string | `"MDL10"` |
@@ -87,7 +89,7 @@ IEEE 754 bits of its default position and rotation (`mstudiobone_t::value[0..5]`
 | `cacheKey` | string | as in the manifest |
 | `modelFlags` | integer | `studiohdr_t::flags` of the main file |
 | `scenes` | object | `default`: the scene of body value 0; `allVariants`: the scene of every submodel |
-| `attributes` | object | names of the custom attributes: `bones` (`"_GOLDSRC_BONES"`), `texelTexcoord` (`"_GOLDSRC_TEXEL_UV"`) |
+| `attributes` | object | `bones` (`"_GOLDSRC_BONES"`), `texelTexcoord` (`"_GOLDSRC_TEXEL_UV"`), `smoothNormal` (`"_GOLDSRC_SMOOTH_NORMAL"`) |
 | `skeleton` | object | see below |
 | `bodyParts` | object[] | every bodypart, in file order (see below) |
 | `textures` | object[] | every texture of the texture header, in file order (see below) |
@@ -126,7 +128,7 @@ The render asset's hash is not in the GLB, which cannot hold its own digest; it 
 | `node` | integer | the bone's node |
 | `joint` | integer | the bone's index in the skin's `joints` |
 
-In versions 1 and 2 `joint` is the bone index. Readers map bones to joints through it rather than assuming so: the
+In versions 1 through 3 `joint` is the bone index. Readers map bones to joints through it rather than assuming so: the
 animation of bone `i` drives joint `bones[i].joint`, and `JOINTS_0` holds joints, not bones.
 
 ### `bodyParts[]`
@@ -240,6 +242,10 @@ model-space bones and omit it for bones already in world space. The identity mes
 - `JOINTS_0` is `{joint, 0, 0, 0}` and `WEIGHTS_0` `{1, 0, 0, 0}` (`GoldSrcRigid`).
 - `_GOLDSRC_BONES` (unsigned byte VEC4) is `{positionBone, normalBone, 0, 0}`, bone indices: GoldSrc moves a normal
   with its own bone, which may differ from its position's.
+- `TANGENT` (float VEC4) holds a unit direction perpendicular to `NORMAL` and a sign of +1 or -1 shared by all
+  corners of the triangle. The bitangent is `cross(NORMAL, TANGENT.xyz) * TANGENT.w`.
+- `_GOLDSRC_SMOOTH_NORMAL` (float VEC3) holds a unit outline direction or zero when opposing directions cancel.
+  Transform both it and the tangent into the normal bone's coordinates using its inverse bind rotation.
 - `_GOLDSRC_TEXEL_UV` (float VEC2) is the texture coordinates in texels, as the file stores them. `TEXCOORD_0` is them
   divided by the `texcoordSize` of the texture of the first skin family that draws the mesh; a renderer that draws
   another family's texture divides `_GOLDSRC_TEXEL_UV` by that texture's `texcoordSize` instead.

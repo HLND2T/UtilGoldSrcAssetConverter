@@ -5,6 +5,7 @@
 //output directory given on the command line for the glTF-Validator test.
 #include "GLBTestReader.h"
 #include "GoldSrcAssetConverterCore.h"
+#include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMDLTestFile.h"
 #include "PNGEncoder.h"
 #include "SHA256.h"
@@ -53,6 +54,7 @@ constexpr std::uint32_t s_InfluenceComponents = 4;
 constexpr std::uint32_t s_MatrixElements      = 16;
 constexpr std::uint32_t s_TriangleVertices    = 3;
 constexpr std::size_t   s_PositionComponents  = 3;
+constexpr std::size_t   s_TangentComponents   = 4;
 constexpr std::size_t   s_TexcoordComponents  = 2;
 constexpr std::uint32_t s_TestSHA256HexLength = SHA256HexCapacity - 1;
 constexpr std::uint32_t s_ConvertedFileCount  = 2;
@@ -522,10 +524,14 @@ static bool MatchesSourceModel(const Document& document, const SourceModel& sour
                 const auto  indices    = ReadIndices(document, primitive["indices"].get<int>());
                 const auto  positions  = ReadFloats(document, attributes["POSITION"].get<int>(), s_PositionComponents);
                 const auto  normals    = ReadFloats(document, attributes["NORMAL"].get<int>(), s_PositionComponents);
-                const auto  texels     = ReadFloats(document, attributes[goldsrc["attributes"]["texelTexcoord"].get<std::string>()].get<int>(), s_TexcoordComponents);
-                const auto  joints     = ReadByte4(document, attributes["JOINTS_0"].get<int>());
-                const auto  weights    = ReadFloats(document, attributes["WEIGHTS_0"].get<int>(), s_InfluenceComponents);
-                const auto  boneIDs    = ReadByte4(document, attributes[goldsrc["attributes"]["bones"].get<std::string>()].get<int>());
+                Require(attributes.contains("TANGENT") && attributes.contains("_GOLDSRC_SMOOTH_NORMAL"), "bake both vertex directions");
+                const auto tangents = ReadFloats(document, attributes.at("TANGENT").get<int>(), s_TangentComponents);
+                const auto smooth   = ReadFloats(document, attributes.at("_GOLDSRC_SMOOTH_NORMAL").get<int>(), s_PositionComponents);
+                Require(smooth.size() == positions.size() && tangents.size() == positions.size() / s_PositionComponents * s_TangentComponents, "one frame per vertex");
+                const auto texels  = ReadFloats(document, attributes[goldsrc["attributes"]["texelTexcoord"].get<std::string>()].get<int>(), s_TexcoordComponents);
+                const auto joints  = ReadByte4(document, attributes["JOINTS_0"].get<int>());
+                const auto weights = ReadFloats(document, attributes["WEIGHTS_0"].get<int>(), s_InfluenceComponents);
+                const auto boneIDs = ReadByte4(document, attributes[goldsrc["attributes"]["bones"].get<std::string>()].get<int>());
 
                 if (indices.size() != mesh.indexCount)
                     return false;
@@ -549,9 +555,16 @@ static bool MatchesSourceModel(const Document& document, const SourceModel& sour
                     if (texels[texel] != point.texcoord.x || texels[texel + 1] != point.texcoord.y)
                         return false;
 
-                    const auto first = vertex * s_PositionComponents;
-                    const Vec3 position{positions[first], positions[first + 1], positions[first + 2]};
-                    const Vec3 normal{normals[first], normals[first + 1], normals[first + 2]};
+                    const auto   first = vertex * s_PositionComponents;
+                    const Vec3   position{positions[first], positions[first + 1], positions[first + 2]};
+                    const Vec3   normal{normals[first], normals[first + 1], normals[first + 2]};
+                    const auto   offset = vertex * s_TangentComponents;
+                    const Vec3   tangent{tangents[offset], tangents[offset + 1], tangents[offset + 2]};
+                    const Vec3   direction{smooth[first], smooth[first + 1], smooth[first + 2]};
+                    const double dot = normal.x * tangent.x + normal.y * tangent.y + normal.z * tangent.z;
+                    Require(std::abs(Length(tangent) - 1) < s_PositionTolerance && std::abs(dot) < s_PositionTolerance, "unit orthogonal tangent");
+                    Require(std::abs(tangents[offset + 3]) == 1, "tangent handedness");
+                    Require(Length(direction) == 0 || std::abs(Length(direction) - 1) < s_PositionTolerance, "smooth direction or cancellation");
 
                     for (const auto& pose : poses)
                     {
@@ -643,6 +656,7 @@ static void TestBindPoseEquivalence()
 
     //Normals with their own bones are kept, in _GOLDSRC_BONES.
     Require(package.Goldsrc()["attributes"]["bones"] == "_GOLDSRC_BONES" && package.Goldsrc()["attributes"]["texelTexcoord"] == "_GOLDSRC_TEXEL_UV", "compatibility attributes");
+    Require(package.Goldsrc()["attributes"].value("smoothNormal", "") == "_GOLDSRC_SMOOTH_NORMAL", "name of the baked smooth normal");
     Require(package.Goldsrc()["skinningProfile"] == "GoldSrcRigid", "skinning profile");
 
     //Two root bones: the child moved to the root.
@@ -652,6 +666,62 @@ static void TestBindPoseEquivalence()
     const auto twoRootPackage = ReadPackage(ConvertModel(twoRoots.bytes), "mdl_two_roots.glb");
     Require(twoRootPackage.document.gltf["nodes"][root]["children"].size() == TestMDLBoneCount, "both roots under Studio_Root");
     Require(MatchesSourceModel(twoRootPackage.document, ReadSourceModel(twoRoots.bytes)), "the package reproduces a model with two roots");
+}
+
+using TestUVs = std::array<std::array<std::uint16_t, 2>, TestMDLMainVertices>;
+
+static void PatchTexcoords(TestMDLFile& file, std::uint32_t commands, const TestUVs& coords)
+{
+    constexpr std::uint32_t TexcoordOffset = 2 * sizeof(std::int16_t);
+    for (std::uint32_t i = 0; i < coords.size(); ++i)
+    {
+        const auto offset = commands + TestMDLCommandCountBytes + i * TestMDLCommandPointBytes + TexcoordOffset;
+        PatchUInt16(file.bytes, offset, coords[i][0]);
+        PatchUInt16(file.bytes, offset + sizeof(std::uint16_t), coords[i][1]);
+    }
+}
+
+//The strip and fan share a point at UV (1, 1). A half turn of the fan's chart reverses both derivatives
+//without changing the tangent sign. Averaging the two directions would erase both.
+static void TestOpposingTangents()
+{
+    auto       file = MakeTestMDL();
+    const auto fan  = GoldSrcRender::ReadUInt32(file.bytes.data(), file.meshes + TestMDLMeshBytes + TestMDLMeshCommandsOffset);
+    PatchTexcoords(file, file.mainCommands, {{{1, 1}, {2, 1}, {1, 2}, {2, 2}}});
+    PatchTexcoords(file, fan, {{{1, 1}, {0, 1}, {1, 0}, {0, 0}}});
+    const auto  package    = ReadPackage(ConvertModel(file.bytes), "mdl_opposing.glb");
+    const auto& primitives = package.document.gltf.at("meshes")[0].at("primitives");
+    for (std::size_t i = 0; i < primitives.size(); ++i)
+    {
+        const auto& primitive = primitives[i];
+        const auto  indices   = ReadIndices(package.document, primitive.at("indices").get<int>());
+        const auto  tangents  = ReadFloats(package.document, primitive.at("attributes").at("TANGENT").get<int>(), s_TangentComponents);
+        const auto  offset    = indices.front() * s_TangentComponents;
+        Require((i == 0 ? 1 : -1) == tangents[offset] && 1 == tangents[offset + 3], "opposing U directions with the same handedness stay separate");
+    }
+}
+
+//Mirror the second triangle of the unit square across the shared UV edge. Its two common corners
+//keep their positions, normals and UVs, but must split because their tangent orientation changes.
+static void TestMirroredTangents()
+{
+    auto file = MakeTestMDL();
+    PatchTexcoords(file, file.mainCommands, {{{0, 0}, {1, 0}, {0, 1}, {0, 0}}});
+
+    const auto  package   = ReadPackage(ConvertModel(file.bytes), "mdl_mirrored.glb");
+    const auto& primitive = package.document.gltf.at("meshes")[0].at("primitives")[0];
+    const auto  indices   = ReadIndices(package.document, primitive.at("indices").get<int>());
+    const auto  tangents  = ReadFloats(package.document, primitive.at("attributes").at("TANGENT").get<int>(), s_TangentComponents);
+
+    Require(2 * s_TriangleVertices == indices.size(), "two triangles of the mirrored strip");
+    for (std::size_t i = 0; i < indices.size(); ++i)
+    {
+        const auto offset    = indices[i] * s_TangentComponents;
+        const bool bMirrored = i >= s_TriangleVertices;
+        const Vec3 tangent{tangents[offset], tangents[offset + 1], tangents[offset + 2]};
+        Require(SamePosition(bMirrored ? Vec3{0, -1, 0} : Vec3{1, 0, 0}, tangent), "tangent follows increasing U");
+        Require((bMirrored ? -1 : 1) == tangents[offset + 3], "consistent orientation on either side of a mirrored seam");
+    }
 }
 
 //The oracle follows the bone mapping of the extras rather than assuming joint slots: reordering the skin's joints, with
@@ -1289,6 +1359,13 @@ static void TestInvalidRequests()
     truncated.pop_back();
     request.pModel = &truncated;
     Require(ConvertModel(request).summary.error == ConversionError::InvalidMDL, "a truncated model");
+
+    auto            extreme              = file.bytes;
+    constexpr float OutsidePositionRange = 1e25f;
+    const auto      positions            = file.mainVertexBones - TestMDLMainVertices * TestMDLVectorBytes;
+    std::memcpy(extreme.data() + positions, &OutsidePositionRange, sizeof(OutsidePositionRange));
+    request.pModel = &extreme;
+    Require(ConversionError::InvalidMDL == ConvertModel(request).summary.error, "reject finite coordinates outside the smoothing grid");
 
     //A parent after its child, which the engine's loader accepts but the skeleton cannot chain.
     auto later = file.bytes;
@@ -2099,6 +2176,8 @@ int main(int argc, char** argv)
 
     TestBindPoseEquivalence();
     TestJointMapping();
+    TestMirroredTangents();
+    TestOpposingTangents();
     TestPackage();
     TestBodyPartsAndScenes();
     TestMaterials();
