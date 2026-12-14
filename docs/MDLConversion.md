@@ -34,9 +34,12 @@ it is blended by the alpha of its base color (see "Materials"). The schema versi
 `StudioConverterVersion` 6 computes both directions in the bind pose with GoldSrcRenderCore. Rebuild generated
 models for corrected cross-bone outlines and tangent seams. The attributes and extras schema remain unchanged.
 
-`StudioConverterVersion` 7 exports `MDLTextureFullbright` (`STUDIO_NF_FULLBRIGHT`) as emissive at 4 times the linear
-texture color and approximates `MDLTextureAdditive` (`STUDIO_NF_ADDITIVE`) with blended emission. Reconvert existing
-models to pick up these materials. The manifest and extras schemas are unchanged.
+`StudioConverterVersion` 7 exports `MDLTextureFullbright` (`STUDIO_NF_FULLBRIGHT`) as emissive and approximates
+`MDLTextureAdditive` (`STUDIO_NF_ADDITIVE`) with blended emission. Reconvert existing models to pick up these
+materials. The manifest and extras schemas are unchanged.
+
+`StudioConverterVersion` 8 raises fullbright emission to 4 times the linear texture color. Reconvert existing
+models to pick up the new strength.
 
 ## Pipeline
 
