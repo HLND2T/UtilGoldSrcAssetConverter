@@ -110,10 +110,10 @@ for any pose.
   "Skin families").
 - **Smoothing.** Group points across the model by position bone and coordinates truncated to thousandths of a
   GoldSrc unit in that bone. Compute edges, area, corner angle and weighted face directions in the common bind pose.
-  The source normal is rotated into the same pose, compared and
-  blended at its stored length, as the renderer's MDL path does. Keep the original direction at hard edges (dot
-  product below 0.5), blending toward the average from that cutoff. Opposite faces use the mean negative edge
-  direction, or zero when that cancels too. Normalize the result in model space.
+  The source normal is rotated into the same pose, compared and blended at its stored length, as the renderer's MDL
+  path does. Keep the original direction at hard edges (dot product below 0.5), blending toward the average from that
+  cutoff. Opposite faces use the mean negative edge direction, or zero when that cancels too. Normalize the result in
+  model space.
 - **Tangents.** Compute the U derivative from bind positions and exported UVs. Keep mirrored orientations
   separate, sum projected directions for matching corners, and orthogonalize against the exported normal.
   A collapsed UV chart or a cancelled sum uses a deterministic perpendicular direction.

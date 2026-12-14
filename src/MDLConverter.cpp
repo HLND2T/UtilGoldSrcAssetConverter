@@ -7,8 +7,8 @@
 #include "GoldSrcAssetConverterCore.h"
 #include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMDL.h"
+#include "GoldSrcRenderMDLVertexFrames.h"
 #include "MDLMaterialFile.h"
-#include "MDLVertexFrames.h"
 #include "PNGEncoder.h"
 
 #include <nlohmann/json.hpp>
@@ -28,6 +28,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace GoldSrcAssetConverter
@@ -88,8 +89,8 @@ constexpr float s_UnitScale = 1.0f;
 constexpr std::size_t s_MatrixDimension = 4;
 constexpr std::size_t s_MatrixElements  = s_MatrixDimension * s_MatrixDimension;
 
-//Points of a triangle, of which the converter swaps the last two (see AddMeshTriangles).
-constexpr std::size_t s_TriangleVertices = StudioTriangleCorners;
+//Points of a triangle, of which the converter swaps the last two (see MakeGLTFPrimitiveIndices).
+constexpr std::size_t s_TriangleVertices = 3;
 
 //Masked textures are alpha tested at this cutoff; palette index 255 of a masked texture is transparent.
 constexpr double       s_AlphaCutoff     = 0.5;
@@ -119,7 +120,6 @@ constexpr char          s_VariantNamePrefix[]          = "Skin";
 //normalizes its texture coordinates, width and height separated by the second.
 constexpr char s_ScaledMaterialSeparator[] = "@";
 constexpr char s_SizeSeparator[]           = "x";
-
 
 //Where a package goes: the source model path as given, with '/' separators, the name of its file without extension, and
 //the render asset and the manifest, the render asset also relative to the manifest's directory; and the path of the
@@ -830,7 +830,7 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
 
 //A mesh of a submodel as a primitive: its index in the submodel and skin reference, the material of the texture the
 //first skin family draws it with (-1 for none), the texture whose size normalizes its texture coordinates (see
-//FindDrawnTexture, -1 for none), and its triangles over the submodel's vertices.
+//GoldSrcRender::FindMDLDrawnTexture, -1 for none), and its triangles over the submodel's vertices.
 struct StudioPrimitive
 {
     std::uint32_t              sourceMesh{};
@@ -845,21 +845,6 @@ struct StudioPrimitive
 static std::uint32_t CountSkinFamilies(const MDLModel& model)
 {
     return model.skinRefCount ? model.skinFamilyCount : 0;
-}
-
-//The texture a mesh with skinref shows: that of the first skin family, else of the first family that draws it, -1 when
-//none does.
-static std::int32_t FindDrawnTexture(const MDLModel& model, std::int32_t skinref)
-{
-    for (std::uint32_t skin = 0; skin < std::max(CountSkinFamilies(model), 1u); ++skin)
-    {
-        const auto texture = GoldSrcRender::ResolveMDLTexture(model, skin, skinref);
-
-        if (texture >= 0)
-            return texture;
-    }
-
-    return -1;
 }
 
 //The bits of a float, which tell scales apart exactly (see ScaledMaterialKey).
@@ -993,12 +978,45 @@ static void AddSkinVariants(const MDLModel& model, tinygltf::Model& gltf)
     }
 }
 
+//What building the geometry found: points whose normals have no direction, and whether the vertex frames were built.
 struct StudioGeometryCounts
 {
     std::uint32_t                 zeroLengthNormals{};
-    GoldSrcRender::MDLFrameStatus error{GoldSrcRender::MDLFrameStatus::Success};
+    GoldSrcRender::MDLFrameStatus status{GoldSrcRender::MDLFrameStatus::Success};
 };
 
+static const char* GetStudioGeometryErrorMessage(GoldSrcRender::MDLFrameStatus status)
+{
+    using GoldSrcRender::MDLFrameStatus;
+    switch (status)
+    {
+        case MDLFrameStatus::InvalidData:
+            return "invalid geometry in the bind pose";
+        case MDLFrameStatus::PositionOutOfRange:
+            return "a source or inverse-bound position is too large to group for smoothing";
+        case MDLFrameStatus::TooManyVertices:
+            return "splitting tangent seams exceeds the vertex count";
+        case MDLFrameStatus::Success:
+            break;
+    }
+    return "";
+}
+
+//The indices of count corners of frames from first on, for a glTF primitive. GoldSrc draws studio models culling
+//counterclockwise triangles, so the front faces of its triangle commands are clockwise; glTF's are counterclockwise,
+//and every triangle has its last two points swapped.
+static std::vector<std::uint32_t> MakeGLTFPrimitiveIndices(
+    const GoldSrcRender::MDLSubmodelFrames& frames,
+    std::size_t                             first,
+    std::size_t                             count)
+{
+    const auto                 begin = frames.indices.begin() + first;
+    std::vector<std::uint32_t> indices(begin, begin + count);
+    for (std::size_t i = 0; i < count; i += s_TriangleVertices)
+        std::swap(indices[i + 1], indices[i + 2]);
+
+    return indices;
+}
 
 //The accessors every primitive of a submodel shares.
 struct StudioAttributeAccessors
@@ -1074,11 +1092,10 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
     StudioSubmodelMeshes result;
 
     GoldSrcRender::MDLBindPose pose;
-    counts.error = BuildMDLBindPose(model, skeleton, pose);
-    if (counts.error != GoldSrcRender::MDLFrameStatus::Success)
+    counts.status = BuildMDLBindPose(model, skeleton, pose);
+    if (counts.status != GoldSrcRender::MDLFrameStatus::Success)
         return result;
     counts.zeroLengthNormals = pose.zeroLengthNormals;
-
 
     for (std::uint32_t part = 0; part < model.bodyParts.size(); ++part)
     {
@@ -1100,7 +1117,7 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
             for (std::uint32_t k = 0; k < submodel.meshCount; ++k)
             {
                 const auto& mesh    = model.meshes[submodel.firstMesh + k];
-                const auto  texture = FindDrawnTexture(model, mesh.skinref);
+                const auto  texture = GoldSrcRender::FindMDLDrawnTexture(model, mesh.skinref);
 
                 StudioPrimitive primitive;
                 primitive.sourceMesh      = k;
@@ -1118,15 +1135,14 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
                     diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UndrawnMesh, "bodypart " + std::to_string(part) + " submodel " + std::to_string(j) + " mesh " + std::to_string(k) + ": skin reference " + std::to_string(mesh.skinref) + " names no texture");
                 }
 
-                textureSizes.push_back(texture >= 0 ? materials.textures[static_cast<std::size_t>(texture)].baseColor.size : Vector2{1, 1});
+                textureSizes.push_back(texture >= 0 ? materials.textures[static_cast<std::size_t>(texture)].baseColor.size : GoldSrcRender::MDLUnscaledTextureSize);
                 primitives.push_back(std::move(primitive));
             }
 
             GoldSrcRender::MDLSubmodelFrames frames;
-            counts.error = BuildMDLSubmodelFrames(model, submodel, pose, textureSizes, statistics.vertexCount, frames);
-            if (counts.error != GoldSrcRender::MDLFrameStatus::Success)
+            counts.status = BuildMDLSubmodelFrames(model, submodel, pose, textureSizes, statistics.vertexCount, frames);
+            if (counts.status != GoldSrcRender::MDLFrameStatus::Success)
                 return result;
-
 
             statistics.meshCount += submodel.meshCount;
 
@@ -1146,9 +1162,8 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
             for (auto& primitive : primitives)
             {
                 const auto count  = model.meshes[submodel.firstMesh + primitive.sourceMesh].indexCount;
-                primitive.indices = GetStudioPrimitiveIndices(frames, first, count);
+                primitive.indices = MakeGLTFPrimitiveIndices(frames, first, count);
                 first += count;
-
 
                 nlohmann::json record;
                 record["sourceMesh"] = primitive.sourceMesh;
@@ -1668,8 +1683,8 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     StudioGeometryCounts counts;
     auto                 meshes = AddMeshes(model, skeleton, materials, document, diagnostics, statistics, counts);
 
-    if (counts.error != GoldSrcRender::MDLFrameStatus::Success)
-        return Fail(result, ConversionError::InvalidMDL, GetStudioGeometryErrorMessage(counts.error));
+    if (counts.status != GoldSrcRender::MDLFrameStatus::Success)
+        return Fail(result, ConversionError::InvalidMDL, GetStudioGeometryErrorMessage(counts.status));
 
     int  rootNode{};
     auto boneNodes = AddSkeletonNodes(skeleton, request.options.scaleFactor, gltf, rootNode);
