@@ -1754,8 +1754,9 @@ constexpr std::uint8_t  s_GlassFirstByte = 150;
 constexpr std::uint8_t  s_GlassAlpha     = 128;
 
 //Textures with MDLTextureAlpha are blended by the alpha of their base color, whether the model or its material file
-//flags them: texture 0, flagged by the model and also masked, is blended, as its masked texels are transparent either
-//way; texture 1, flagged by the material file, is drawn as a replacement whose translucent alpha the package keeps.
+//flags them, without an alpha cutoff: texture 0, flagged by the model and also masked, is blended, as the masked texels
+//of its own image are transparent either way; texture 1, flagged by the material file, is drawn as a replacement whose
+//translucent alpha the package keeps.
 static void TestBlendedMaterials()
 {
     auto file = MakePlainTestMDL();
@@ -1784,6 +1785,7 @@ static void TestBlendedMaterials()
 
     Require(masked["alphaMode"] == "BLEND", "the model's alpha flag blends its texture, though masked");
     Require(replaced["alphaMode"] == "BLEND" && replaced["extras"]["goldsrc"]["flags"] == flags, "the material file's alpha flag blends the texture");
+    Require(!masked.contains("alphaCutoff") && !replaced.contains("alphaCutoff"), "blended materials have no alpha cutoff");
 
     int        width{}, height{};
     const auto drawn = DecodeTexture(package.document, replaced["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>(), width, height);
