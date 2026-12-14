@@ -8,6 +8,7 @@
 #    include "IUtilGoldSrcAssetConverter.h"
 
 #    include <algorithm>
+#    include <cmath>
 #    include <cstddef>
 #    include <cstdint>
 #    include <cstring>
@@ -27,6 +28,18 @@ constexpr char WindowsPathSeparator = '\\';
 //Bytes after the first of a UTF-8 character are 10xxxxxx.
 constexpr unsigned char UTF8ContinuationMask = 0xC0;
 constexpr unsigned char UTF8ContinuationBits = 0x80;
+
+//The sRGB transfer functions for one normalized color channel, decoding to linear and encoding back. Alpha is always
+//linear.
+inline double SRGBToLinear(double value)
+{
+    return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+inline double LinearToSRGB(double value)
+{
+    return value <= 0.0031308 ? value * 12.92 : 1.055 * std::pow(value, 1.0 / 2.4) - 0.055;
+}
 
 //Counts the diagnostics of a conversion and forwards each to the request's sink, which may be null.
 class CConversionDiagnostics

@@ -1792,6 +1792,133 @@ static void TestBlendedMaterials()
     Require(drawn == glass, "the replacement keeps its translucent alpha");
 }
 
+constexpr char   s_EmissiveStrengthExtension[] = "KHR_materials_emissive_strength";
+constexpr double s_ExpectedFullbrightStrength  = 4.0;
+
+static void CheckEmissiveMaterial(const json& material, bool bFullbright)
+{
+    Require(material.contains("emissiveTexture") && material.contains("emissiveFactor"), "the material exports an emissive texture and factor");
+    const auto& pbr = material.at("pbrMetallicRoughness");
+    Require(json::array({0, 0, 0, 1}) == pbr.at("baseColorFactor") && json::array({1, 1, 1}) == material.at("emissiveFactor"), "only emission supplies the texture color");
+    Require(pbr.at("baseColorTexture") == material.at("emissiveTexture"), "emission and alpha share the texture and transforms");
+    const bool bHasStrength = material.contains("extensions") && material.at("extensions").contains(s_EmissiveStrengthExtension);
+    Require(bFullbright == bHasStrength, "only fullbright textures have an emission multiplier");
+    if (bFullbright)
+        Require(s_ExpectedFullbrightStrength == material.at("extensions").at(s_EmissiveStrengthExtension).at("emissiveStrength"), "fullbright emission strength");
+}
+
+//Fullbright alone keeps the original image and coverage. An external replacement keeps its own translucent alpha.
+static void TestFullbrightMaterials()
+{
+    auto file = MakePlainTestMDL();
+    PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, MDLTextureFullbright);
+    const auto  plain  = ReadPackage(ConvertModel(file.bytes), "mdl_fullbright.glb");
+    const auto& opaque = plain.document.gltf.at("materials").at(0);
+    CheckEmissiveMaterial(opaque, true);
+    Require(UsesExtension(plain.document.gltf, s_EmissiveStrengthExtension), "declare the emissive strength extension");
+    Require("OPAQUE" == opaque.value("alphaMode", "OPAQUE") && !opaque.contains("alphaCutoff"), "fullbright alone stays opaque");
+    Require(!plain.document.gltf.at("materials").at(1).contains("emissiveTexture"), "ordinary materials stay lit");
+
+    PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, MDLTextureFullbright | MDLTextureMasked);
+    file.bytes[file.textureData] = s_TestMaskedIndex;
+    PatchUInt32(file.bytes, file.textures + TestMDLTextureBytes + s_TextureFlagsOffset, MDLTextureAlpha);
+    const std::string text  = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"flags\" \"STUDIO_NF_FULLBRIGHT\"\n\"replacetexture\" \"models/test/glass.png\"\n}\n";
+    auto              glass = MakeTestTexels(s_GlassSize, s_GlassSize, s_GlassFirstByte);
+    glass[s_AlphaChannel]   = s_GlassAlpha;
+    CTestFileReader reader;
+    reader.m_Files["models/test/glass.png"] = EncodeTestPNG(glass, s_GlassSize, s_GlassSize);
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  package = ReadPackage(ConvertModel(request), "mdl_fullbright_alpha.glb");
+    const auto& gltf    = package.document.gltf;
+    const auto& masked  = gltf.at("materials").at(0);
+    const auto& blended = gltf.at("materials").at(1);
+    CheckEmissiveMaterial(masked, true);
+    CheckEmissiveMaterial(blended, true);
+    const auto& used = gltf.at("extensionsUsed");
+    Require(1 == std::count(used.begin(), used.end(), s_EmissiveStrengthExtension), "declare the strength extension exactly once for multiple materials");
+    Require("MASK" == masked.at("alphaMode") && s_TestAlphaCutoff == masked.value("alphaCutoff", s_TestAlphaCutoff), "fullbright retains the mask cutoff");
+    Require("BLEND" == blended.at("alphaMode") && !blended.contains("alphaCutoff"), "fullbright retains alpha blending");
+    const auto texture = masked.at("emissiveTexture").at("index").get<int>();
+    Require(package.Goldsrc().at("textures").at(0).at("image") == gltf.at("textures").at(texture).at("source"), "the masked texture uses its original image");
+    int width{}, height{};
+    Require(0 == DecodeBaseColor(package.document, masked, width, height).at(s_AlphaChannel), "the masked texel stays transparent");
+    Require(glass == DecodeBaseColor(package.document, blended, width, height), "fullbright preserves the replacement RGBA");
+}
+
+//Additive takes precedence over alpha and mask. The two glTF slots share a derived image and UVs, while the source
+//images and the normal column of a packed replacement retain their original texels.
+static void TestAdditiveMaterials()
+{
+    //Only texture 0 is also fullbright; the first two texels of its derived image are checked.
+    constexpr std::uint32_t s_FullbrightTextureIndex = 0;
+    constexpr std::size_t   s_CheckedTexels          = 2;
+
+    auto file = MakeTestMDL();
+    PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, MDLTextureAdditive | MDLTextureMasked | MDLTextureAlpha | MDLTextureFullbright);
+    PatchTextureName(file, 1, "Packed_D1_N0");
+
+    constexpr std::uint8_t                                    s_OrangeIndex = 1;
+    constexpr std::array<std::uint8_t, s_TestPaletteChannels> s_Orange{128, 64, 0};
+
+    const auto palette               = file.textureData + TestMDLTextureSize * TestMDLTextureSize;
+    file.bytes[file.textureData]     = s_OrangeIndex;
+    file.bytes[file.textureData + 1] = s_TestMaskedIndex;
+    std::copy(s_Orange.begin(), s_Orange.end(), file.bytes.begin() + palette + s_OrangeIndex * s_TestPaletteChannels);
+
+    const std::string text = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"Packed_D1_N0\"\n\"flags\" \"STUDIO_NF_ADDITIVE\"\n\"replacetexture\" \"models/test/glow.png\"\n}\n";
+    //A zero source alpha alone does not suppress additive RGB.
+    constexpr std::uint32_t         s_GlowSize = 2;
+    const std::vector<std::uint8_t> glow{
+        0, 0, 0, 255, 0, 255, 0, 0,
+        32, 32, 32, 255, 255, 112, 169, 255};
+    CTestFileReader reader;
+    reader.m_Files["models/test/glow.png"] = EncodeTestPNG(glow, s_GlowSize, s_GlowSize);
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  package  = ReadPackage(ConvertModel(request), "mdl_additive_materials.glb");
+    const auto& gltf     = package.document.gltf;
+    const auto& textures = package.Goldsrc()["textures"];
+    const auto& masked   = gltf["materials"][textures[0]["material"].get<int>()];
+    const auto& replaced = gltf["materials"][textures[1]["material"].get<int>()];
+    for (const auto& material : gltf["materials"])
+    {
+        Require("BLEND" == material.value("alphaMode", "") && !material.contains("alphaCutoff"), "additive uses blend without a cutoff");
+        const bool bFullbright = s_FullbrightTextureIndex == material.at("extras").at("goldsrc").at("textureIndex");
+        CheckEmissiveMaterial(material, bFullbright);
+    }
+
+    //Linear peak of sRGB 128 is 0.216, and the green to red ratio is 0.237 in linear space.
+    constexpr std::array<std::uint8_t, s_CheckedTexels * GoldSrcRender::RGBABytes> s_Expected{255, 134, 0, 55, 0, 0, 0, 0};
+
+    int        width{}, height{};
+    const auto drawn = DecodeBaseColor(package.document, masked, width, height);
+    Require(drawn.size() >= s_Expected.size() && std::equal(s_Expected.begin(), s_Expected.end(), drawn.begin()), "linear peak alpha, normalized emission and transparent masked texel");
+    const auto original = DecodeImage(package.document, textures[0]["image"].get<int>(), GoldSrcRender::RGBABytes, width, height);
+    Require(std::equal(s_Orange.begin(), s_Orange.end(), original.begin()), "the original palette image stays available");
+
+    const std::vector<std::uint8_t> expected{
+        0, 0, 0, 0, 0, 255, 0, 255,
+        255, 255, 255, 4, 255, 112, 169, 255};
+    Require(expected == DecodeBaseColor(package.document, replaced, width, height), "black, saturated, dim and full intensity replacement texels");
+    Require(ReadTextureOffset(replaced.at("emissiveTexture")).has_value(), "the emissive map selects the diffuse column");
+    Require(glow == DecodeTexture(package.document, replaced.at("normalTexture").at("index").get<int>(), width, height), "the normal map still samples the packed source");
+
+    PatchUInt32(file.bytes, file.textures + TestMDLTextureBytes + s_TextureFlagsOffset, MDLTextureMasked);
+    const auto  cutout         = ReadPackage(ConvertModel(request), "mdl_additive_masked.glb");
+    const auto& cutoutMaterial = cutout.document.gltf.at("materials").at(cutout.Goldsrc()["textures"][1]["material"].get<int>());
+    auto        maskedGlow     = expected;
+    std::fill_n(maskedGlow.begin() + GoldSrcRender::RGBABytes, GoldSrcRender::RGBABytes, 0);
+    Require(maskedGlow == DecodeBaseColor(cutout.document, cutoutMaterial, width, height), "a mask discards the transparent green replacement texel");
+}
+
 //The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
 //conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
 //package; a request the conversion rejects before that is rejected with the same error.
@@ -2260,6 +2387,8 @@ int main(int argc, char** argv)
     TestRemapTextures();
     TestMaterialFile();
     TestBlendedMaterials();
+    TestFullbrightMaterials();
+    TestAdditiveMaterials();
     TestInvalidMaterialFile();
     TestCacheKeyWithoutConversion();
     TestPackedTextures();

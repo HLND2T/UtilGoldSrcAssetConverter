@@ -81,6 +81,11 @@ private:
 //The same JSON value as tinygltf::Value, for extras. Numbers that fit an int stay integers.
 tinygltf::Value ToGLTFValue(const nlohmann::json& json);
 
+constexpr char EmissiveStrengthExtension[] = "KHR_materials_emissive_strength";
+
+//Stores the multiplier separately so the core emissive factor stays in [0, 1].
+void SetEmissiveStrength(tinygltf::Material& material, double strength);
+
 //Lists extension in the document's extensionsUsed, unless it is there.
 void AddExtensionUsed(tinygltf::Model& model, const std::string& extension);
 

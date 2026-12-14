@@ -154,11 +154,6 @@ static void FitAxes(const std::vector<AreaTriangle>& triangles, const std::vecto
     }
 }
 
-static double Linear(double s)
-{
-    return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
-}
-
 //Bilinear level-zero sampling, with glTF's repeat wrapping and sRGB decode before filtering.
 static AreaVector Sample(const BSPDecodedImage& image, double u, double v, bool bMask, double cutoff)
 {
@@ -174,7 +169,7 @@ static AreaVector Sample(const BSPDecodedImage& image, double u, double v, bool 
             const int    py     = (iy + dy + static_cast<int>(image.height)) % image.height;
             const auto*  p      = image.texels.data() + (static_cast<std::size_t>(py) * image.width + px) * 4;
             const double weight = (dx ? x - ix : 1 - (x - ix)) * (dy ? y - iy : 1 - (y - iy));
-            rgb                 = rgb + AreaVector{Linear(p[0] / 255.0), Linear(p[1] / 255.0), Linear(p[2] / 255.0)} * weight;
+            rgb                 = rgb + AreaVector{SRGBToLinear(p[0] / 255.0), SRGBToLinear(p[1] / 255.0), SRGBToLinear(p[2] / 255.0)} * weight;
             alpha += p[3] / 255.0 * weight;
         }
     return bMask && alpha < cutoff ? AreaVector{} : rgb;

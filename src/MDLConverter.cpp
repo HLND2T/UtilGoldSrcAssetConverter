@@ -98,6 +98,19 @@ constexpr std::uint8_t s_MaskedIndex     = 255;
 constexpr std::uint8_t s_OpaqueAlpha     = 255;
 constexpr std::size_t  s_PaletteChannels = 3;
 
+//An RGBA8 texel: three color channels, then alpha, each up to s_MaxChannelValue (see MakeAdditiveImage).
+constexpr std::size_t  s_ColorChannels   = 3;
+constexpr std::size_t  s_AlphaChannel    = s_ColorChannels;
+constexpr std::uint8_t s_MaxChannelValue = 255;
+
+//Fullbright textures emit their linear color times this strength (KHR_materials_emissive_strength).
+constexpr double s_FullbrightEmissiveStrength = 4.0;
+
+//Name suffixes of the image an additive texture derives and of the texture its packed normal column samples (see
+//AddTextureMaps).
+constexpr char s_AdditiveImageSuffix[]       = "_additive";
+constexpr char s_PackedSourceTextureSuffix[] = "_packed";
+
 //Player colors (see MakeRemapMask): what a remap mask holds for a palette entry that neither of a player's colors, the
 //top color or the bottom color remaps, its one channel, the last entry of the palette, to which remapped entries are
 //clamped, and the suffix of the mask image's name.
@@ -390,6 +403,41 @@ static int AddRGBAImage(const DecodedImage& image, const std::string& name, CGLT
     return document.AddPNGImage(name, std::move(png));
 }
 
+//glTF BLEND scales emission by coverage. The peak linear channel is the smallest coverage that can reproduce all
+//three source channels with unit-range emission. Black contributes nothing. GoldSrc's additive blend ignores the
+//source alpha except for the separate mask test. Keep the original image for extras and packed data maps.
+static DecodedImage MakeAdditiveImage(const DecodedImage& source, bool bMasked)
+{
+    DecodedImage image = source;
+    for (std::size_t i = 0; i < image.texels.size(); i += GoldSrcRender::RGBABytes)
+    {
+        auto* pColor = image.texels.data() + i;
+        auto& alpha  = pColor[s_AlphaChannel];
+        if (bMasked && alpha < s_AlphaCutoff * s_MaxChannelValue)
+        {
+            std::fill_n(pColor, GoldSrcRender::RGBABytes, 0);
+            continue;
+        }
+
+        const auto peak     = *std::max_element(pColor, pColor + s_ColorChannels);
+        const auto coverage = SRGBToLinear(static_cast<double>(peak) / s_MaxChannelValue);
+        alpha               = static_cast<std::uint8_t>(std::lround(coverage * s_MaxChannelValue));
+
+        //Black has no coverage to divide by, and a saturated peak leaves the color unchanged.
+        const bool bNormalize = peak != 0 && peak != s_MaxChannelValue;
+        if (bNormalize)
+        {
+            for (std::size_t channel = 0; channel < s_ColorChannels; ++channel)
+            {
+                const auto linear = SRGBToLinear(static_cast<double>(pColor[channel]) / s_MaxChannelValue);
+                pColor[channel]   = static_cast<std::uint8_t>(std::lround(LinearToSRGB(linear / coverage) * s_MaxChannelValue));
+            }
+        }
+    }
+
+    return image;
+}
+
 //The map of an image that glTF has no texture slot for (see StudioMap).
 static StudioMap MakeImageMap(const StudioMapImage& source)
 {
@@ -501,12 +549,13 @@ static nlohmann::json MakeTextureFileRecord(const StudioTextureMaterialFile& fil
 }
 
 //What a texture's maps are made of (see AddTextureMaps): its index and entry of the texture header, what the material
-//file sets for it, its own image embedded, the material file's images embedded, and its name.
+//file sets for it, its own image decoded and embedded, the material file's images embedded, and its name.
 struct StudioTextureSources
 {
     std::uint32_t                    index{};
     const GoldSrcRender::MDLTexture* pTexture{};
     const StudioTextureMaterialFile* pFile{};
+    const DecodedImage*              pOwnTexels{};
     int                              ownImage{-1};
     StudioFileImages                 fileImages{};
     std::string                      name;
@@ -543,6 +592,14 @@ static StudioMapImage GetBaseImage(const StudioTextureSources& sources, CConvers
     return base;
 }
 
+//The texels of the image GetBaseImage picks: the material file's replacement, else the texture's own image.
+static const DecodedImage& GetBaseTexels(const StudioTextureSources& sources)
+{
+    const auto* pReplace = FindFileImage(*sources.pFile, GoldSrcRender::StudioMaterialImage::Replace);
+
+    return pReplace ? pReplace->image : *sources.pOwnTexels;
+}
+
 //The offset of column column of a "Packed_" texture of count columns: GoldSrc samples it at the texture coordinates
 //plus column / count.
 static Vector2 GetColumnOffset(std::int32_t column, std::uint32_t count)
@@ -574,9 +631,10 @@ static void CheckPackedColumns(std::uint32_t index, const GoldSrcRender::MDLPack
 //The maps of a "Packed_" texture (see GoldSrcRender::MDLPackedTexture), whose base color image holds count columns
 //side by side: GoldSrc samples the whole image at the texture coordinates plus column / count, so every map samples it
 //offset to its column. The base color map samples the diffuse column, the first without one; the normal, parallax and
-//specular columns replace the material file's images. The image stays whole, so that filtering and mipmapping match
-//GoldSrc's, which samples across the columns' borders.
-static void SetPackedMaps(const GoldSrcRender::MDLPackedTexture& packed, const StudioMapImage& base, StudioTextureMaterial& textureMaterial)
+//specular columns replace the material file's images. The normal map samples source, the base color image before an
+//additive conversion (see AddTextureMaps). The image stays whole, so that filtering and mipmapping match GoldSrc's,
+//which samples across the columns' borders.
+static void SetPackedMaps(const GoldSrcRender::MDLPackedTexture& packed, const StudioMapImage& base, const StudioMap& source, StudioTextureMaterial& textureMaterial)
 {
     if (packed.diffuse >= 0)
         textureMaterial.baseColor.offset = GetColumnOffset(packed.diffuse, packed.count);
@@ -590,7 +648,7 @@ static void SetPackedMaps(const GoldSrcRender::MDLPackedTexture& packed, const S
     };
 
     if (packed.normal >= 0)
-        textureMaterial.normal = ColumnMap(packed.normal, textureMaterial.baseColor);
+        textureMaterial.normal = ColumnMap(packed.normal, source);
 
     if (packed.parallax >= 0)
         textureMaterial.parallax = ColumnMap(packed.parallax, MakeImageMap(base));
@@ -612,10 +670,10 @@ static nlohmann::json MakePackedRecord(const GoldSrcRender::MDLPackedTexture& pa
     return record;
 }
 
-//The maps of a texture of the texture header (see StudioTextureMaterial). The base color is the image GetBaseImage
-//picks; the other maps are the material file's images, spanning the size of the base color image, as GoldSrc samples
-//them at the coordinates normalized by it. A "Packed_" texture's columns replace them (see SetPackedMaps), and its
-//record tells its columns.
+//The maps of a texture of the texture header (see StudioTextureMaterial). The base color comes from the image
+//GetBaseImage picks, converted for an additive texture (see MakeAdditiveImage); the other maps are the material file's
+//images, spanning the size of the base color image, as GoldSrc samples them at the coordinates normalized by it. A
+//"Packed_" texture's columns replace them (see SetPackedMaps), and its record tells its columns.
 static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials, StudioTextureMaterial& textureMaterial, nlohmann::json& record)
 {
     using GoldSrcRender::StudioMaterialImage;
@@ -632,7 +690,14 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
         return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap};
     };
 
-    textureMaterial.baseColor = MakeTextureMap(base, sources.name, document, materials);
+    const bool bAdditive      = textureMaterial.flags & GoldSrcRender::MDLTextureAdditive;
+    auto       baseColorImage = base;
+    if (bAdditive)
+    {
+        const auto additive  = MakeAdditiveImage(GetBaseTexels(sources), textureMaterial.flags & GoldSrcRender::MDLTextureMasked);
+        baseColorImage.image = AddRGBAImage(additive, sources.name + s_AdditiveImageSuffix, document);
+    }
+    textureMaterial.baseColor = MakeTextureMap(baseColorImage, sources.name, document, materials);
 
     if (const auto normal = FindFileMapImage(StudioMaterialImage::Normal))
         textureMaterial.normal = MakeTextureMap(*normal, sources.name + s_FileImageSuffixes[static_cast<std::size_t>(StudioMaterialImage::Normal)], document, materials);
@@ -644,11 +709,14 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
         textureMaterial.specular = MakeImageMap(*specular);
 
     const auto packed = GoldSrcRender::ParseMDLPackedTextureName(sources.pTexture->name);
-
     if (packed.count)
     {
         CheckPackedColumns(sources.index, packed, diagnostics);
-        SetPackedMaps(packed, base, textureMaterial);
+
+        //The normal column samples the image before the additive conversion, through a texture of its own.
+        const bool bSeparateSource = bAdditive && packed.normal >= 0;
+        const auto source          = bSeparateSource ? MakeTextureMap(base, sources.name + s_PackedSourceTextureSuffix, document, materials) : textureMaterial.baseColor;
+        SetPackedMaps(packed, base, source, textureMaterial);
 
         record["packed"] = MakePackedRecord(packed);
     }
@@ -704,16 +772,21 @@ static nlohmann::json MakeMapRecord(const StudioMap& map, const Vector2& texcoor
 }
 
 //The material of texture, drawn at texture coordinates normalized by texcoordSize: the base color and normal maps
-//sampled at them scaled to their own sizes and offset (see SetTextureTransform); textures with MDLTextureAlpha blended
-//by the alpha of their base color, as GoldSrc draws them, even when also masked, without a cutoff: the masked texels of
-//their own image are transparent either way, though GoldSrc discards the alpha below its cutoff that a replacement or
-//filtering gives, which BLEND keeps; other masked textures alpha tested; textures with MDLTextureDoubleFace double
-//sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection; what glTF has no counterpart
-//for is kept in extras.goldsrc.
+//sampled at them scaled to their own sizes and offset (see SetTextureTransform). Fullbright and additive textures
+//share the base color map with emission. Only additive derives coverage from RGB (see MakeAdditiveImage). Other
+//textures with MDLTextureAlpha are blended by the alpha of their base color, as GoldSrc draws them, even when also
+//masked, without a cutoff: the masked texels of their own image are transparent either way, though GoldSrc discards the
+//alpha below its cutoff that a replacement or filtering gives, which BLEND keeps; other masked textures alpha tested;
+//textures with MDLTextureDoubleFace double sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular
+//reflection; what glTF has no counterpart for is kept in extras.goldsrc.
 static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
 {
     const auto& baseColor      = textureMaterial.baseColor;
     const auto  baseColorScale = GetMapScale(baseColor, texcoordSize);
+    const bool  bFullbright    = textureMaterial.flags & GoldSrcRender::MDLTextureFullbright;
+    const bool  bAdditive      = textureMaterial.flags & GoldSrcRender::MDLTextureAdditive;
+    const bool  bAlpha         = textureMaterial.flags & GoldSrcRender::MDLTextureAlpha;
+    const bool  bMasked        = textureMaterial.flags & GoldSrcRender::MDLTextureMasked;
 
     tinygltf::Material material;
     material.name                                        = name;
@@ -730,11 +803,24 @@ static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextur
         SetTextureTransform(GetMapScale(textureMaterial.normal, texcoordSize), textureMaterial.normal.offset, material.normalTexture.extensions, gltf);
     }
 
-    if (textureMaterial.flags & GoldSrcRender::MDLTextureAlpha)
+    if (bFullbright || bAdditive)
+    {
+        material.pbrMetallicRoughness.baseColorFactor = {0, 0, 0, 1};
+        material.emissiveTexture                      = material.pbrMetallicRoughness.baseColorTexture;
+        material.emissiveFactor                       = {1, 1, 1};
+
+        if (bFullbright)
+        {
+            SetEmissiveStrength(material, s_FullbrightEmissiveStrength);
+            AddExtensionUsed(gltf, EmissiveStrengthExtension);
+        }
+    }
+
+    if (bAdditive || bAlpha)
     {
         material.alphaMode = "BLEND";
     }
-    else if (textureMaterial.flags & GoldSrcRender::MDLTextureMasked)
+    else if (bMasked)
     {
         material.alphaMode   = "MASK";
         material.alphaCutoff = s_AlphaCutoff;
@@ -782,10 +868,10 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
         if (!GoldSrcRender::Succeeded(GoldSrcRender::ReadMDLTextureImage(asset, i, image)))
             throw std::runtime_error("texture " + std::to_string(i) + " of a validated model cannot be read");
 
-        DecodedImage ownImage;
-        ownImage.width  = image.width;
-        ownImage.height = image.height;
-        ownImage.texels = MakeTextureTexels(image, texture.flags & GoldSrcRender::MDLTextureMasked);
+        DecodedImage ownTexels;
+        ownTexels.width  = image.width;
+        ownTexels.height = image.height;
+        ownTexels.texels = MakeTextureTexels(image, texture.flags & GoldSrcRender::MDLTextureMasked);
 
         nlohmann::json record;
         SetRecordName(record, texture.name, "texture " + std::to_string(i), diagnostics);
@@ -794,8 +880,9 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
         sources.index      = i;
         sources.pTexture   = &texture;
         sources.pFile      = &file;
+        sources.pOwnTexels = &ownTexels;
         sources.name       = record["name"].get<std::string>();
-        sources.ownImage   = AddRGBAImage(ownImage, sources.name, document);
+        sources.ownImage   = AddRGBAImage(ownTexels, sources.name, document);
         sources.fileImages = AddFileImages(file, sources.name, document);
 
         if (file.bNamed)
