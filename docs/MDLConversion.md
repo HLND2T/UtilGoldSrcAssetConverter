@@ -136,8 +136,10 @@ A material per texture of the texture header, in texture order, including textur
 - The flags are the texture's after the material file's: `MDLTextureAlpha` makes the material `BLEND`, blended by the
   alpha of its base color as GoldSrc draws it, whose own image is opaque but where masked, so that only a material
   file's replacement with an alpha channel makes it translucent; otherwise `MDLTextureMasked` makes it `MASK` with
-  cutoff 0.5. A texture with both is `BLEND`: its masked texels are transparent either way. `MDLTextureDoubleFace`
-  makes it double sided.
+  cutoff 0.5. A texture with both is `BLEND`, without a cutoff. The masked texels of its own image are transparent
+  either way, but where a replacement or filtering gives an alpha between 0 and 1, the package blends all of it, while
+  GoldSrc, alpha testing a masked texture, discards what is below its cutoff and blends the rest.
+  `MDLTextureDoubleFace` makes it double sided.
 - Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
 - Samplers repeat. The texture's own image is mipmapped (`LINEAR_MIPMAP_LINEAR`) unless its file's flags have
   `MDLTextureNoMips` (`LINEAR`); an image of the material file is mipmapped unless the flags after the entity naming it

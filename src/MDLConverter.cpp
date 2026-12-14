@@ -728,10 +728,11 @@ static nlohmann::json MakeMapRecord(const StudioMap& map, const Vector2& texcoor
 
 //The material of texture, drawn at texture coordinates normalized by texcoordSize: the base color and normal maps
 //sampled at them scaled to their own sizes and offset (see SetTextureTransform); textures with MDLTextureAlpha blended
-//by the alpha of their base color, as GoldSrc draws them, even when also masked, as their masked texels are transparent
-//either way; other masked textures alpha tested; textures with MDLTextureDoubleFace double sided. Metallic 0 and
-//roughness 1, as GoldSrc lights models without specular reflection; what glTF has no counterpart for is kept in
-//extras.goldsrc.
+//by the alpha of their base color, as GoldSrc draws them, even when also masked, without a cutoff: the masked texels of
+//their own image are transparent either way, though GoldSrc discards the alpha below its cutoff that a replacement or
+//filtering gives, which BLEND keeps; other masked textures alpha tested; textures with MDLTextureDoubleFace double
+//sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection; what glTF has no counterpart
+//for is kept in extras.goldsrc.
 static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
 {
     const auto& baseColor      = textureMaterial.baseColor;
