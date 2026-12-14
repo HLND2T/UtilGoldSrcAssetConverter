@@ -31,6 +31,9 @@ primitive. Discard old generated Studio packages and convert their source models
 `StudioConverterVersion` 5 makes the material of a texture with `MDLTextureAlpha` (`STUDIO_NF_ALPHA`) `BLEND`, so that
 it is blended by the alpha of its base color (see "Materials"). The schema versions stay: no field changes.
 
+`StudioConverterVersion` 6 computes both directions in the bind pose with GoldSrcRenderCore. Rebuild generated
+models for corrected cross-bone outlines and tangent seams. The attributes and extras schema remain unchanged.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -106,15 +109,16 @@ for any pose.
   by the size of the texture it draws: a family whose base color map differs in size draws a scaled material (see
   "Skin families").
 - **Smoothing.** Group points across the model by position bone and coordinates truncated to thousandths of a
-  GoldSrc unit. Accumulate face directions weighted by area and corner angle. The source normal is compared and
+  GoldSrc unit in that bone. Compute edges, area, corner angle and weighted face directions in the common bind pose.
+  The source normal is rotated into the same pose, compared and
   blended at its stored length, as the renderer's MDL path does. Keep the original direction at hard edges (dot
   product below 0.5), blending toward the average from that cutoff. Opposite faces use the mean negative edge
-  direction, or zero when that cancels too. Normalize the result and rotate it with the normal bone.
+  direction, or zero when that cancels too. Normalize the result in model space.
 - **Tangents.** Compute the U derivative from bind positions and exported UVs. Keep mirrored orientations
   separate, sum projected directions for matching corners, and orthogonalize against the exported normal.
   A collapsed UV chart or a cancelled sum uses a deterministic perpendicular direction.
-- **Vertices.** The points of a submodel's meshes are merged when their bind attributes, UVs, bones, smooth
-  normals and tangent signs match bit for bit and the incoming tangent does not oppose the accumulated one.
+- **Vertices.** Points can merge when their bind attributes, UVs, bones, smooth normals and tangent signs agree.
+  Sort directions before grouping and keep every pair within a right angle. A seam is independent of triangle order.
   Primitives share submodel vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
   file order, so a primitive's skin reference and the source mesh index stay known.
 - **Normal bones.** Rigid skinning moves a normal with its position's bone. Normals of points whose normal bone differs
