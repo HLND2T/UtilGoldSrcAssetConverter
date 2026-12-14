@@ -1792,8 +1792,8 @@ static void TestBlendedMaterials()
     Require(drawn == glass, "the replacement keeps its translucent alpha");
 }
 
-constexpr char   s_StrengthExtension[]        = "KHR_materials_emissive_strength";
-constexpr double s_ExpectedFullbrightStrength = 4.0;
+constexpr char   s_EmissiveStrengthExtension[] = "KHR_materials_emissive_strength";
+constexpr double s_ExpectedFullbrightStrength  = 4.0;
 
 static void CheckEmissiveMaterial(const json& material, bool bFullbright)
 {
@@ -1801,10 +1801,10 @@ static void CheckEmissiveMaterial(const json& material, bool bFullbright)
     const auto& pbr = material.at("pbrMetallicRoughness");
     Require(json::array({0, 0, 0, 1}) == pbr.at("baseColorFactor") && json::array({1, 1, 1}) == material.at("emissiveFactor"), "only emission supplies the texture color");
     Require(pbr.at("baseColorTexture") == material.at("emissiveTexture"), "emission and alpha share the texture and transforms");
-    const bool bHasStrength = material.contains("extensions") && material.at("extensions").contains(s_StrengthExtension);
+    const bool bHasStrength = material.contains("extensions") && material.at("extensions").contains(s_EmissiveStrengthExtension);
     Require(bFullbright == bHasStrength, "only fullbright textures have an emission multiplier");
     if (bFullbright)
-        Require(s_ExpectedFullbrightStrength == material.at("extensions").at(s_StrengthExtension).at("emissiveStrength"), "fullbright emission strength");
+        Require(s_ExpectedFullbrightStrength == material.at("extensions").at(s_EmissiveStrengthExtension).at("emissiveStrength"), "fullbright emission strength");
 }
 
 //Fullbright alone keeps the original image and coverage. An external replacement keeps its own translucent alpha.
@@ -1815,7 +1815,7 @@ static void TestFullbrightMaterials()
     const auto  plain  = ReadPackage(ConvertModel(file.bytes), "mdl_fullbright.glb");
     const auto& opaque = plain.document.gltf.at("materials").at(0);
     CheckEmissiveMaterial(opaque, true);
-    Require(UsesExtension(plain.document.gltf, s_StrengthExtension), "declare the emissive strength extension");
+    Require(UsesExtension(plain.document.gltf, s_EmissiveStrengthExtension), "declare the emissive strength extension");
     Require("OPAQUE" == opaque.value("alphaMode", "OPAQUE") && !opaque.contains("alphaCutoff"), "fullbright alone stays opaque");
     Require(!plain.document.gltf.at("materials").at(1).contains("emissiveTexture"), "ordinary materials stay lit");
 
@@ -1839,7 +1839,7 @@ static void TestFullbrightMaterials()
     CheckEmissiveMaterial(masked, true);
     CheckEmissiveMaterial(blended, true);
     const auto& used = gltf.at("extensionsUsed");
-    Require(1 == std::count(used.begin(), used.end(), s_StrengthExtension), "declare the strength extension exactly once for multiple materials");
+    Require(1 == std::count(used.begin(), used.end(), s_EmissiveStrengthExtension), "declare the strength extension exactly once for multiple materials");
     Require("MASK" == masked.at("alphaMode") && s_TestAlphaCutoff == masked.value("alphaCutoff", s_TestAlphaCutoff), "fullbright retains the mask cutoff");
     Require("BLEND" == blended.at("alphaMode") && !blended.contains("alphaCutoff"), "fullbright retains alpha blending");
     const auto texture = masked.at("emissiveTexture").at("index").get<int>();
@@ -1853,6 +1853,10 @@ static void TestFullbrightMaterials()
 //images and the normal column of a packed replacement retain their original texels.
 static void TestAdditiveMaterials()
 {
+    //Only texture 0 is also fullbright; the first two texels of its derived image are checked.
+    constexpr std::uint32_t s_FullbrightTextureIndex = 0;
+    constexpr std::size_t   s_CheckedTexels          = 2;
+
     auto file = MakeTestMDL();
     PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, MDLTextureAdditive | MDLTextureMasked | MDLTextureAlpha | MDLTextureFullbright);
     PatchTextureName(file, 1, "Packed_D1_N0");
@@ -1886,12 +1890,13 @@ static void TestAdditiveMaterials()
     const auto& replaced = gltf["materials"][textures[1]["material"].get<int>()];
     for (const auto& material : gltf["materials"])
     {
-        Require(material.value("alphaMode", "") == "BLEND" && !material.contains("alphaCutoff"), "additive uses blend without a cutoff");
-        CheckEmissiveMaterial(material, material.at("extras").at("goldsrc").at("textureIndex") == 0);
+        Require("BLEND" == material.value("alphaMode", "") && !material.contains("alphaCutoff"), "additive uses blend without a cutoff");
+        const bool bFullbright = s_FullbrightTextureIndex == material.at("extras").at("goldsrc").at("textureIndex");
+        CheckEmissiveMaterial(material, bFullbright);
     }
 
     //Linear peak of sRGB 128 is 0.216, and the green to red ratio is 0.237 in linear space.
-    constexpr std::array<std::uint8_t, 2 * GoldSrcRender::RGBABytes> s_Expected{255, 134, 0, 55, 0, 0, 0, 0};
+    constexpr std::array<std::uint8_t, s_CheckedTexels * GoldSrcRender::RGBABytes> s_Expected{255, 134, 0, 55, 0, 0, 0, 0};
 
     int        width{}, height{};
     const auto drawn = DecodeBaseColor(package.document, masked, width, height);

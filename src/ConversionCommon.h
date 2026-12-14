@@ -29,7 +29,8 @@ constexpr char WindowsPathSeparator = '\\';
 constexpr unsigned char UTF8ContinuationMask = 0xC0;
 constexpr unsigned char UTF8ContinuationBits = 0x80;
 
-//The sRGB transfer function for one normalized color channel. Alpha is always linear.
+//The sRGB transfer functions for one normalized color channel, decoding to linear and encoding back. Alpha is always
+//linear.
 inline double SRGBToLinear(double value)
 {
     return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);

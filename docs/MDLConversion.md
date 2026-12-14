@@ -34,12 +34,9 @@ it is blended by the alpha of its base color (see "Materials"). The schema versi
 `StudioConverterVersion` 6 computes both directions in the bind pose with GoldSrcRenderCore. Rebuild generated
 models for corrected cross-bone outlines and tangent seams. The attributes and extras schema remain unchanged.
 
-`StudioConverterVersion` 7 exports `MDLTextureFullbright` (`STUDIO_NF_FULLBRIGHT`) as emissive and approximates
-`MDLTextureAdditive` (`STUDIO_NF_ADDITIVE`) with blended emission. Reconvert existing models to pick up these
-materials. The manifest and extras schemas are unchanged.
-
-`StudioConverterVersion` 8 raises fullbright emission to 4 times the linear texture color. Reconvert existing
-models to pick up the new strength.
+`StudioConverterVersion` 7 exports `MDLTextureFullbright` (`STUDIO_NF_FULLBRIGHT`) as emissive at 4 times the linear
+texture color and approximates `MDLTextureAdditive` (`STUDIO_NF_ADDITIVE`) with blended emission. Reconvert existing
+models to pick up these materials. The manifest and extras schemas are unchanged.
 
 ## Pipeline
 
@@ -145,22 +142,21 @@ A material per texture of the texture header, in texture order, including textur
   `TEXCOORD_0` scaled by the ratio, and a column of a `Packed_` texture at it offset to the column, with
   `KHR_texture_transform`.
 - The material uses the flags after the material file has been applied. `MDLTextureAdditive` takes precedence over
-  `MDLTextureAlpha` and `MDLTextureMasked` (see "Fullbright and additive textures" below).
-  For other textures, `MDLTextureAlpha` makes the material `BLEND`, blended by the
-  alpha of its base color as GoldSrc draws it, whose own image is opaque but where masked, so that only a material
-  file's replacement with an alpha channel makes it translucent; otherwise `MDLTextureMasked` makes it `MASK` with
-  cutoff 0.5. A texture with both is `BLEND`, without a cutoff. The masked texels of its own image are transparent
-  either way, but where a replacement or filtering gives an alpha between 0 and 1, the package blends all of it, while
-  GoldSrc, alpha testing a masked texture, discards what is below its cutoff and blends the rest.
-  `MDLTextureDoubleFace` makes it double sided.
+  `MDLTextureAlpha` and `MDLTextureMasked` (see "Fullbright and additive textures" below). For other textures,
+  `MDLTextureAlpha` makes the material `BLEND`, blended by the alpha of its base color as GoldSrc draws it, whose own
+  image is opaque but where masked, so that only a material file's replacement with an alpha channel makes it
+  translucent; otherwise `MDLTextureMasked` makes it `MASK` with cutoff 0.5. A texture with both is `BLEND`, without a
+  cutoff. The masked texels of its own image are transparent either way, but where a replacement or filtering gives an
+  alpha between 0 and 1, the package blends all of it, while GoldSrc, alpha testing a masked texture, discards what is
+  below its cutoff and blends the rest. `MDLTextureDoubleFace` makes it double sided.
 - Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
 - Samplers repeat. The texture's own image is mipmapped (`LINEAR_MIPMAP_LINEAR`) unless its file's flags have
   `MDLTextureNoMips` (`LINEAR`); an image of the material file is mipmapped unless the flags after the entity naming it
   have it.
 - Images keep their size. GoldSrc resamples textures to powers of two when uploading them; glTF does not need it, and
   glTF-Validator reports the sizes as `IMAGE_NPOT_DIMENSIONS` infos.
-- The converter preserves other flags (chrome, flat shade and renderer extensions) in
-  `extras.goldsrc.textures[].flags` for the source texture and `extras.goldsrc.flags` for the effective material.
+- The converter preserves other flags (chrome, flat shade and renderer extensions) in `extras.goldsrc.textures[].flags`
+  for the source texture and `extras.goldsrc.flags` for the effective material.
 
 Primitives use the material of skin family 0; the other families are material variants (see "Skin families").
 
