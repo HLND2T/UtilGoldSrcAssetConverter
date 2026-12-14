@@ -217,6 +217,13 @@ tinygltf::Value ToGLTFValue(const nlohmann::json& json)
     }
 }
 
+void SetEmissiveStrength(tinygltf::Material& material, double strength)
+{
+    tinygltf::Value::Object extension;
+    extension["emissiveStrength"]                  = tinygltf::Value(strength);
+    material.extensions[EmissiveStrengthExtension] = tinygltf::Value(std::move(extension));
+}
+
 void AddExtensionUsed(tinygltf::Model& model, const std::string& extension)
 {
     if (std::find(model.extensionsUsed.begin(), model.extensionsUsed.end(), extension) == model.extensionsUsed.end())

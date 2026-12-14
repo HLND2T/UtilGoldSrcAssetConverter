@@ -59,11 +59,10 @@ constexpr std::size_t s_QuaternionComponents = 4;
 //Normals shorter than this are rebuilt (see NormalizePrimitiveNormals).
 constexpr float s_MinNormalLength = 1e-6f;
 
-constexpr char s_DefaultResourceName[]       = "map";
-constexpr char s_ExternalImageDirectory[]    = "textures/";
-constexpr char s_UnlitExtension[]            = "KHR_materials_unlit";
-constexpr char s_EmissiveStrengthExtension[] = "KHR_materials_emissive_strength";
-constexpr int  s_NodeNameIndexDigits         = 4;
+constexpr char s_DefaultResourceName[]    = "map";
+constexpr char s_ExternalImageDirectory[] = "textures/";
+constexpr char s_UnlitExtension[]         = "KHR_materials_unlit";
+constexpr int  s_NodeNameIndexDigits      = 4;
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -483,9 +482,7 @@ static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& mi
         for (const auto color : light.color)
             material.emissiveFactor.push_back(color / s_RADNormalization);
 
-        tinygltf::Value::Object strength;
-        strength["emissiveStrength"]                     = tinygltf::Value(light.intensity / s_RADNormalization * emissiveScale);
-        material.extensions[s_EmissiveStrengthExtension] = tinygltf::Value(std::move(strength));
+        SetEmissiveStrength(material, light.intensity / s_RADNormalization * emissiveScale);
         return;
     }
 }
@@ -530,7 +527,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
                 if (key.kind == BSPGeometryKind::Surface)
                     AddTextureLight(material, source.reader.GetMiptexes()[slot], source.pRequest->options.emissiveScale);
 
-                bEmissiveMaterial |= material.extensions.count(s_EmissiveStrengthExtension) != 0;
+                bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
             }
             else
                 SetPlaceholderColor(material, s_MissingPlaceholderColor);
@@ -550,7 +547,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         model.extensionsUsed.push_back(s_UnlitExtension);
 
     if (bEmissiveMaterial)
-        model.extensionsUsed.push_back(s_EmissiveStrengthExtension);
+        model.extensionsUsed.push_back(EmissiveStrengthExtension);
 }
 
 //Lightmap atlases of the exported lightstyle layers: every layer a surface uses, or only layer 0 without

@@ -38,6 +38,9 @@ models for corrected cross-bone outlines and tangent seams. The attributes and e
 `MDLTextureAdditive` (`STUDIO_NF_ADDITIVE`) with blended emission. Reconvert existing models to pick up these
 materials. The manifest and extras schemas are unchanged.
 
+`StudioConverterVersion` 8 raises fullbright emission to 4 times the linear texture color. Reconvert existing
+models to pick up the new strength.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -168,7 +171,9 @@ Both use the same texture, sampler and UV transform for base color and emission.
 the texture color independently of scene lighting. Path tracers may also use the material as a light source.
 
 Fullbright uses the selected diffuse image unchanged, including any replacement. It keeps the usual opaque,
-masked or blended coverage. When both flags are set, the additive conversion below applies once.
+masked or blended coverage. `KHR_materials_emissive_strength` sets `emissiveStrength` to 4 for fullbright
+materials. Readers without this optional extension retain unit strength. When both flags are set, the same
+multiplier applies to the additive conversion below. Additive alone stays at unit strength.
 
 For additive textures the converter derives a single RGBA image from the selected diffuse image.
 It keeps the original images for the texture records and any packed data maps. For each texel, it decodes sRGB
@@ -176,7 +181,7 @@ to linear RGB, uses the maximum channel as alpha and divides RGB by that maximum
 Black stays transparent black. A masked texel with source alpha below 0.5 also becomes transparent black.
 Otherwise source alpha is ignored, as in GoldSrc's additive blend.
 
-At a texel center, ignoring quantization, multiplying emission by coverage recovers the source RGB.
+At a texel center, ignoring quantization, multiplying emission by coverage recovers the source RGB times the strength.
 glTF `BLEND` still attenuates the background by `1 - alpha`. A saturated channel can therefore cover the
 background completely.
 

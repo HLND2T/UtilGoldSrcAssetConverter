@@ -93,10 +93,11 @@ constexpr std::size_t s_MatrixElements  = s_MatrixDimension * s_MatrixDimension;
 constexpr std::size_t s_TriangleVertices = 3;
 
 //Masked textures are alpha tested at this cutoff; palette index 255 of a masked texture is transparent.
-constexpr double       s_AlphaCutoff     = 0.5;
-constexpr std::uint8_t s_MaskedIndex     = 255;
-constexpr std::uint8_t s_OpaqueAlpha     = 255;
-constexpr std::size_t  s_PaletteChannels = 3;
+constexpr double       s_AlphaCutoff                = 0.5;
+constexpr std::uint8_t s_MaskedIndex                = 255;
+constexpr std::uint8_t s_OpaqueAlpha                = 255;
+constexpr std::size_t  s_PaletteChannels            = 3;
+constexpr double       s_FullbrightEmissiveStrength = 4.0;
 
 //Player colors (see MakeRemapMask): what a remap mask holds for a palette entry that neither of a player's colors, the
 //top color or the bottom color remaps, its one channel, the last entry of the palette, to which remapped entries are
@@ -777,6 +778,12 @@ static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextur
         material.pbrMetallicRoughness.baseColorFactor = {0, 0, 0, 1};
         material.emissiveTexture                      = material.pbrMetallicRoughness.baseColorTexture;
         material.emissiveFactor                       = {1, 1, 1};
+
+        if (textureMaterial.flags & GoldSrcRender::MDLTextureFullbright)
+        {
+            SetEmissiveStrength(material, s_FullbrightEmissiveStrength);
+            AddExtensionUsed(gltf, EmissiveStrengthExtension);
+        }
     }
 
     if (textureMaterial.flags & (GoldSrcRender::MDLTextureAdditive | GoldSrcRender::MDLTextureAlpha))
