@@ -439,6 +439,8 @@ writes one model, the world:
   sky's environment light (see "Sky box"), which the converter adds after the world when it writes a cube map.
 - `lightProbes` names the SH9 header and atlas of `gltf-bake-lighting`, which do not exist until the map is baked; a
   reader treats them as not baked yet, not as an error, while they are missing.
+- `shadowProxy`, optional, names the map's shadow proxy, geometry that only casts shadows, with the digests that tell
+  whether it is current. It is described in [ShadowProxy.md](ShadowProxy.md); the converter does not write it yet.
 
 Converters before version 10 also wrote `files`, a list of the other files for a game to collect, with wildcards. It
 is no longer written, and readers ignore it: the files a model needs are the ones its glTF references.

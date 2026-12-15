@@ -8,6 +8,8 @@ glTF cannot express is kept in versioned `extras.goldsrc` schemas.
 - [docs/BSPConversion.md](docs/BSPConversion.md): pipeline, scene graph, coordinates, faces, materials, lightmaps,
   optional spatial data, building, testing and limitations.
 - [docs/GoldSrcBSPExtrasSchema.md](docs/GoldSrcBSPExtrasSchema.md): every `extras.goldsrc` field of maps.
+- [docs/ShadowProxy.md](docs/ShadowProxy.md): the shadow proxy of a converted map, its manifest entry, document and
+  staleness rules.
 - [docs/MDLConversion.md](docs/MDLConversion.md): studio model pipeline, skeleton and skinning, geometry, materials,
   package layout, testing and limitations.
 - [docs/GoldSrcStudioExtrasSchema.md](docs/GoldSrcStudioExtrasSchema.md): the studio package's manifest and
