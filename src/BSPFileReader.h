@@ -48,12 +48,43 @@ constexpr std::uint32_t BSPMinFaceEdges = 3;
 constexpr std::int32_t  BSPTextureSpecial = 1;
 constexpr std::uint32_t BSPLuxelSize      = 16;
 
+//GoldSrc's plane types below this are axial: the plane's normal is the axis of its type (PLANE_X, PLANE_Y, PLANE_Z).
+constexpr std::int32_t BSPAxialPlaneTypes = 3;
+
+//The two children of a node: in front of its plane, and behind it.
+constexpr std::size_t BSPFrontChild   = 0;
+constexpr std::size_t BSPBackChild    = 1;
+constexpr std::size_t BSPNodeChildren = 2;
+
 struct BSPRawPlane
 {
     Vector3      normal;
     float        dist{};
     std::int32_t type{};
 };
+
+//A node of hull 0 (dnode_t): its plane and its children, a node when not negative, else a leaf (see GetBSPChildLeaf).
+struct BSPRawNode
+{
+    std::uint32_t                             plane{};
+    std::array<std::int32_t, BSPNodeChildren> children{};
+};
+
+//The leaf a node's negative child names, and the child that names a leaf: -1 - the other, either way.
+constexpr std::int32_t GetBSPChildLeaf(std::int32_t child)
+{
+    return -1 - child;
+}
+
+constexpr std::int32_t GetBSPLeafChild(std::int32_t leaf)
+{
+    return -1 - leaf;
+}
+
+//The BSP30 record at pRecord, little-endian: a plane, a node, a leaf's contents.
+BSPRawPlane  DecodeBSPPlane(const std::uint8_t* pRecord);
+BSPRawNode   DecodeBSPNode(const std::uint8_t* pRecord);
+std::int32_t DecodeBSPLeafContents(const std::uint8_t* pRecord);
 
 struct BSPRawFace
 {

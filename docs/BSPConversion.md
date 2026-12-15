@@ -172,14 +172,15 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 23 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 24 and the
 extras schema is 5. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
 leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
 gives every material a name no other material has; its interface is `UtilGoldSrcAssetConverterAPI_012`, whose
 options add the shadow proxy's. `UtilGoldSrcAssetConverterAPI_013` adds `UpdateShadowProxy` (see "Shadow proxy") and
-leaves the conversion's output and versions as they are.
+leaves the conversion's output and versions as they are. ConverterVersion 24 checks the shadow proxy's solids against
+the map's hull 0 in its report (generator 2, report schema 2; see "hullCheck" in [ShadowProxy.md](ShadowProxy.md)).
 
 ## Environment light
 
@@ -397,6 +398,9 @@ Since ConverterVersion 23 every map conversion also generates the map's shadow p
 shadows: the opaque faces thickened into closed solids toward the inside of the brushes, and the masked faces copied
 as they are. It is generated from the world model as written, and written with its report and the manifest's
 `shadowProxy` entry; [ShadowProxy.md](ShadowProxy.md) is its contract and describes the generation and the report.
+Since ConverterVersion 24 the report checks the solids against the map's hull 0: that of the spatial data the world
+model embeds (`bEmbedBSPCollisionData`, else `bEmbedBSPVisibilityData`, which has the world's tree only), else that of
+the BSP being converted. A later rebuild has the world model only, so it checks with the embedded data or not at all.
 
 `BSPConversionOptions::bExportShadowProxy` (default true) turns it off: neither file nor the entry is written.
 `shadowProxyThickness` (default 8 GoldSrc units, finite and above 0) is the depth of the solids where nothing closer

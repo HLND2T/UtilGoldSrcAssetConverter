@@ -88,6 +88,8 @@ struct ShadowNodeVisit
     std::vector<int> path;
     Matrix4d         transform{IdentityMatrix4d};
     ShadowNodeScope  scope{ShadowNodeScope::Outside};
+    std::int64_t     model{ShadowProxyNoModel};
+    Matrix4d         groupToModel{IdentityMatrix4d};
 };
 
 //Writes the little-endian values of a digest record.
@@ -378,6 +380,7 @@ public:
 
 private:
     bool VisitNode(int node, ShadowNodeVisit visit, std::string& error);
+    void PlaceModel(std::int64_t entityModel, ShadowNodeVisit& visit) const;
     bool AddMesh(std::uint32_t group, int mesh, const ShadowNodeVisit* pVisit, bool bCasterMesh, ShadowCasterGroup& casterGroup, std::string& error);
     bool AddPrimitive(std::uint32_t group, int mesh, std::uint32_t index, ShadowPrimitiveRole role, const ShadowNodeVisit* pVisit, ShadowCasterGroup& casterGroup, std::string& error);
     void AddDigestRecord(std::uint32_t group, int mesh, std::uint32_t index, ShadowPrimitiveRole role, const ShadowNodeVisit* pVisit, const std::vector<float>& positions, const std::vector<float>& texcoords, const std::vector<std::uint32_t>& indices);
@@ -453,6 +456,17 @@ bool CShadowCasterReader::Read(std::string& error)
     return true;
 }
 
+//Places the model of a brush entity's node, whose transform visit has reached: the world's coordinates are the static
+//set's; another model's are the entity's, which the inverse of its transform takes the static set's back into.
+void CShadowCasterReader::PlaceModel(std::int64_t entityModel, ShadowNodeVisit& visit) const
+{
+    visit.model        = static_cast<std::size_t>(entityModel) < m_Models.size() ? entityModel : ShadowProxyNoModel;
+    visit.groupToModel = IdentityMatrix4d;
+
+    if (visit.model > 0 && !InvertAffineMatrix(visit.transform, visit.groupToModel))
+        visit.model = ShadowProxyNoModel;
+}
+
 bool CShadowCasterReader::VisitNode(int node, ShadowNodeVisit visit, std::string& error)
 {
     if (node < 0 || static_cast<std::size_t>(node) >= m_World.nodes.size() || m_Visited[node])
@@ -490,6 +504,10 @@ bool CShadowCasterReader::VisitNode(int node, ShadowNodeVisit visit, std::string
     else if (entityModel > 0)
         visit.scope = static_cast<std::size_t>(entityModel) < m_Models.size() && m_Ownership[entityModel] == BSPModelOwnership::Package ? ShadowNodeScope::Package : ShadowNodeScope::Runtime;
 
+    //The model a brush entity's node shows, whose coordinates it places in the group's, and the nodes below with it.
+    if (entityModel >= 0)
+        PlaceModel(entityModel, visit);
+
     if (gltfNode.mesh >= 0)
     {
         const auto& world        = m_Models.front();
@@ -497,7 +515,16 @@ bool CShadowCasterReader::VisitNode(int node, ShadowNodeVisit visit, std::string
         const bool  bWorldBounds = gltfNode.mesh == world.Get(BSPGeometryKind::Sky) || gltfNode.mesh == world.Get(BSPGeometryKind::Water);
         const bool  bCasterMesh  = bWorldMesh || visit.scope == ShadowNodeScope::Package;
 
-        if ((bCasterMesh || bWorldBounds) && !AddMesh(ShadowProxyStaticGroup, gltfNode.mesh, &visit, bCasterMesh, m_Casters.groups.front(), error))
+        //The world's surface is the world model's geometry wherever its node hangs.
+        auto meshVisit = visit;
+
+        if (bWorldMesh)
+        {
+            meshVisit.model        = 0;
+            meshVisit.groupToModel = IdentityMatrix4d;
+        }
+
+        if ((bCasterMesh || bWorldBounds) && !AddMesh(ShadowProxyStaticGroup, gltfNode.mesh, &meshVisit, bCasterMesh, m_Casters.groups.front(), error))
             return false;
     }
 
@@ -611,6 +638,10 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
     output.material = primitive.material;
     output.indices  = indices;
     output.positions.reserve(vertexCount);
+
+    //A brush model's group is in its model's coordinates.
+    output.model        = pVisit ? pVisit->model : static_cast<std::int64_t>(group);
+    output.groupToModel = pVisit ? pVisit->groupToModel : IdentityMatrix4d;
 
     for (std::size_t vertex = 0; vertex < vertexCount; ++vertex)
     {

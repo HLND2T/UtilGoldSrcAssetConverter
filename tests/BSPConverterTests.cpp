@@ -3017,6 +3017,24 @@ static void TestShadowProxy()
     Require(report["statistics"]["brushModelGroups"] == brushGroups.size() && report["statistics"]["maskedTriangles"].get<std::uint64_t>() > 0, "the report counts the groups and the masked casters");
     Require(!proxy.gltf.value("materials", json::array()).empty(), "the masked grate gives the proxy a material");
 
+    //Without spatial data in the world model the BSP's hull checks the solids; the door's floor has solid space below.
+    auto hullCheck = report["hullCheck"];
+    Require(hullCheck["source"] == "bsp" && hullCheck["checkedPolygons"].get<std::uint64_t>() > 0, "the BSP's hull checks the thickened solids");
+    Require(hullCheck["checkedPolygons"] == report["statistics"]["thickenedPolygons"] && hullCheck["uncheckedPolygons"] == 0, "every thickened solid is checked");
+    Require(hullCheck["nonSolidPolygons"] == 0 && hullCheck["nonSolidFaces"].empty(), "every solid is in solid space");
+
+    //With collision data the world model's own hull checks them, as a rebuild would, and finds the same.
+    BSPConversionOptions collisionOptions;
+    collisionOptions.bEmbedBSPCollisionData = true;
+
+    auto collisionCheck = OutputJSON(Convert(file, collisionOptions).result, s_TestShadowReportPath)["hullCheck"];
+    Require(collisionCheck["source"] == "worldModel", "the world model's collision data comes before the BSP");
+
+    //The two differ in their source only.
+    hullCheck.erase("source");
+    collisionCheck.erase("source");
+    Require(collisionCheck == hullCheck, "the world model's hull is the BSP's");
+
     //Every world polygon shares an edge with the masked grate on the same spot, so none is thickened; the door's floor
     //has nothing behind it and is thickened by the full thickness into a closed box.
     Require(report["statistics"]["maskAdjacentPolygons"].get<std::uint64_t>() > 0 && !report["maskAdjacentFaces"].empty(), "polygons beside a masked caster are reported");

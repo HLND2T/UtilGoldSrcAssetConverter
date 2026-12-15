@@ -38,7 +38,7 @@ not read by renderers.
   "worldModel": { "sha256": "<SHA-256 of c1a0/c1a0.glb>", "buffers": [] },
   "proxySha256": "<SHA-256 of c1a0/c1a0.shadow.glb>",
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 1",
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
   "parameters": { "thickness": 8, "chunkSize": 1024 }
 }
 ```
@@ -181,12 +181,13 @@ this is `InternalError`, as the converter never writes such a world model.
 ## Report
 
 `<resource>/<resource>.shadow.report.json` lists what a person should check. It is written beside every generated
-proxy and read by no renderer; the same proxy gives the same report bytes, without times or paths.
+proxy and read by no renderer; the same world model, parameters and hull (see `hullCheck`) give the same report
+bytes, without times or paths.
 
 ```json
 {
-  "schemaVersion": 1,
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 1",
+  "schemaVersion": 2,
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
   "parameters": { "thickness": 8, "chunkSize": 1024 },
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
   "statistics": {
@@ -196,7 +197,12 @@ proxy and read by no renderer; the same proxy gives the same report bytes, witho
   },
   "flippedNormals": [ { "group": 0, "face": 812, "material": "c1a0_wall", "position": [0, 0, 0], "normal": [0, 0, 1] } ],
   "maskAdjacentFaces": [],
-  "thinFaces": [ { "group": 0, "face": 77, "position": [0, 0, 0], "normal": [0, 0, 1], "thickness": 0.0625 } ]
+  "thinFaces": [ { "group": 0, "face": 77, "position": [0, 0, 0], "normal": [0, 0, 1], "thickness": 0.0625 } ],
+  "hullCheck": {
+    "source": "worldModel", "checkedPolygons": 0, "uncheckedPolygons": 0, "nonSolidPolygons": 0,
+    "nonSolidFaces": [ { "group": 0, "face": 639, "material": "c1a0_floor", "position": [0, 0, 0], "normal": [0, 0, 1],
+                         "thickness": 8, "sample": [0, 0, -4], "contents": -1 } ]
+  }
 }
 ```
 
@@ -207,6 +213,32 @@ proxy and read by no renderer; the same proxy gives the same report bytes, witho
   Each entry has the group, the BSP face (absent for a polygon without a face record), the world material's name
   (absent without a material), the centroid and the normal in the group's coordinates, and for a thin face the depth
   measured.
+- `hullCheck` checks the thickened solids against the map's hull 0, the BSP tree GoldSrc traces points through: a
+  solid stands for the wall behind a face, so it should lie in solid space, and one that does not casts a shadow
+  where no wall is (a face whose solid comes out of a thin wall, a face wound the wrong way, geometry moved away from
+  where the BSP has it). The solid of each thickened polygon is sampled below the center of each of its triangles in
+  turn, at half and at 7/8 of its patch's depth, in the coordinates of the BSP model it comes from: the world's
+  surface and a brush model's group are in them already, and a package-owned entity of the static set is taken back
+  into them by the inverse of its entity node's transform; nodes below the entity node are not undone. A sample's
+  contents are those of the leaf the model's tree takes it to, as GoldSrc's `SV_HullPointContents` finds it in float:
+  at each node the distance in front of the plane (the coordinate on the axis of an axial plane, the dot product with
+  the normal of another, less the plane's distance) goes to `children[1]` when below 0 and to `children[0]`
+  otherwise, so a point on the plane is in front of it. The first sample whose contents are not solid (-2) reports
+  the polygon, with its patch's depth, that sample in the group's coordinates and its contents.
+  - `source` names the hull: `worldModel`, the spatial data the world model embeds (`extras.goldsrc.spatialData`, see
+    [GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)), its collision data with the roots of every model, else
+    its visibility data with the world's root only; `bsp`, the map's BSP, which only a conversion has, when the world
+    model has neither that can be used; `none` otherwise (a `rebuild` of a world model without spatial data).
+  - `problem` says why spatial data the world model has cannot be used, also when the hull comes from other data:
+    another `encoding` or `formatVersion`, a lump whose `byteLength`, `recordBytes`, `count` and buffer view do not
+    agree, a model named twice, a plane that is not finite, or a node that names a record the data does not have or
+    is below itself.
+  - `checkedPolygons` counts the thickened polygons sampled and `uncheckedPolygons` the others, of a model the hull
+    has no tree for (the brush models, with visibility data only) or all of them without a hull; the two add up to
+    `thickenedPolygons`. `nonSolidPolygons` counts those reported, and `nonSolidFaces` holds at most 1000 of them.
+
+  As the world model's data comes first, a `rebuild` writes the report the conversion wrote, unless the conversion
+  fell back to the BSP: the report depends on the world model, the parameters and the hull it was checked against.
 
 ## Replacement
 

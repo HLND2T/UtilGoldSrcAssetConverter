@@ -51,35 +51,50 @@ const tinygltf::Value& GetExtrasElement(const tinygltf::Value& array, std::size_
     return array.IsArray() ? array.Get(index) : s_NullValue;
 }
 
-//The bytes of an accessor's elements, each elementBytes long, in the buffer of model: the first element's offset and
-//the stride between elements. False when the accessor is sparse or reaches outside its buffer view or buffer.
-static bool LocateAccessor(const tinygltf::Model& model, const tinygltf::Accessor& accessor, std::size_t elementBytes, const std::uint8_t*& pFirst, std::size_t& stride)
+bool LocateBufferView(const tinygltf::Model& model, int index, const std::uint8_t*& pData, std::size_t& byteLength)
 {
-    const bool bView = accessor.bufferView >= 0 && static_cast<std::size_t>(accessor.bufferView) < model.bufferViews.size();
-
-    if (accessor.sparse.isSparse || !bView)
+    if (index < 0 || static_cast<std::size_t>(index) >= model.bufferViews.size())
         return false;
 
-    const auto& view    = model.bufferViews[accessor.bufferView];
+    const auto& view    = model.bufferViews[index];
     const bool  bBuffer = view.buffer >= 0 && static_cast<std::size_t>(view.buffer) < model.buffers.size();
 
     if (!bBuffer)
         return false;
 
     const auto& buffer = model.buffers[view.buffer].data;
-    stride             = view.byteStride ? view.byteStride : elementBytes;
 
-    const bool bViewInBuffer = view.byteLength <= buffer.size() && view.byteOffset <= buffer.size() - view.byteLength;
-
-    if (!bViewInBuffer || stride < elementBytes || accessor.byteOffset > view.byteLength)
+    if (view.byteLength > buffer.size() || view.byteOffset > buffer.size() - view.byteLength)
         return false;
 
-    const auto available = view.byteLength - accessor.byteOffset;
+    pData      = buffer.data() + view.byteOffset;
+    byteLength = view.byteLength;
+
+    return true;
+}
+
+//The bytes of an accessor's elements, each elementBytes long, in the buffer of model: the first element's offset and
+//the stride between elements. False when the accessor is sparse or reaches outside its buffer view or buffer.
+static bool LocateAccessor(const tinygltf::Model& model, const tinygltf::Accessor& accessor, std::size_t elementBytes, const std::uint8_t*& pFirst, std::size_t& stride)
+{
+    const std::uint8_t* pView{};
+    std::size_t         viewBytes{};
+
+    if (accessor.sparse.isSparse || !LocateBufferView(model, accessor.bufferView, pView, viewBytes))
+        return false;
+
+    const auto& view = model.bufferViews[accessor.bufferView];
+    stride           = view.byteStride ? view.byteStride : elementBytes;
+
+    if (stride < elementBytes || accessor.byteOffset > viewBytes)
+        return false;
+
+    const auto available = viewBytes - accessor.byteOffset;
 
     if (accessor.count && (available < elementBytes || (accessor.count - 1) > (available - elementBytes) / stride))
         return false;
 
-    pFirst = buffer.data() + view.byteOffset + accessor.byteOffset;
+    pFirst = pView + accessor.byteOffset;
 
     return true;
 }
@@ -230,11 +245,53 @@ double GetMatrixElement(const Matrix4d& matrix, std::size_t column, std::size_t 
 
 Vector3d TransformPoint(const Matrix4d& matrix, float x, float y, float z)
 {
+    return TransformPoint(matrix, Vector3d{x, y, z});
+}
+
+Vector3d TransformPoint(const Matrix4d& matrix, const Vector3d& point)
+{
     const auto Row = [&](std::size_t row) {
-        return GetMatrixElement(matrix, AxisX, row) * x + GetMatrixElement(matrix, AxisY, row) * y + GetMatrixElement(matrix, AxisZ, row) * z + matrix[s_TranslationColumn + row];
+        return GetMatrixElement(matrix, AxisX, row) * point.x + GetMatrixElement(matrix, AxisY, row) * point.y + GetMatrixElement(matrix, AxisZ, row) * point.z + matrix[s_TranslationColumn + row];
     };
 
     return {Row(AxisX), Row(AxisY), Row(AxisZ)};
+}
+
+bool InvertAffineMatrix(const Matrix4d& matrix, Matrix4d& inverse)
+{
+    const auto At = [&matrix](std::size_t row, std::size_t column) {
+        return GetMatrixElement(matrix, column, row);
+    };
+
+    //The cofactors of the 3x3 part, transposed: the adjugate, whose rows divided by the determinant are the inverse's.
+    const double adjugate[Vector3Components][Vector3Components] = {
+        {At(1, 1) * At(2, 2) - At(1, 2) * At(2, 1), At(0, 2) * At(2, 1) - At(0, 1) * At(2, 2), At(0, 1) * At(1, 2) - At(0, 2) * At(1, 1)},
+        {At(1, 2) * At(2, 0) - At(1, 0) * At(2, 2), At(0, 0) * At(2, 2) - At(0, 2) * At(2, 0), At(0, 2) * At(1, 0) - At(0, 0) * At(1, 2)},
+        {At(1, 0) * At(2, 1) - At(1, 1) * At(2, 0), At(0, 1) * At(2, 0) - At(0, 0) * At(2, 1), At(0, 0) * At(1, 1) - At(0, 1) * At(1, 0)},
+    };
+
+    const auto determinant = At(0, 0) * adjugate[0][0] + At(0, 1) * adjugate[1][0] + At(0, 2) * adjugate[2][0];
+
+    if (!std::isfinite(determinant) || determinant == 0)
+        return false;
+
+    inverse = IdentityMatrix4d;
+
+    //Written column-major, as GetMatrixElement reads it.
+    for (std::size_t row = 0; row < Vector3Components; ++row)
+    {
+        for (std::size_t column = 0; column < Vector3Components; ++column)
+            inverse[column * MatrixColumn + row] = adjugate[row][column] / determinant;
+    }
+
+    //The inverse undoes the translation after the rotation and scale: -inverse3x3 * translation.
+    const auto translation = TransformPoint(inverse, Vector3d{matrix[s_TranslationColumn + AxisX], matrix[s_TranslationColumn + AxisY], matrix[s_TranslationColumn + AxisZ]});
+
+    inverse[s_TranslationColumn + AxisX] = -translation.x;
+    inverse[s_TranslationColumn + AxisY] = -translation.y;
+    inverse[s_TranslationColumn + AxisZ] = -translation.z;
+
+    return true;
 }
 
 bool IsMirroring(const Matrix4d& matrix)
