@@ -8,6 +8,7 @@
 //                           [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]
 //                           [--environment-light-angular-size <degrees>]
 //                           [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]
+//                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>]
 //
@@ -18,7 +19,8 @@
 //Textures come from the BSP's embedded miptexes, then from the worldspawn's WAD files, then from the WAD files given
 //(every *.wad of --wad-dir, in name order), searched in order. Outputs are written into a directory named after the map
 //in the output directory (the current one by default), with the render manifest beside it: maps/c1a0.bsp gives
-//c1a0/c1a0.glb, c1a0/textures/ with --external-textures, and c1a0.manifest.json.
+//c1a0/c1a0.glb, c1a0/textures/ with --external-textures, the shadow proxy c1a0/c1a0.shadow.glb with its report
+//c1a0/c1a0.shadow.report.json, and c1a0.manifest.json.
 //
 //An input with the .mdl extension is a studio model. Its game path names its outputs: models/scientist.mdl gives
 //models/scientist/scientist.glb and models/scientist.manifest.json in the output directory. With -basedir the input is
@@ -99,7 +101,8 @@ static const char     s_TemporaryFileExtension[] = ".tmp";
 //Options of map conversions, which a model conversion refuses.
 static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--svengine", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
-                                           "--sky-radiance-scale", "--environment-light-angular-size"};
+                                           "--sky-radiance-scale", "--environment-light-angular-size", "--no-shadow-proxy", "--shadow-proxy-thickness",
+                                           "--shadow-proxy-chunk-size"};
 
 struct FileCloser
 {
@@ -350,6 +353,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--point-light-intensity-scale <factor>] [--environment-light-intensity-scale <factor>]\n"
               "                                [--environment-light-angular-size <degrees>]\n"
               "                                [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]\n"
+              "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
               "  --blueshift, --svengine: the map is a Blue Shift map (entity and plane lumps swapped) or a Sven Co-op map (SvEngine's\n"
@@ -363,7 +367,10 @@ static void PrintUsage(std::ostream& stream)
               "  --sky-box-geometry: also export the Sky_Box cube around the map, for glTF viewers\n"
               "  --sky-radiance-scale: radiance of a white sky texel in the manifest's environment light (default 2)\n"
               "  --no-area-lights: write an empty area light sidecar\n"
-              "  --area-lights-per-group <1-64>: rectangle budget per emitter (default 16)\n";
+              "  --area-lights-per-group <1-64>: rectangle budget per emitter (default 16)\n"
+              "  --no-shadow-proxy: write neither the shadow proxy nor its report, and no shadowProxy manifest entry\n"
+              "  --shadow-proxy-thickness <units>: depth of the proxy's solids behind one-sided casters, above 0 (default 8)\n"
+              "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024)\n";
 }
 
 //Reports a malformed command line.
@@ -1176,6 +1183,34 @@ int main(int argc, char** argv)
             request.options.bExportSkyEnvironmentMap = false;
         else if (argument == "--sky-box-geometry")
             request.options.bExportSkyBoxGeometry = true;
+        else if (argument == "--no-shadow-proxy")
+            request.options.bExportShadowProxy = false;
+        else if (argument == "--shadow-proxy-thickness" && bValue)
+        {
+            float      thickness{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], thickness);
+
+            if (!bParsed || !(thickness > 0))
+            {
+                std::cerr << argument << " must be a finite float above 0\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.shadowProxyThickness = thickness;
+        }
+        else if (argument == "--shadow-proxy-chunk-size" && bValue)
+        {
+            float      chunkSize{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], chunkSize);
+
+            if (!bParsed || chunkSize < MinShadowProxyChunkSize)
+            {
+                std::cerr << argument << " must be a finite float of at least " << MinShadowProxyChunkSize << "\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.shadowProxyChunkSize = chunkSize;
+        }
         else if (argument == "--area-lights-per-group" && bValue)
         {
             const auto* szValue = argv[++i];

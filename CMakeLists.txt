@@ -18,6 +18,13 @@ else()
   option(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS "Build the converter tests" OFF)
 endif()
 
+# On 32-bit x86, GCC and Clang compute doubles in x87 registers, whose extended precision gives results x64 and MSVC do
+# not: the shadow proxy and its casterDigest, which hashes doubles, would differ between builds of one map. SSE2 math,
+# as the HLND2T-DiligentGraphics build uses (tools/x86-sse2.cmake); MSVC uses SSE2 on x86 already.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86|x86_64|AMD64)$")
+  add_compile_options(-msse2 -mfpmath=sse)
+endif()
+
 option(UTILGOLDSRCASSETCONVERTER_BUILD_CLI "Build the GoldSrcAssetConverterCLI command line tool" ON)
 
 option(UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS "Run the Khronos glTF-Validator (node + npm package gltf-validator) on the test outputs" OFF)
@@ -137,6 +144,9 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/MDLMaterialFile.cpp
   src/PNGEncoder.cpp
   src/SHA256.cpp
+  src/ShadowProxyCasters.cpp
+  src/ShadowProxyGenerator.cpp
+  src/ShadowProxyTriangleTree.cpp
   src/TinyGLTF.cpp)
 target_compile_features(UtilGoldSrcAssetConverterCore PUBLIC cxx_std_17)
 target_include_directories(UtilGoldSrcAssetConverterCore
@@ -206,6 +216,16 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   add_test(NAME UtilGoldSrcAssetConverter.MDL COMMAND UtilGoldSrcAssetConverterMDLTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
   set_tests_properties(UtilGoldSrcAssetConverter.MDL PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
 
+  add_executable(UtilGoldSrcAssetConverterShadowProxyTests tests/ShadowProxyTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterShadowProxyTests PRIVATE UtilGoldSrcAssetConverterCore)
+  target_include_directories(UtilGoldSrcAssetConverterShadowProxyTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterShadowProxyTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.ShadowProxy COMMAND UtilGoldSrcAssetConverterShadowProxyTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
+  set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxy PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
+
   # The DLL through its published interface only, loaded from the path given.
   add_executable(UtilGoldSrcAssetConverterDllTests
     tests/DllTests.cpp
@@ -232,6 +252,10 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gltf_validator.py"
         --cache "${CMAKE_CURRENT_BINARY_DIR}/gltf-validator" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
     set_tests_properties(UtilGoldSrcAssetConverter.GLTFValidator PROPERTIES FIXTURES_REQUIRED UtilGoldSrcAssetConverterOutputs)
+    # casterDigest computed again from docs/ShadowProxy.md, on the world models the shadow proxy tests write.
+    add_test(NAME UtilGoldSrcAssetConverter.ShadowProxyDigest
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/shadow_proxy_digest.py" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}/shadow_digest")
+    set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxyDigest PROPERTIES FIXTURES_REQUIRED UtilGoldSrcAssetConverterOutputs)
   endif()
 
   # DiligentTools GLTF loader compatibility: needs the prebuilt DiligentEngine of the main build (DILIGENT_* cache

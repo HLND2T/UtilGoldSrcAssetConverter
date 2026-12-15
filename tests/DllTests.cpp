@@ -30,8 +30,9 @@ constexpr std::uint32_t s_GLBMagic = 0x46546C67;
 
 constexpr std::size_t s_SHA256HexLength = SHA256HexCapacity - 1;
 
-//Files of a conversion with embedded images: the asset, the area light descriptor and the render manifest.
-constexpr std::size_t s_ConvertedFileCount = 3;
+//Files of a conversion with embedded images: the asset, the area light descriptor, the shadow proxy, its report and the
+//render manifest.
+constexpr std::size_t s_ConvertedFileCount = 5;
 
 //Files of a studio model conversion: the asset and the render manifest.
 constexpr std::size_t s_ConvertedModelFileCount = 2;
@@ -155,6 +156,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_008", nullptr), "the interface without studio model conversion is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_009", nullptr), "the model request layout without material file is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_010", nullptr), "the interface without the studio cache key is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_011", nullptr), "the request layout without shadow proxy options is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -184,9 +186,10 @@ int main(int argc, char** argv)
 
     const auto summary = pConverter->ConvertBSP(request);
     Require(summary.error == ConversionError::None && !summary.szErrorMessage[0], "the test BSP converts through the interface");
-    Require(outputSink.m_Names.size() == s_ConvertedFileCount && outputSink.m_Names.front() == "converter_test/converter_test.glb" && outputSink.m_Names[1] == "converter_test/converter_test.sh9/area-lights.json" &&
-                outputSink.m_Names.back() == "converter_test.manifest.json",
-            "the sink receives the asset, the area light descriptor and the render manifest");
+    const std::vector<std::string> expectedNames = {"converter_test/converter_test.glb", "converter_test/converter_test.sh9/area-lights.json", "converter_test/converter_test.shadow.glb",
+                                                    "converter_test/converter_test.shadow.report.json", "converter_test.manifest.json"};
+    Require(outputSink.m_Names.size() == s_ConvertedFileCount && outputSink.m_Names == expectedNames,
+            "the sink receives the asset, the area light descriptor, the shadow proxy and its report, and the render manifest");
 
     std::uint32_t magic{};
     Require(outputSink.m_Files.front().size() > sizeof(magic), "the asset has a header");

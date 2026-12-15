@@ -2,6 +2,7 @@
 #include "CoordinateConverter.h"
 #include "HalfLifeTextureLights.h"
 #include "PNGEncoder.h"
+#include "ShadowProxy.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -77,6 +79,9 @@ constexpr char s_ManifestLightProbeType[]       = "SH9";
 constexpr char s_ManifestSkyNodeName[]          = "Sky";
 constexpr char s_ManifestEnvironmentLightType[] = "EnvironmentLight";
 constexpr char s_SkyEnvironmentMapExtension[]   = ".sky.dds";
+
+//The suffix of the second material of a name (see MakeUniqueMaterialName).
+constexpr std::uint32_t s_FirstMaterialNameSuffix = 2;
 
 //Columns of a face record (MakePrimitiveExtras), named in the asset's extras.
 static const char* const s_FaceRecordFields[] = {"face", "firstIndex", "indexCount", "texInfo", "sourceSurface", "lightmapPage", "lightmapX", "lightmapY", "lightmapWidth",
@@ -174,8 +179,9 @@ static bool IsValidResourceDirectory(const std::string& resourceName)
 //light probe files are named before a bake writes them, so that the manifest stays valid once they exist. The manifest
 //is also a Donut / RTXPT scene file: models are path strings and graph nodes index them, which is all a scene loader
 //reads. With the sky's cube map, the sky node is the scene's environment light: the cube map, whose texels times
-//skyRadianceScale are the radiance seen in the directions they show.
-static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, const std::string& assetPath, const std::string& lightProbeDirectory, const std::string& environmentMapPath, const std::string& sourceDigest)
+//skyRadianceScale are the radiance seen in the directions they show. shadowProxy is the shadowProxy entry, null without
+//a shadow proxy.
+static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, const std::string& assetPath, const std::string& lightProbeDirectory, const std::string& environmentMapPath, const std::string& sourceDigest, const nlohmann::json& shadowProxy)
 {
     const auto lightProbeHeader = lightProbeDirectory + s_LightProbeHeaderFileName;
     const auto lightProbeAtlas  = lightProbeDirectory + s_LightProbeAtlasFileName;
@@ -209,6 +215,9 @@ static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, co
 
         manifest["graph"].push_back(std::move(sky));
     }
+
+    if (!shadowProxy.is_null())
+        manifest["shadowProxy"] = shadowProxy;
 
     return manifest;
 }
@@ -261,6 +270,18 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
     if (!std::isfinite(options.skyRadianceScale) || options.skyRadianceScale < 0)
     {
         error = "the sky radiance scale must be finite and nonnegative";
+        return false;
+    }
+
+    if (!std::isfinite(options.shadowProxyThickness) || !(options.shadowProxyThickness > 0))
+    {
+        error = "the shadow proxy thickness must be finite and above 0";
+        return false;
+    }
+
+    if (!std::isfinite(options.shadowProxyChunkSize) || options.shadowProxyChunkSize < MinShadowProxyChunkSize)
+    {
+        error = "the shadow proxy chunk size must be finite and at least " + std::to_string(static_cast<int>(MinShadowProxyChunkSize));
         return false;
     }
 
@@ -487,16 +508,32 @@ static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& mi
     }
 }
 
+//A material name no earlier material has: name, or name with the first free suffix _2, _3 and so on. A shadow proxy
+//names the world material its masked casters take their texture from (docs/ShadowProxy.md).
+static std::string MakeUniqueMaterialName(const std::string& name, std::set<std::string>& usedNames)
+{
+    auto unique = name;
+
+    for (std::uint32_t suffix = s_FirstMaterialNameSuffix; usedNames.count(unique); ++suffix)
+        unique = name + "_" + std::to_string(suffix);
+
+    usedNames.insert(unique);
+
+    return unique;
+}
+
 static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, CBSPTextureConverter& textures, CGLTFDocumentBuilder& document)
 {
     auto& model = document.GetModel();
     bool  bSkyMaterial{};
     bool  bEmissiveMaterial{};
 
+    std::set<std::string> usedNames;
+
     for (const auto& key : registry.GetKeys())
     {
         tinygltf::Material material;
-        material.name                                 = MakeMaterialName(source, key);
+        material.name                                 = MakeUniqueMaterialName(MakeMaterialName(source, key), usedNames);
         material.pbrMetallicRoughness.metallicFactor  = 0;
         material.pbrMetallicRoughness.roughnessFactor = 1;
 
@@ -1147,7 +1184,10 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";environmentLightAngularSize=" + MakeFloatBitsKey(options.environmentLightAngularSizeDegrees) +
         ";sky=" + MakeFloatBitsKey(options.skyRadianceScale) +
         ";areaLights=" + (options.bExportAreaLights ? "1" : "0") +
-        ";areaBudget=" + std::to_string(options.maxAreaLightsPerGroup);
+        ";areaBudget=" + std::to_string(options.maxAreaLightsPerGroup) +
+        ";shadowProxy=" + (options.bExportShadowProxy ? "1" : "0") +
+        ";shadowThickness=" + MakeFloatBitsKey(options.shadowProxyThickness) +
+        ";shadowChunk=" + MakeFloatBitsKey(options.shadowProxyChunkSize);
 }
 
 //Face counts of the statistics, and diagnostics for the faces that are not exported.
@@ -1413,10 +1453,9 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     if (!document.Write(request.options.format, file, error))
         return Fail(result, ConversionError::InternalError, error);
 
-    CSHA256 modelHash;
-    modelHash.Update(file.data(), file.size());
+    const auto modelDigest         = HashBytes(file.data(), file.size());
     areaLights["modelFile"]        = fileName;
-    areaLights["modelSha256"]      = modelHash.FinishHex();
+    areaLights["modelSha256"]      = modelDigest;
     areaLights["cacheKey"]         = cacheKey;
     areaLights["converterVersion"] = ConverterVersion;
     const auto areaText            = areaLights.dump(2);
@@ -1428,8 +1467,29 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     const auto lightProbeDirectory = assetDirectory + resourceName + s_LightProbeDirectoryExtension;
     const auto areaPath            = lightProbeDirectory + s_AreaLightFileName;
     const auto environmentMapPath  = sky.environmentMap.empty() ? std::string() : assetDirectory + environmentMapName;
+    const auto shadowProxyPath     = assetDirectory + resourceName + ShadowProxyExtension;
+    const auto shadowReportPath    = assetDirectory + resourceName + ShadowProxyReportExtension;
     const auto manifestPath        = resourceName + s_ManifestExtension;
-    const auto manifestText        = MakeRenderManifest(request.options, assetPath, lightProbeDirectory, environmentMapPath, sourceDigest).dump(2);
+
+    //The proxy is generated from the world model as it was written, as a later rebuild reads it.
+    ShadowProxyBuild shadowProxy;
+    nlohmann::json   shadowProxyEntry;
+
+    if (request.options.bExportShadowProxy)
+    {
+        const ShadowProxyParameters parameters{request.options.shadowProxyThickness, request.options.shadowProxyChunkSize};
+
+        tinygltf::Model world;
+        const bool      bLoaded = LoadShadowProxyWorldModel(file, request.options.format, world, error);
+        const bool      bBuilt  = bLoaded && BuildShadowProxy(world, parameters, shadowProxy, error);
+
+        if (!bBuilt)
+            return Fail(result, ConversionError::InternalError, "the shadow proxy could not be generated: " + error);
+
+        shadowProxyEntry = MakeShadowProxyManifestEntry(shadowProxyPath, modelDigest, shadowProxy, parameters);
+    }
+
+    const auto manifestText = MakeRenderManifest(request.options, assetPath, lightProbeDirectory, environmentMapPath, sourceDigest, shadowProxyEntry).dump(2);
 
     if (!request.pOutputSink->WriteFile(assetPath.c_str(), file.data(), file.size()))
         return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + assetPath);
@@ -1447,6 +1507,17 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
 
     if (!request.pOutputSink->WriteFile(areaPath.c_str(), reinterpret_cast<const std::uint8_t*>(areaText.data()), areaText.size()))
         return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + areaPath);
+
+    if (request.options.bExportShadowProxy)
+    {
+        const auto* pReport = reinterpret_cast<const std::uint8_t*>(shadowProxy.report.data());
+
+        if (!request.pOutputSink->WriteFile(shadowProxyPath.c_str(), shadowProxy.proxy.data(), shadowProxy.proxy.size()))
+            return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + shadowProxyPath);
+
+        if (!request.pOutputSink->WriteFile(shadowReportPath.c_str(), pReport, shadowProxy.report.size()))
+            return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + shadowReportPath);
+    }
 
     if (!request.pOutputSink->WriteFile(manifestPath.c_str(), reinterpret_cast<const std::uint8_t*>(manifestText.data()), manifestText.size()))
         return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + manifestPath);

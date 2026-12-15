@@ -172,11 +172,13 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 22 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 23 and the
 extras schema is 5. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
-leaves out triangles without area (see "Faces").
+leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
+gives every material a name no other material has; its interface is `UtilGoldSrcAssetConverterAPI_012`, whose
+options add the shadow proxy's.
 
 ## Environment light
 
@@ -379,11 +381,29 @@ Miptexes are decoded as the engine does: the palette applies, and palette index 
 external files `textures/<index>_<name>.png` beside the asset without `bEmbedTextures`. The image directory does not
 carry the resource name; the asset directory `<resource>/` keeps the images of two maps apart.
 
+No two materials share a name: since ConverterVersion 23 a name an earlier material has gets the first free suffix
+of `_2`, `_3` and so on, as the shadow proxy names the world material its masked casters take their texture from.
+
 Sky materials are a sky-blue placeholder (`isGoldSrcSky: true`); the sky box itself is converted separately (see
 "Sky box"). Water materials are
 double sided and name their liquid. Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.
+
+## Shadow proxy
+
+Since ConverterVersion 23 every map conversion also generates the map's shadow proxy, geometry that only casts
+shadows: the opaque faces thickened into closed solids toward the inside of the brushes, and the masked faces copied
+as they are. It is generated from the world model as written, and written with its report and the manifest's
+`shadowProxy` entry; [ShadowProxy.md](ShadowProxy.md) is its contract and describes the generation and the report.
+
+`BSPConversionOptions::bExportShadowProxy` (default true) turns it off: neither file nor the entry is written.
+`shadowProxyThickness` (default 8 GoldSrc units, finite and above 0) is the depth of the solids where nothing closer
+is behind a face, and `shadowProxyChunkSize` (default 1024 units, finite and at least `MinShadowProxyChunkSize`, 1) the
+edge of the static set's chunks. Other values are `InvalidRequest`. The three options are part of the cache key; the
+CLI equivalents are `--no-shadow-proxy`, `--shadow-proxy-thickness <units>` and `--shadow-proxy-chunk-size <units>`.
+A world model the generator cannot read back, which the converter never writes, fails the conversion with
+`InternalError`.
 
 ## Output layout
 
@@ -395,6 +415,8 @@ Every path the output sink receives is relative to its root, in this order:
 | `<resource>/textures/<index>_<name>.png` | the external images, without `bEmbedTextures`; the asset's URIs name them relative to it |
 | `<resource>/<resource>.sky.dds` | the sky's cube map, with `bExportSkyEnvironmentMap` (see "Sky box") |
 | `<resource>/<resource>.sh9/area-lights.json` | the area light descriptor |
+| `<resource>/<resource>.shadow.glb` | the shadow proxy, with `bExportShadowProxy` (see "Shadow proxy") |
+| `<resource>/<resource>.shadow.report.json` | the shadow proxy's report, with `bExportShadowProxy` |
 | `<resource>.manifest.json` | the render manifest, written last |
 
 `<resource>` is `szResourceName`, or the identifier's file name without extension, with characters other than letters,
@@ -440,7 +462,8 @@ writes one model, the world:
 - `lightProbes` names the SH9 header and atlas of `gltf-bake-lighting`, which do not exist until the map is baked; a
   reader treats them as not baked yet, not as an error, while they are missing.
 - `shadowProxy`, optional, names the map's shadow proxy, geometry that only casts shadows, with the digests that tell
-  whether it is current. It is described in [ShadowProxy.md](ShadowProxy.md); the converter does not write it yet.
+  whether it is current. It is described in [ShadowProxy.md](ShadowProxy.md); the converter writes it with every proxy
+  it generates.
 
 Converters before version 10 also wrote `files`, a list of the other files for a game to collect, with wildcards. It
 is no longer written, and readers ignore it: the files a model needs are the ones its glTF references.
@@ -586,10 +609,14 @@ ctest --test-dir build -C Debug --output-on-failure
 
 - `UtilGoldSrcAssetConverter.BSP` converts a generated test BSP in every configuration and checks the documents with
   an independent GLB reader and tinygltf.
+- `UtilGoldSrcAssetConverter.ShadowProxy` generates shadow proxies from small world models written in code and
+  checks their solids, the report and `casterDigest`.
 - `UtilGoldSrcAssetConverter.DLL` loads the built DLL, resolves the interface through `CreateInterface` and converts
   through caller-implemented sinks only.
 - `UtilGoldSrcAssetConverter.GLTFValidator` (`UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`, needs node and npm) runs
-  the Khronos glTF-Validator on every output and fails on any error.
+  the Khronos glTF-Validator on every output and fails on any error. `UtilGoldSrcAssetConverter.ShadowProxyDigest`
+  (same option, needs Python) computes `casterDigest` again from [ShadowProxy.md](ShadowProxy.md) alone on the world
+  models the shadow proxy tests write, and fails when it differs from the converter's.
 - `UtilGoldSrcAssetConverter.DiligentLoader` (when `DILIGENT_INCLUDE_DIRS`, `DILIGENT_LIBRARY_DIRS` and
   `DILIGENT_LIBRARIES` name the prebuilt DiligentEngine) loads every output with `GLTF::Model` without a device.
 

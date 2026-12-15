@@ -59,7 +59,8 @@ GoldSrcAssetConverterCLI models/player/gign/gign.mdl -basedir "D:/Half-Life" -ga
 ```
 
 Each map goes into a directory named after it, with its render manifest beside it: the first command writes
-`out/c1a0/c1a0.glb` and `out/c1a0.manifest.json`, and with `--gltf --external-textures` `out/c1a0/c1a0.gltf` and the
+`out/c1a0/c1a0.glb`, its shadow proxy `out/c1a0/c1a0.shadow.glb` with the report `out/c1a0/c1a0.shadow.report.json`,
+and `out/c1a0.manifest.json`, and with `--gltf --external-textures` `out/c1a0/c1a0.gltf` and the
 images in `out/c1a0/textures/` (see "Output layout" in `docs/BSPConversion.md`). A model goes into a directory named
 after it beside its game path: the last command writes `out/models/player/gign/gign/gign.glb` and
 `out/models/player/gign/gign.manifest.json`. Every file is written beside its path and renamed over it, the manifest
@@ -68,7 +69,9 @@ last.
 ## Building
 
 Requires CMake 3.20, Git and MSVC (Windows x86 or x64) or GCC (Linux x86 or x64, x86 with `g++-multilib` and
-`-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32`); continuous integration builds all four. The first configuration
+`-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32`); continuous integration builds all four. On 32-bit x86 the
+project compiles with SSE2 math (`-msse2 -mfpmath=sse`) rather than x87, so that every build gives the same shadow
+proxy and `casterDigest` for a map. The first configuration
 downloads the dependencies (see below) unless their source trees are given:
 
 ```bash

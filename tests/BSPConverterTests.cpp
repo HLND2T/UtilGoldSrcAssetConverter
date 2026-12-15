@@ -5,6 +5,8 @@
 #include "BSPConverterTestFile.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "BSPConverterInternal.h"
+#include "ConversionCommon.h"
+#include "ShadowProxy.h"
 #include "GLBTestReader.h"
 #include "TinyGLTF.h"
 
@@ -53,6 +55,8 @@ constexpr char s_TestAreaLightPath[]    = "converter_test/converter_test.sh9/are
 constexpr char s_TestLightProbeHeader[] = "converter_test/converter_test.sh9/runtime.json";
 constexpr char s_TestLightProbeAtlas[]  = "converter_test/converter_test.sh9/atlas_rgba32f.bin";
 constexpr char s_TestManifestPath[]     = "converter_test.manifest.json";
+constexpr char s_TestShadowProxyPath[]  = "converter_test/converter_test.shadow.glb";
+constexpr char s_TestShadowReportPath[] = "converter_test/converter_test.shadow.report.json";
 
 static bool Near(const Vec3& a, const Vec3& b, double tolerance = s_PositionTolerance)
 {
@@ -2657,8 +2661,8 @@ static void TestRenderManifest()
     Require(externalManifest["models"] == json::array({s_TestGLTFPath}) && externalManifest["unitScale"].get<float>() == options.scaleFactor, "the manifest names the .gltf asset and the scale");
     Require(!externalManifest.contains("files"), "external images are found through the model, not listed");
 
-    //Besides the images: the area light descriptor and the manifest.
-    constexpr std::size_t s_NonImageFileCount = 2;
+    //Besides the images: the area light descriptor, the shadow proxy, its report and the manifest.
+    constexpr std::size_t s_NonImageFileCount = 4;
 
     const std::string imageDirectory = std::string(s_TestAssetDirectory) + s_ExternalImageDirectory;
     const auto        images         = std::count_if(external.result.externalFiles.begin(), external.result.externalFiles.end(), [&imageDirectory](const TestOutputFile& output) {
@@ -2732,8 +2736,13 @@ static void TestOutputs()
     const std::string externalImageDirectory = std::string(s_TestAssetDirectory) + s_ExternalImageDirectory;
 
     for (const auto& externalFile : external.result.externalFiles)
-        Require(externalFile.relativePath.rfind(externalImageDirectory, 0) == 0 || externalFile.relativePath == s_TestAreaLightPath || externalFile.relativePath == s_TestManifestPath,
-                "external images, the area light descriptor and the manifest have their places");
+    {
+        const auto& path      = externalFile.relativePath;
+        const bool  bImage    = path.rfind(externalImageDirectory, 0) == 0;
+        const bool  bSidecar  = path == s_TestAreaLightPath || path == s_TestShadowProxyPath || path == s_TestShadowReportPath;
+        const bool  bManifest = path == s_TestManifestPath;
+        Require(bImage || bSidecar || bManifest, "external images, the area light descriptor, the shadow proxy and the manifest have their places");
+    }
 
     for (const auto& image : document.gltf["images"])
         Require(image["uri"].get<std::string>().rfind(s_ExternalImageDirectory, 0) == 0, "image URIs are relative to the asset");
@@ -2839,6 +2848,259 @@ static void TestStaticProps()
     }
 }
 
+//The generated shadow proxy of a map (docs/ShadowProxy.md): its files, its manifest entry, its structure and the options
+//that shape it.
+constexpr std::size_t s_SHA256HexLength = 64;
+
+constexpr char s_ShadowRootName[]      = "BSP_Root";
+constexpr char s_ShadowStaticName[]    = "ShadowProxy_Static";
+constexpr char s_ShadowStaticPrefix[]  = "ShadowProxy_Static_";
+constexpr char s_ShadowBrushPrefix[]   = "ShadowProxy_Model_";
+constexpr char s_ShadowMaskAlphaMode[] = "MASK";
+
+static std::size_t OutputPosition(const ConversionResult& result, const std::string& relativePath)
+{
+    const auto& files = result.externalFiles;
+    const auto  found = std::find_if(files.begin(), files.end(), [&relativePath](const TestOutputFile& file) { return file.relativePath == relativePath; });
+
+    Require(found != files.end(), "the output file exists");
+
+    return static_cast<std::size_t>(found - files.begin());
+}
+
+static const std::vector<std::uint8_t>& ShadowProxyBytes(const ConversionResult& result)
+{
+    const auto* pProxy = FindOutput(result, s_TestShadowProxyPath);
+    Require(pProxy != nullptr, "the shadow proxy is written");
+
+    return pProxy->bytes;
+}
+
+static bool HasChild(const Document& document, int parent, int child)
+{
+    const auto children = document.gltf["nodes"][parent].value("children", json::array());
+
+    return std::find(children.begin(), children.end(), json(child)) != children.end();
+}
+
+//The proxy's nodes, meshes and materials as the contract has them; returns the names of the root's brush groups.
+static std::set<std::string> RequireShadowProxyStructure(const Document& proxy, const Document& world)
+{
+    const auto root        = FindNode(proxy, s_ShadowRootName);
+    const auto staticGroup = FindNode(proxy, s_ShadowStaticName);
+    Require(root >= 0 && proxy.gltf["scenes"][proxy.gltf.value("scene", 0)]["nodes"] == json::array({root}), "the proxy's scene holds its root alone");
+    Require(staticGroup >= 0 && HasChild(proxy, root, staticGroup), "the static set is under the root");
+
+    const auto& proxyRoot = proxy.gltf["nodes"][root];
+    const auto& worldRoot = world.gltf["nodes"][FindNode(world, s_ShadowRootName)];
+
+    for (const auto* szKey : {"matrix", "translation", "rotation", "scale"})
+        Require(proxyRoot.value(szKey, json()) == worldRoot.value(szKey, json()), "the proxy's root has the world root's transform");
+
+    std::set<std::string> worldMasks;
+
+    for (const auto& material : world.gltf["materials"])
+    {
+        if (material.value("alphaMode", std::string()) == s_ShadowMaskAlphaMode)
+            worldMasks.insert(material["name"].get<std::string>());
+    }
+
+    for (const auto& material : proxy.gltf.value("materials", json::array()))
+    {
+        Require(material["alphaMode"] == s_ShadowMaskAlphaMode && worldMasks.count(material["name"].get<std::string>()), "a proxy material is a masked material of the world");
+        Require(material.value("doubleSided", false), "masked casters are double-sided");
+    }
+
+    const auto RequireMeshNode = [&proxy](int node) {
+        const auto& gltfNode = proxy.gltf["nodes"][node];
+        const auto& mesh     = proxy.gltf["meshes"][gltfNode["mesh"].get<int>()];
+        Require(mesh["name"] == gltfNode["name"] && !gltfNode.contains("children"), "a caster node holds its mesh of the same name");
+
+        for (const auto& primitive : mesh["primitives"])
+        {
+            Require(primitive.value("mode", s_ModeTriangles) == s_ModeTriangles, "proxy primitives are triangles");
+            Require(proxy.gltf["accessors"][primitive["indices"].get<int>()]["componentType"] == GLTFComponentUnsignedInt, "proxy indices are 32-bit");
+
+            const bool bMasked = primitive.contains("material");
+            Require(primitive["attributes"].contains("TEXCOORD_0") == bMasked, "masked casters, and only they, carry texture coordinates");
+        }
+    };
+
+    for (const auto& child : proxy.gltf["nodes"][staticGroup].value("children", json::array()))
+    {
+        Require(proxy.gltf["nodes"][child.get<int>()]["name"].get<std::string>().rfind(s_ShadowStaticPrefix, 0) == 0, "static chunks are named by their cell");
+        RequireMeshNode(child.get<int>());
+    }
+
+    std::set<std::string> brushGroups;
+
+    for (const auto& child : proxyRoot["children"])
+    {
+        if (child.get<int>() == staticGroup)
+            continue;
+
+        const auto name = proxy.gltf["nodes"][child.get<int>()]["name"].get<std::string>();
+        Require(name.rfind(s_ShadowBrushPrefix, 0) == 0, "the other children of the root are brush groups");
+        RequireMeshNode(child.get<int>());
+        brushGroups.insert(name);
+    }
+
+    return brushGroups;
+}
+
+constexpr std::size_t s_Corners = 3;
+
+//Whether every directed edge of a triangle primitive has its reverse, its corners compared by position.
+static bool IsClosedMesh(const Document& document, const json& primitive)
+{
+    const auto positions = ReadFloats(document, primitive["attributes"]["POSITION"].get<int>(), s_Corners);
+    const auto indices   = ReadIndices(document, primitive["indices"].get<int>());
+
+    using Corner = std::tuple<float, float, float>;
+
+    const auto GetCorner = [&positions](std::uint32_t index) {
+        return Corner{positions[index * s_Corners], positions[index * s_Corners + 1], positions[index * s_Corners + 2]};
+    };
+
+    std::multiset<std::pair<Corner, Corner>> edges;
+
+    for (std::size_t i = 0; i + s_Corners <= indices.size(); i += s_Corners)
+    {
+        for (std::size_t corner = 0; corner < s_Corners; ++corner)
+            edges.insert({GetCorner(indices[i + corner]), GetCorner(indices[i + (corner + 1) % s_Corners])});
+    }
+
+    return !edges.empty() && std::all_of(edges.begin(), edges.end(), [&edges](const std::pair<Corner, Corner>& edge) {
+        return edges.count({edge.second, edge.first}) == edges.count(edge);
+    });
+}
+
+static void TestShadowProxy()
+{
+    const auto                 file = MakeConverterTestBSP();
+    const BSPConversionOptions defaults;
+
+    const auto run = Convert(file, defaults);
+    Require(run.result.bSuccess, "a map converts with a shadow proxy");
+
+    //Written after the area light descriptor and before the manifest, which names it.
+    const auto areaLights = OutputPosition(run.result, s_TestAreaLightPath);
+    const auto proxyFile  = OutputPosition(run.result, s_TestShadowProxyPath);
+    const auto reportFile = OutputPosition(run.result, s_TestShadowReportPath);
+    Require(areaLights < proxyFile && proxyFile + 1 == reportFile && run.result.externalFiles.back().relativePath == s_TestManifestPath, "the proxy and its report come before the manifest");
+
+    const auto& proxyBytes = ShadowProxyBytes(run.result);
+    const auto  manifest   = OutputJSON(run.result, s_TestManifestPath);
+    const auto  report     = OutputJSON(run.result, s_TestShadowReportPath);
+    const auto& entry      = manifest["shadowProxy"];
+
+    const json parameters = {{"thickness", defaults.shadowProxyThickness}, {"chunkSize", defaults.shadowProxyChunkSize}};
+    Require(entry["schemaVersion"] == ShadowProxySchemaVersion && entry["model"] == s_TestShadowProxyPath && entry["origin"] == "generated", "the manifest names the generated proxy");
+    Require(entry["worldModel"] == json{{"sha256", HashBytes(run.result.data.data(), run.result.data.size())}, {"buffers", json::array()}}, "the entry binds to the world model's bytes");
+    Require(entry["proxySha256"] == HashBytes(proxyBytes.data(), proxyBytes.size()), "the entry binds to the proxy's bytes");
+    Require(entry["casterDigest"]["version"] == ShadowProxyCasterDigestVersion && entry["casterDigest"]["sha256"].get<std::string>().size() == s_SHA256HexLength, "the entry carries the caster digest");
+    Require(entry["generator"].get<std::string>().rfind("UtilGoldSrcAssetConverter", 0) == 0 && entry["parameters"] == parameters, "the entry names the generator and its parameters");
+
+    Require(report["schemaVersion"] == ShadowProxyReportSchemaVersion && report["generator"] == entry["generator"], "the report names its schema and generator");
+    Require(report["casterDigest"] == entry["casterDigest"] && report["parameters"] == parameters, "the report describes the same proxy");
+    Require(report["statistics"]["polygons"].get<std::uint64_t>() > 0 && report["statistics"]["opaqueTriangles"].get<std::uint64_t>() > 0, "the report counts the casters");
+
+    const auto proxy       = ParseGLB(proxyBytes);
+    const auto world       = ParseGLB(run.result.data);
+    const auto brushGroups = RequireShadowProxyStructure(proxy, world);
+    WriteOutput("converter_shadow_proxy.glb", proxyBytes);
+
+    //Models 1-4 are the runtime brush models; model 1 holds the masked {grate.
+    for (std::uint32_t model = ConverterTestSharedModel; model < ConverterTestModelCount; ++model)
+        Require(brushGroups.count(s_ShadowBrushPrefix + std::to_string(model)) == 1, "each runtime brush model has its group");
+
+    Require(report["statistics"]["brushModelGroups"] == brushGroups.size() && report["statistics"]["maskedTriangles"].get<std::uint64_t>() > 0, "the report counts the groups and the masked casters");
+    Require(!proxy.gltf.value("materials", json::array()).empty(), "the masked grate gives the proxy a material");
+
+    //Every world polygon shares an edge with the masked grate on the same spot, so none is thickened; the door's floor
+    //has nothing behind it and is thickened by the full thickness into a closed box.
+    Require(report["statistics"]["maskAdjacentPolygons"].get<std::uint64_t>() > 0 && !report["maskAdjacentFaces"].empty(), "polygons beside a masked caster are reported");
+
+    const auto  doorNode = FindNode(proxy, s_ShadowBrushPrefix + std::to_string(ConverterTestSkyModel));
+    const auto& door     = proxy.gltf["meshes"][proxy.gltf["nodes"][doorNode]["mesh"].get<int>()]["primitives"][0];
+    const auto& position = proxy.gltf["accessors"][door["attributes"]["POSITION"].get<int>()];
+    Require(position["min"][2].get<double>() == -defaults.shadowProxyThickness && position["max"][2].get<double>() == 0, "the floor is thickened away from its face by the thickness");
+    Require(IsClosedMesh(proxy, door), "a thickened polygon is closed");
+
+    //Deterministic, and the same whatever the world model's format: only the casters shape it.
+    const auto again = Convert(file, defaults);
+    Require(ShadowProxyBytes(again.result) == proxyBytes && OutputJSON(again.result, s_TestShadowReportPath) == report, "the proxy and its report are deterministic");
+
+    BSPConversionOptions options;
+    options.format = OutputFormat::GLTF;
+
+    const auto gltf      = Convert(file, options);
+    const auto gltfEntry = OutputJSON(gltf.result, s_TestManifestPath)["shadowProxy"];
+    Require(ShadowProxyBytes(gltf.result) == proxyBytes && gltfEntry["casterDigest"] == entry["casterDigest"], "a .gltf world model gives the same GLB proxy");
+    Require(gltfEntry["worldModel"]["sha256"] == HashBytes(gltf.result.data.data(), gltf.result.data.size()), "the entry binds to the .gltf bytes");
+
+    //The parameters shape the proxy and the cache key, never the caster digest.
+    options                      = defaults;
+    options.shadowProxyThickness = defaults.shadowProxyThickness / 2;
+
+    const auto thinner      = Convert(file, options);
+    const auto thinnerEntry = OutputJSON(thinner.result, s_TestManifestPath)["shadowProxy"];
+    Require(ShadowProxyBytes(thinner.result) != proxyBytes && thinnerEntry["parameters"]["thickness"] == options.shadowProxyThickness, "the thickness shapes the proxy");
+    Require(thinnerEntry["casterDigest"] == entry["casterDigest"] && thinner.result.cacheKey != run.result.cacheKey, "the thickness changes the cache key, not the caster digest");
+
+    options                      = defaults;
+    options.shadowProxyChunkSize = MinShadowProxyChunkSize * TestBSPQuadSize / 2;
+
+    const auto chunked       = Convert(file, options);
+    const auto chunkedReport = OutputJSON(chunked.result, s_TestShadowReportPath);
+    Require(chunkedReport["statistics"]["staticChunks"].get<std::uint64_t>() > report["statistics"]["staticChunks"].get<std::uint64_t>(), "smaller chunks split the static set");
+    Require(chunkedReport["casterDigest"] == report["casterDigest"] && chunked.result.cacheKey != run.result.cacheKey, "the chunk size changes the cache key, not the caster digest");
+
+    options                    = defaults;
+    options.bExportShadowProxy = false;
+
+    const auto without = Convert(file, options);
+    Require(without.result.bSuccess && !FindOutput(without.result, s_TestShadowProxyPath) && !FindOutput(without.result, s_TestShadowReportPath), "without a proxy, neither file is written");
+    Require(!OutputJSON(without.result, s_TestManifestPath).contains("shadowProxy") && without.result.cacheKey != run.result.cacheKey, "without a proxy, the manifest has no entry and the cache key differs");
+
+    constexpr float s_Infinity = std::numeric_limits<float>::infinity();
+    constexpr float s_NaN      = std::numeric_limits<float>::quiet_NaN();
+
+    for (const auto thickness : {0.0f, -1.0f, s_NaN, s_Infinity})
+    {
+        options                      = defaults;
+        options.shadowProxyThickness = thickness;
+
+        const auto rejected = Convert(file, options);
+        Require(rejected.result.error == ConversionError::InvalidRequest && rejected.result.fileName.empty(), "a thickness that is not finite and positive is rejected");
+    }
+
+    for (const auto chunkSize : {MinShadowProxyChunkSize / 2, 0.0f, s_NaN, s_Infinity})
+    {
+        options                      = defaults;
+        options.shadowProxyChunkSize = chunkSize;
+
+        const auto rejected = Convert(file, options);
+        Require(rejected.result.error == ConversionError::InvalidRequest && rejected.result.fileName.empty(), "a chunk size below the minimum or not finite is rejected");
+    }
+
+    //A sink rejecting the proxy fails the conversion and names it.
+    ConversionRequest request;
+    request.asset.pFile     = file.data();
+    request.asset.fileBytes = static_cast<std::uint32_t>(file.size());
+    request.resourceName    = "sink";
+
+    for (const auto* szRejected : {"sink/sink.shadow.glb", "sink/sink.shadow.report.json"})
+    {
+        request.outputSink = [szRejected](const char* szPath, const std::uint8_t*, std::uint64_t) {
+            return std::string(szPath) != szRejected;
+        };
+
+        const auto rejected = ConvertRequest(request);
+        Require(rejected.error == ConversionError::OutputFailed && rejected.errorMessage.find(szRejected) != std::string::npos, "a rejected proxy file fails the conversion and is named");
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -2875,6 +3137,7 @@ int main(int argc, char** argv)
     TestInvalidInput();
     TestOutputs();
     TestRenderManifest();
+    TestShadowProxy();
 
     std::cout << "UtilGoldSrcAssetConverter BSP tests passed\n";
 
