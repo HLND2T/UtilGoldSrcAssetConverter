@@ -38,7 +38,7 @@ not read by renderers.
   "worldModel": { "sha256": "<SHA-256 of c1a0/c1a0.glb>", "buffers": [] },
   "proxySha256": "<SHA-256 of c1a0/c1a0.shadow.glb>",
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 1",
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
   "parameters": { "thickness": 8, "chunkSize": 1024 }
 }
 ```
@@ -185,8 +185,8 @@ proxy and read by no renderer; the same proxy gives the same report bytes, witho
 
 ```json
 {
-  "schemaVersion": 1,
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 1",
+  "schemaVersion": 2,
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
   "parameters": { "thickness": 8, "chunkSize": 1024 },
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
   "statistics": {
@@ -196,7 +196,12 @@ proxy and read by no renderer; the same proxy gives the same report bytes, witho
   },
   "flippedNormals": [ { "group": 0, "face": 812, "material": "c1a0_wall", "position": [0, 0, 0], "normal": [0, 0, 1] } ],
   "maskAdjacentFaces": [],
-  "thinFaces": [ { "group": 0, "face": 77, "position": [0, 0, 0], "normal": [0, 0, 1], "thickness": 0.0625 } ]
+  "thinFaces": [ { "group": 0, "face": 77, "position": [0, 0, 0], "normal": [0, 0, 1], "thickness": 0.0625 } ],
+  "hullCheck": {
+    "source": "worldModel", "checkedPolygons": 0, "uncheckedPolygons": 0, "nonSolidPolygons": 0,
+    "nonSolidFaces": [ { "group": 0, "face": 639, "material": "c1a0_floor", "position": [0, 0, 0], "normal": [0, 0, 1],
+                         "thickness": 8, "sample": [0, 0, -4], "contents": -1 } ]
+  }
 }
 ```
 
@@ -207,6 +212,23 @@ proxy and read by no renderer; the same proxy gives the same report bytes, witho
   Each entry has the group, the BSP face (absent for a polygon without a face record), the world material's name
   (absent without a material), the centroid and the normal in the group's coordinates, and for a thin face the depth
   measured.
+- `hullCheck` checks the thickened solids against the map's hull 0, the BSP tree GoldSrc traces points through: a
+  solid stands for the wall behind a face, so it should lie in solid space, and one that does not casts a shadow
+  where no wall is (a face whose solid comes out of a thin wall, a face wound the wrong way). The solid of each
+  thickened polygon is sampled below the center of each of its triangles, at half and at 7/8 of its patch's depth,
+  in the coordinates of the BSP model it comes from: a brush model's group is in them already, and an entity of the
+  static set is taken back into them by its transform's inverse. A sample's contents are those of the leaf the
+  model's tree takes it to, a point on a node's plane going to the plane's back, as in GoldSrc; any contents other
+  than solid (-2) report the polygon, with its patch's depth, the first such sample in the group's coordinates and
+  its contents. `source` names the hull: `worldModel`, the spatial data the world model embeds
+  (`extras.goldsrc.spatialData`, see [GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)), its collision data
+  with the roots of every model, else its visibility data with the world's root only; `bsp`, the map's BSP, which
+  only a conversion has, when the world model embeds neither; `none` otherwise (a `rebuild` of a world model without
+  spatial data). `problem` says why spatial data the world model has could not be used. `checkedPolygons` counts the
+  thickened polygons sampled, `uncheckedPolygons` those of a model the hull has no root for (the brush models, with
+  visibility data only), and `nonSolidPolygons` those reported; `nonSolidFaces` holds at most 1000 of them. As the
+  world model's data comes first, a `rebuild` checks what the conversion did, unless the conversion fell back to the
+  BSP.
 
 ## Replacement
 

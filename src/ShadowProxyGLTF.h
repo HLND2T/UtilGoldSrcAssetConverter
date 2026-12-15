@@ -69,6 +69,10 @@ double GetMatrixElement(const Matrix4d& matrix, std::size_t column, std::size_t 
 
 //The point (x, y, z) transformed by the matrix, in double precision.
 Vector3d TransformPoint(const Matrix4d& matrix, float x, float y, float z);
+Vector3d TransformPoint(const Matrix4d& matrix, const Vector3d& point);
+
+//The inverse of an affine transform, whose last row is (0, 0, 0, 1). False when its 3x3 part cannot be inverted.
+bool InvertAffineMatrix(const Matrix4d& matrix, Matrix4d& inverse);
 
 //Whether the transform mirrors, turning counterclockwise triangles clockwise: its 3x3 part has a negative determinant.
 bool IsMirroring(const Matrix4d& matrix);

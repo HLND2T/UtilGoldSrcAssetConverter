@@ -88,6 +88,7 @@ struct ShadowNodeVisit
     std::vector<int> path;
     Matrix4d         transform{IdentityMatrix4d};
     ShadowNodeScope  scope{ShadowNodeScope::Outside};
+    std::int64_t     model{-1};
 };
 
 //Writes the little-endian values of a digest record.
@@ -490,6 +491,10 @@ bool CShadowCasterReader::VisitNode(int node, ShadowNodeVisit visit, std::string
     else if (entityModel > 0)
         visit.scope = static_cast<std::size_t>(entityModel) < m_Models.size() && m_Ownership[entityModel] == BSPModelOwnership::Package ? ShadowNodeScope::Package : ShadowNodeScope::Runtime;
 
+    //The model whose geometry the entity's node shows, -1 for a point entity's.
+    if (entityModel >= 0)
+        visit.model = static_cast<std::size_t>(entityModel) < m_Models.size() ? entityModel : -1;
+
     if (gltfNode.mesh >= 0)
     {
         const auto& world        = m_Models.front();
@@ -610,7 +615,11 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
     output.role     = role;
     output.material = primitive.material;
     output.indices  = indices;
+    output.model    = pVisit ? pVisit->model : static_cast<std::int64_t>(group);
     output.positions.reserve(vertexCount);
+
+    if (output.model >= 0 && !InvertAffineMatrix(transform, output.groupToModel))
+        output.model = -1;
 
     for (std::size_t vertex = 0; vertex < vertexCount; ++vertex)
     {

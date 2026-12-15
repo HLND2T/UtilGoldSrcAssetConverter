@@ -4,6 +4,7 @@
 #include "GLBTestReader.h"
 
 #include "BSPConverterInternal.h"
+#include "BSPFileReader.h"
 #include "ConversionCommon.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "ShadowProxy.h"
@@ -72,6 +73,33 @@ constexpr double s_BeyondFloatScale = 1e39;
 
 //Where the world models are written with their digests, for tests/shadow_proxy_digest.py.
 constexpr char s_DigestDirectory[] = "shadow_digest/";
+
+//The test hull: solid below z = 0 and before the wall x = s_HullWallX, empty elsewhere. Its records, as BSP30 stores
+//them: a plane's dist after its normal, a node's children after its plane, a leaf's contents first.
+constexpr double        s_HullWallX          = 128;
+constexpr std::int32_t  s_EmptyContents      = -1;
+constexpr std::int32_t  s_SolidLeaf          = 0;
+constexpr std::int32_t  s_EmptyLeaf          = 1;
+constexpr std::int32_t  s_FloorNode          = 0;
+constexpr std::int32_t  s_WallNode           = 1;
+constexpr std::int32_t  s_UnknownHeadNode    = -1;
+constexpr std::size_t   s_PlaneDistOffset    = 3 * sizeof(float);
+constexpr std::size_t   s_NodeChildrenOffset = sizeof(std::int32_t);
+constexpr std::uint32_t s_MissingPlane       = 7;
+constexpr std::size_t   s_HullsPerModel      = 4;
+constexpr double        s_HullSampleMiddle   = 0.5;
+constexpr char          s_HullSourceBSP[]    = "bsp";
+constexpr char          s_HullSourceWorld[]  = "worldModel";
+constexpr char          s_HullSourceNone[]   = "none";
+constexpr char          s_CollisionData[]    = "collision";
+constexpr char          s_VisibilityData[]   = "visibility";
+
+//The thickened solids of the hull test world: its map's three floors, two of them outside the hull's solid space, and
+//the static prop's and the door's floors.
+constexpr std::uint64_t s_HullMapSolids      = 3;
+constexpr std::uint64_t s_HullModelSolids    = 2;
+constexpr std::uint64_t s_HullNonSolidSolids = 2;
+constexpr std::uint64_t s_HullWorldSolids    = s_HullMapSolids + s_HullModelSolids;
 
 //The relative error SignedVolume's sum of products may have.
 constexpr double s_VolumeTolerance = 1e-9;
@@ -278,6 +306,19 @@ public:
         return entity;
     }
 
+    //A buffer view of raw bytes, as the spatial data's lumps are stored.
+    int AddRawView(const std::vector<std::uint8_t>& bytes)
+    {
+        while (m_Buffer.size() % s_BufferAlignment)
+            m_Buffer.push_back(0);
+
+        const auto offset = m_Buffer.size();
+        m_Buffer.insert(m_Buffer.end(), bytes.begin(), bytes.end());
+        m_Gltf["bufferViews"].push_back({{"buffer", 0}, {"byteOffset", offset}, {"byteLength", bytes.size()}});
+
+        return static_cast<int>(m_Gltf["bufferViews"].size()) - 1;
+    }
+
     std::vector<std::uint8_t> Write() const
     {
         auto gltf       = m_Gltf;
@@ -382,9 +423,9 @@ static tinygltf::Model LoadWorld(const CTestWorld& world)
     return model;
 }
 
-static bool TryGenerate(const CTestWorld& world, const ShadowProxyParameters& parameters, ShadowProxyBuild& build, std::string& error)
+static bool TryGenerate(const CTestWorld& world, const ShadowProxyParameters& parameters, ShadowProxyBuild& build, std::string& error, const ShadowProxyHull* pHull = nullptr)
 {
-    return BuildShadowProxy(LoadWorld(world), parameters, build, error);
+    return BuildShadowProxy(LoadWorld(world), parameters, pHull, build, error);
 }
 
 struct Proxy
@@ -393,12 +434,12 @@ struct Proxy
     json     report;
 };
 
-static Proxy Generate(const CTestWorld& world, const ShadowProxyParameters& parameters = s_DefaultParameters)
+static Proxy Generate(const CTestWorld& world, const ShadowProxyParameters& parameters = s_DefaultParameters, const ShadowProxyHull* pHull = nullptr)
 {
     ShadowProxyBuild build;
     std::string      error;
 
-    if (!TryGenerate(world, parameters, build, error))
+    if (!TryGenerate(world, parameters, build, error, pHull))
         std::cerr << error << '\n';
 
     Require(error.empty(), "the proxy is generated");
@@ -1831,6 +1872,188 @@ static void TestPackageRequests()
     Require(RunCommand(MakePackage(world, twice), ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a manifest with two world models fails");
 }
 
+/*
+====================
+Hull check
+====================
+*/
+
+//The test hull, from a BSP, with a root for each model: solid below z = 0 and before the wall x = s_HullWallX.
+static ShadowProxyHull MakeTestHull(const std::vector<std::int32_t>& headNodes)
+{
+    ShadowProxyHull hull;
+    hull.source       = ShadowProxyHullSource::BSP;
+    hull.planes       = {{{0, 0, 1}, 0}, {{1, 0, 0}, s_HullWallX}};
+    hull.nodes        = {{0, {-1 - s_EmptyLeaf, s_WallNode}}, {1, {-1 - s_EmptyLeaf, -1 - s_SolidLeaf}}};
+    hull.leafContents = {BSPContentsSolid, s_EmptyContents};
+    hull.headNodes    = headNodes;
+
+    return hull;
+}
+
+//Writes value at offset of bytes, little-endian as the BSP stores it.
+template <typename Value>
+static void PutValue(std::vector<std::uint8_t>& bytes, std::size_t offset, Value value)
+{
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+}
+
+//The lump of the spatial data holding records of recordBytes, in a buffer view of the world.
+static json AddHullLump(CTestWorld& world, const std::vector<std::uint8_t>& bytes, std::size_t recordBytes)
+{
+    return {{"byteLength", bytes.size()}, {"recordBytes", recordBytes}, {"count", bytes.size() / recordBytes}, {"bufferView", world.AddRawView(bytes)}};
+}
+
+//Embeds the hull in the world model as its spatial data of kind: collision with the roots of every model, or visibility
+//with the world's root.
+static void EmbedHull(CTestWorld& world, const ShadowProxyHull& hull, const char* szKind)
+{
+    std::vector<std::uint8_t> planes(hull.planes.size() * BSPPlaneBytes);
+    std::vector<std::uint8_t> nodes(hull.nodes.size() * BSPNodeBytes);
+    std::vector<std::uint8_t> leaves(hull.leafContents.size() * BSPLeafBytes);
+
+    for (std::size_t i = 0; i < hull.planes.size(); ++i)
+    {
+        const auto& plane    = hull.planes[i];
+        const float values[] = {static_cast<float>(plane.normal.x), static_cast<float>(plane.normal.y), static_cast<float>(plane.normal.z), static_cast<float>(plane.dist)};
+        std::memcpy(planes.data() + i * BSPPlaneBytes, values, sizeof(values));
+    }
+
+    for (std::size_t i = 0; i < hull.nodes.size(); ++i)
+    {
+        PutValue(nodes, i * BSPNodeBytes, static_cast<std::int32_t>(hull.nodes[i].plane));
+        PutValue(nodes, i * BSPNodeBytes + s_NodeChildrenOffset, static_cast<std::int16_t>(hull.nodes[i].children[0]));
+        PutValue(nodes, i * BSPNodeBytes + s_NodeChildrenOffset + sizeof(std::int16_t), static_cast<std::int16_t>(hull.nodes[i].children[1]));
+    }
+
+    for (std::size_t i = 0; i < hull.leafContents.size(); ++i)
+        PutValue(leaves, i * BSPLeafBytes, hull.leafContents[i]);
+
+    json data;
+    data["lumps"] = {{"planes", AddHullLump(world, planes, BSPPlaneBytes)}, {"nodes", AddHullLump(world, nodes, BSPNodeBytes)}, {"leaves", AddHullLump(world, leaves, BSPLeafBytes)}};
+
+    if (std::string(szKind) == s_CollisionData)
+    {
+        data["models"] = json::array();
+
+        for (std::size_t model = 0; model < hull.headNodes.size(); ++model)
+        {
+            std::vector<std::int32_t> headNodes(s_HullsPerModel, 0);
+            headNodes[0] = hull.headNodes[model];
+            data["models"].push_back({{"index", model}, {"headNodes", headNodes}});
+        }
+    }
+    else
+    {
+        data["rootNode"] = hull.headNodes.front();
+    }
+
+    world.Gltf()["asset"]["extras"]["goldsrc"]["spatialData"][szKind] = std::move(data);
+}
+
+//A world whose solids the test hull holds, but two: the world floor inside the hull, one beyond its wall, one facing
+//down (its solid above the hull's floor); a static prop (model 1) and a door (model 2) stand beyond the wall, their
+//floors inside it in their models' coordinates.
+static CTestWorld MakeHullWorld()
+{
+    TestPrimitive world;
+    AddFloor(world, 0, 0, 0, s_QuadSize, 0);
+    AddFloor(world, s_PropOffset, s_DoorOffset, 0, s_QuadSize, 1);
+    AddFloor(world, 0, s_DoorOffset, 0, s_QuadSize, 2, false);
+
+    CTestWorld hullWorld;
+    hullWorld.AddWorldMesh({world});
+
+    const auto prop = hullWorld.AddMesh("model_1", {MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    const auto door = hullWorld.AddMesh("model_2", {MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    hullWorld.SetModelMesh(1, s_DefaultGeometry, prop);
+    hullWorld.SetModelMesh(2, s_DefaultGeometry, door);
+    hullWorld.AddBrushEntity(s_PropName, 1, BSPRenderFlagStaticProp, s_PropOffset, prop);
+    hullWorld.AddBrushEntity("func_door", 2, 0, s_DoorOffset, door);
+
+    return hullWorld;
+}
+
+//A count of the report's hull check.
+static std::uint64_t HullCount(const json& report, const char* szName)
+{
+    return report["hullCheck"][szName].get<std::uint64_t>();
+}
+
+//The world's two solids outside the hull's solid space are reported, with their samples; the static prop's and the
+//door's are checked in their models' coordinates and hold.
+static void RequireHullWorldReport(const json& report, const char* szSource)
+{
+    const auto& check = report["hullCheck"];
+    Require(check["source"] == szSource && !check.contains("problem"), "the report names the hull's source");
+    Require(HullCount(report, "checkedPolygons") == s_HullWorldSolids && HullCount(report, "uncheckedPolygons") == 0, "every thickened polygon is checked");
+    Require(HullCount(report, "nonSolidPolygons") == s_HullNonSolidSolids && check["nonSolidFaces"].size() == s_HullNonSolidSolids, "the solids outside solid space are reported");
+
+    const auto& beyondWall = check["nonSolidFaces"][0];
+    const auto& facingDown = check["nonSolidFaces"][1];
+    Require(beyondWall["group"] == 0 && beyondWall["face"] == 1 && beyondWall["contents"] == s_EmptyContents, "the floor beyond the wall is reported");
+    Require(beyondWall["sample"][2] == -s_Thickness * s_HullSampleMiddle && beyondWall["thickness"] == s_Thickness, "its sample is the middle of its solid, below it");
+    Require(facingDown["face"] == 2 && facingDown["sample"][2] == s_Thickness * s_HullSampleMiddle, "the solid of a floor facing down is above it");
+}
+
+//The hull a conversion passes checks the thickened solids in each model's coordinates; without one nothing is checked.
+static void TestHullCheck()
+{
+    const auto world = MakeHullWorld();
+
+    const auto unchecked = Generate(world).report["hullCheck"];
+    Require(unchecked["source"] == s_HullSourceNone && unchecked["checkedPolygons"] == 0 && unchecked["nonSolidFaces"].empty(), "without a hull nothing is checked");
+
+    const auto hull = MakeTestHull({s_FloorNode, s_FloorNode, s_FloorNode});
+    RequireHullWorldReport(Generate(world, s_DefaultParameters, &hull).report, s_HullSourceBSP);
+
+    //The door's model has no known root, and the hull has none for models it does not have.
+    const auto noDoorRoot = MakeTestHull({s_FloorNode, s_FloorNode, s_UnknownHeadNode});
+    const auto doorReport = Generate(world, s_DefaultParameters, &noDoorRoot).report;
+    Require(HullCount(doorReport, "checkedPolygons") == s_HullWorldSolids - 1 && HullCount(doorReport, "uncheckedPolygons") == 1, "a model without a root is not checked");
+
+    const auto worldOnly = MakeTestHull({s_FloorNode});
+    const auto onlyWorld = Generate(world, s_DefaultParameters, &worldOnly).report;
+    Require(HullCount(onlyWorld, "checkedPolygons") == s_HullMapSolids && HullCount(onlyWorld, "uncheckedPolygons") == s_HullModelSolids, "models the hull does not have are not checked");
+}
+
+//The hull the world model embeds comes first, so a rebuild checks what the conversion did; visibility data has the
+//world's root only, and data that cannot be read is reported and leaves the BSP's hull.
+static void TestHullFromWorldModel()
+{
+    const auto hull     = MakeTestHull({s_FloorNode, s_FloorNode, s_FloorNode});
+    const auto noRoots  = MakeTestHull({s_UnknownHeadNode, s_UnknownHeadNode, s_UnknownHeadNode});
+    auto       embedded = MakeHullWorld();
+    EmbedHull(embedded, hull, s_CollisionData);
+
+    RequireHullWorldReport(Generate(embedded, s_DefaultParameters, &noRoots).report, s_HullSourceWorld);
+
+    const auto rebuild = RunCommand(MakePackage(embedded), ShadowProxyCommand::Rebuild);
+    Require(rebuild.summary.outcome == ShadowProxyOutcome::Generated, "a world model with collision data rebuilds");
+    RequireHullWorldReport(json::parse(rebuild.written.at(s_ReportPath)), s_HullSourceWorld);
+
+    auto visibility = MakeHullWorld();
+    EmbedHull(visibility, hull, s_VisibilityData);
+
+    const auto visibilityReport = Generate(visibility).report;
+    Require(visibilityReport["hullCheck"]["source"] == s_HullSourceWorld && HullCount(visibilityReport, "checkedPolygons") == s_HullMapSolids, "visibility data checks the world's solids");
+    Require(HullCount(visibilityReport, "uncheckedPolygons") == s_HullModelSolids && HullCount(visibilityReport, "nonSolidPolygons") == s_HullNonSolidSolids, "and none of the brush models'");
+
+    auto broken           = MakeTestHull({s_FloorNode, s_FloorNode, s_FloorNode});
+    broken.nodes[0].plane = s_MissingPlane;
+
+    auto brokenWorld = MakeHullWorld();
+    EmbedHull(brokenWorld, broken, s_CollisionData);
+
+    const auto brokenReport = Generate(brokenWorld, s_DefaultParameters, &hull).report["hullCheck"];
+    Require(brokenReport["source"] == s_HullSourceBSP && !brokenReport["problem"].get<std::string>().empty(), "spatial data that names a missing plane is reported, and the BSP's hull checks");
+    Require(Generate(brokenWorld).report["hullCheck"]["source"] == s_HullSourceNone, "without a BSP nothing is checked");
+
+    //A rebuild of a world model without spatial data checks nothing.
+    const auto plain = RunCommand(MakePackage(MakeHullWorld()), ShadowProxyCommand::Rebuild);
+    Require(json::parse(plain.written.at(s_ReportPath))["hullCheck"]["source"] == s_HullSourceNone, "a rebuild without spatial data checks nothing");
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -1859,6 +2082,8 @@ int main(int argc, char** argv)
     TestOpenEdges();
     TestAdopt();
     TestPackageRequests();
+    TestHullCheck();
+    TestHullFromWorldModel();
 
     std::cout << "UtilGoldSrcAssetConverter shadow proxy tests passed\n";
 

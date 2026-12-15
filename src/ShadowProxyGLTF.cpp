@@ -230,11 +230,52 @@ double GetMatrixElement(const Matrix4d& matrix, std::size_t column, std::size_t 
 
 Vector3d TransformPoint(const Matrix4d& matrix, float x, float y, float z)
 {
+    return TransformPoint(matrix, Vector3d{x, y, z});
+}
+
+Vector3d TransformPoint(const Matrix4d& matrix, const Vector3d& point)
+{
     const auto Row = [&](std::size_t row) {
-        return GetMatrixElement(matrix, AxisX, row) * x + GetMatrixElement(matrix, AxisY, row) * y + GetMatrixElement(matrix, AxisZ, row) * z + matrix[s_TranslationColumn + row];
+        return GetMatrixElement(matrix, AxisX, row) * point.x + GetMatrixElement(matrix, AxisY, row) * point.y + GetMatrixElement(matrix, AxisZ, row) * point.z + matrix[s_TranslationColumn + row];
     };
 
     return {Row(AxisX), Row(AxisY), Row(AxisZ)};
+}
+
+bool InvertAffineMatrix(const Matrix4d& matrix, Matrix4d& inverse)
+{
+    const auto At = [&matrix](std::size_t row, std::size_t column) {
+        return GetMatrixElement(matrix, column, row);
+    };
+
+    //The cofactors of the 3x3 part, transposed: the adjugate, whose rows divided by the determinant are the inverse's.
+    const double adjugate[Vector3Components][Vector3Components] = {
+        {At(1, 1) * At(2, 2) - At(1, 2) * At(2, 1), At(0, 2) * At(2, 1) - At(0, 1) * At(2, 2), At(0, 1) * At(1, 2) - At(0, 2) * At(1, 1)},
+        {At(1, 2) * At(2, 0) - At(1, 0) * At(2, 2), At(0, 0) * At(2, 2) - At(0, 2) * At(2, 0), At(0, 2) * At(1, 0) - At(0, 0) * At(1, 2)},
+        {At(1, 0) * At(2, 1) - At(1, 1) * At(2, 0), At(0, 1) * At(2, 0) - At(0, 0) * At(2, 1), At(0, 0) * At(1, 1) - At(0, 1) * At(1, 0)},
+    };
+
+    const auto determinant = At(0, 0) * adjugate[0][0] + At(0, 1) * adjugate[1][0] + At(0, 2) * adjugate[2][0];
+
+    if (!std::isfinite(determinant) || determinant == 0)
+        return false;
+
+    inverse = IdentityMatrix4d;
+
+    for (std::size_t row = 0; row < Vector3Components; ++row)
+    {
+        for (std::size_t column = 0; column < Vector3Components; ++column)
+            inverse[column * MatrixColumn + row] = adjugate[row][column] / determinant;
+    }
+
+    //The inverse undoes the translation after the rotation and scale: -inverse3x3 * translation.
+    const auto translation = TransformPoint(inverse, Vector3d{matrix[s_TranslationColumn + AxisX], matrix[s_TranslationColumn + AxisY], matrix[s_TranslationColumn + AxisZ]});
+
+    inverse[s_TranslationColumn + AxisX] = -translation.x;
+    inverse[s_TranslationColumn + AxisY] = -translation.y;
+    inverse[s_TranslationColumn + AxisZ] = -translation.z;
+
+    return true;
 }
 
 bool IsMirroring(const Matrix4d& matrix)

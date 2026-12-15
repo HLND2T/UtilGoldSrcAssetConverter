@@ -148,6 +148,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/ShadowProxyCasters.cpp
   src/ShadowProxyGenerator.cpp
   src/ShadowProxyGLTF.cpp
+  src/ShadowProxyHull.cpp
   src/ShadowProxyPackage.cpp
   src/ShadowProxyTriangleTree.cpp
   src/TinyGLTF.cpp)

@@ -556,7 +556,7 @@ void CShadowProxyPackageUpdate::Rebuild()
     ShadowProxyBuild build;
     std::string      error;
 
-    if (!BuildShadowProxy(world.model, parameters, build, error))
+    if (!BuildShadowProxy(world.model, parameters, nullptr, build, error))
     {
         RecordFailure(ConversionError::InvalidPackage, "the shadow proxy of " + world.path + " could not be generated: " + error);
         return;

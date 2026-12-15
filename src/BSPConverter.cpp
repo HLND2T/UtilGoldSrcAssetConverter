@@ -1479,9 +1479,13 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     {
         const ShadowProxyParameters parameters{request.options.shadowProxyThickness, request.options.shadowProxyChunkSize};
 
+        //The BSP's hull checks the solids when the world model embeds no spatial data of its own.
+        ShadowProxyHull hull;
+        ReadShadowProxyHull(source.reader, hull);
+
         tinygltf::Model world;
         const bool      bLoaded = LoadShadowProxyWorldModel(file, world, error);
-        const bool      bBuilt  = bLoaded && BuildShadowProxy(world, parameters, shadowProxy, error);
+        const bool      bBuilt  = bLoaded && BuildShadowProxy(world, parameters, &hull, shadowProxy, error);
 
         if (!bBuilt)
             return Fail(result, ConversionError::InternalError, "the shadow proxy could not be generated: " + error);
