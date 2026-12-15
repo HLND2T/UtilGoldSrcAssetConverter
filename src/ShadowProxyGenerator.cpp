@@ -1,4 +1,5 @@
 #include "ShadowProxy.h"
+#include "ShadowProxyHull.h"
 
 #include "BSPConverterInternal.h"
 #include "ConversionCommon.h"
@@ -41,10 +42,6 @@ constexpr std::size_t s_MaxReportEntries = 1000;
 //face, whose plane the hull's tree may put on either side.
 constexpr double s_HullSampleDepths[] = {0.5, 0.875};
 
-//How the report names the source of the hull it checks the solids against.
-constexpr char s_HullSourceNone[]       = "none";
-constexpr char s_HullSourceWorldModel[] = "worldModel";
-constexpr char s_HullSourceBSP[]        = "bsp";
 
 //The cells of the static set's chunks are kept to 32 bits, which no real map reaches with a chunk of a unit.
 constexpr double s_MinChunkCell = std::numeric_limits<std::int32_t>::min();
@@ -239,6 +236,13 @@ static nlohmann::json MakeVectorJSON(const Vector3d& vector)
 }
 
 //The generator named by the manifest entry and the proxy document.
+//Adds an entry to a list of the report, which holds s_MaxReportEntries at most.
+static void AddReportEntry(nlohmann::json& list, const nlohmann::json& entry)
+{
+    if (list.size() < s_MaxReportEntries)
+        list.push_back(entry);
+}
+
 static std::string MakeGeneratorName()
 {
     return std::string(GeneratorName) + s_NameSeparator + s_GeneratorTool + s_NameSeparator + std::to_string(ShadowProxyGeneratorVersion);
@@ -259,6 +263,22 @@ one thickness sharing a solid without walls between them. The masked casters are
 chunks by the cells of the polygons' and triangles' centers.
 ====================
 */
+//What sampling a thickened polygon's solid against the hull found: nothing, as the hull has no tree for its model; solid
+//space at every sample; a sample outside it.
+enum class HullSampleResult
+{
+    Unchecked,
+    Solid,
+    NonSolid
+};
+
+//A sample outside solid space: where it is, in the group's coordinates, and the contents the hull gives it.
+struct HullSample
+{
+    Vector3d     position;
+    std::int32_t contents{};
+};
+
 class CShadowProxyBuilder
 {
 public:
@@ -270,19 +290,19 @@ public:
     bool Build(const ShadowCasterSet& casters, ShadowProxyBuild& build, std::string& error);
 
 private:
-    void           ReadGroup(const ShadowCasterGroup& group, GroupGeometry& geometry);
-    void           AddPolygonTriangle(const ShadowGroupPrimitive& primitive, std::size_t triangle, std::uint32_t polygon, GroupGeometry& geometry);
-    void           MeasurePolygons(GroupGeometry& geometry);
-    void           JoinPolygons(GroupGeometry& geometry);
-    void           EmitGroup(const GroupGeometry& geometry, std::map<ChunkCell, ProxyMeshTriangles>& chunks) const;
-    void           CheckHull(const ShadowCasterGroup& group, const GroupGeometry& geometry);
-    bool           FindNonSolidSample(const ShadowGroupPrimitive& primitive, const GroupGeometry& geometry, const CasterPolygon& polygon, Vector3d& sample, std::int32_t& contents, bool& bChecked) const;
-    void           ReportPolygon(const ShadowCasterGroup& group, const CasterPolygon& polygon);
-    nlohmann::json MakePolygonEntry(const ShadowCasterGroup& group, const CasterPolygon& polygon) const;
-    nlohmann::json MakeHullCheck() const;
-    bool           IsDoubleSided(int material) const;
-    bool           AddMaterials(const ShadowCasterSet& casters, tinygltf::Model& proxy, std::string& error);
-    int            AddMeshNode(const std::string& name, const ProxyMeshTriangles& triangles, CGLTFDocumentBuilder& document);
+    void             ReadGroup(const ShadowCasterGroup& group, GroupGeometry& geometry);
+    void             AddPolygonTriangle(const ShadowGroupPrimitive& primitive, std::size_t triangle, std::uint32_t polygon, GroupGeometry& geometry);
+    void             MeasurePolygons(GroupGeometry& geometry);
+    void             JoinPolygons(GroupGeometry& geometry);
+    void             EmitGroup(const GroupGeometry& geometry, std::map<ChunkCell, ProxyMeshTriangles>& chunks) const;
+    void             CheckHull(const ShadowCasterGroup& group, const GroupGeometry& geometry);
+    HullSampleResult SampleHull(const ShadowGroupPrimitive& primitive, const GroupGeometry& geometry, const CasterPolygon& polygon, HullSample& sample) const;
+    void             ReportPolygon(const ShadowCasterGroup& group, const CasterPolygon& polygon);
+    nlohmann::json   MakePolygonEntry(const ShadowCasterGroup& group, const CasterPolygon& polygon) const;
+    nlohmann::json   MakeHullCheck() const;
+    bool             IsDoubleSided(int material) const;
+    bool             AddMaterials(const ShadowCasterSet& casters, tinygltf::Model& proxy, std::string& error);
+    int              AddMeshNode(const std::string& name, const ProxyMeshTriangles& triangles, CGLTFDocumentBuilder& document);
 
     nlohmann::json MakeReport(const ShadowCasterSet& casters) const;
 
@@ -673,13 +693,6 @@ void CShadowProxyBuilder::EmitGroup(const GroupGeometry& geometry, std::map<Chun
     }
 }
 
-//Adds an entry to a list of the report, which holds s_MaxReportEntries at most.
-static void AddReportEntry(nlohmann::json& list, const nlohmann::json& entry)
-{
-    if (list.size() < s_MaxReportEntries)
-        list.push_back(entry);
-}
-
 //The entry of a polygon in the report's lists: its group, BSP face, world material, centroid and normal.
 nlohmann::json CShadowProxyBuilder::MakePolygonEntry(const ShadowCasterGroup& group, const CasterPolygon& polygon) const
 {
@@ -701,12 +714,15 @@ nlohmann::json CShadowProxyBuilder::MakePolygonEntry(const ShadowCasterGroup& gr
     return entry;
 }
 
-//The first sample of a thickened polygon's solid outside solid space, in the group's coordinates, with its contents.
-//bChecked is false when the hull has no tree for the polygon's model.
-bool CShadowProxyBuilder::FindNonSolidSample(const ShadowGroupPrimitive& primitive, const GroupGeometry& geometry, const CasterPolygon& polygon, Vector3d& sample, std::int32_t& contents, bool& bChecked) const
+//Samples a thickened polygon's solid against the hull below the center of each of its triangles, in turn, at each of
+//s_HullSampleDepths, in its model's coordinates; sample is the first outside solid space.
+HullSampleResult CShadowProxyBuilder::SampleHull(const ShadowGroupPrimitive& primitive, const GroupGeometry& geometry, const CasterPolygon& polygon, HullSample& sample) const
 {
+    if (!m_pHull || primitive.model < 0)
+        return HullSampleResult::Unchecked;
+
     const auto& patch = geometry.polygons[polygon.patch];
-    bChecked          = primitive.model >= 0;
+    const auto  model = static_cast<std::uint32_t>(primitive.model);
 
     for (const auto& triangle : polygon.triangles)
     {
@@ -714,43 +730,32 @@ bool CShadowProxyBuilder::FindNonSolidSample(const ShadowGroupPrimitive& primiti
 
         for (const auto depth : s_HullSampleDepths)
         {
-            const auto point = center + patch.normal * (-patch.thickness * depth);
+            sample.position = center + patch.normal * (-patch.thickness * depth);
 
-            if (!bChecked || !GetShadowProxyHullContents(*m_pHull, static_cast<std::uint32_t>(primitive.model), TransformPoint(primitive.groupToModel, point), contents))
-            {
-                bChecked = false;
-                return false;
-            }
+            if (!GetShadowProxyHullContents(*m_pHull, model, TransformPoint(primitive.groupToModel, sample.position), sample.contents))
+                return HullSampleResult::Unchecked;
 
-            if (contents != BSPContentsSolid)
-            {
-                sample = point;
-                return true;
-            }
+            if (sample.contents != BSPContentsSolid)
+                return HullSampleResult::NonSolid;
         }
     }
 
-    return false;
+    return HullSampleResult::Solid;
 }
 
 //Samples the solid of every thickened polygon of the group against the hull, and lists those that reach outside solid
-//space: a solid there casts a shadow where no wall is.
+//space: a solid there casts a shadow where no wall is. Without a hull every one is unchecked.
 void CShadowProxyBuilder::CheckHull(const ShadowCasterGroup& group, const GroupGeometry& geometry)
 {
-    if (!m_pHull)
-        return;
-
     for (const auto& polygon : geometry.polygons)
     {
         if (polygon.result != PolygonResult::Thickened)
             continue;
 
-        Vector3d     sample;
-        std::int32_t contents{};
-        bool         bChecked{};
-        const bool   bNonSolid = FindNonSolidSample(group.primitives[polygon.primitive], geometry, polygon, sample, contents, bChecked);
+        HullSample sample;
+        const auto result = SampleHull(group.primitives[polygon.primitive], geometry, polygon, sample);
 
-        if (!bChecked)
+        if (result == HullSampleResult::Unchecked)
         {
             ++m_Report.hullUncheckedPolygons;
             continue;
@@ -758,13 +763,13 @@ void CShadowProxyBuilder::CheckHull(const ShadowCasterGroup& group, const GroupG
 
         ++m_Report.hullCheckedPolygons;
 
-        if (!bNonSolid)
+        if (result == HullSampleResult::Solid)
             continue;
 
         auto entry         = MakePolygonEntry(group, polygon);
         entry["thickness"] = geometry.polygons[polygon.patch].thickness;
-        entry["sample"]    = MakeVectorJSON(sample);
-        entry["contents"]  = contents;
+        entry["sample"]    = MakeVectorJSON(sample.position);
+        entry["contents"]  = sample.contents;
 
         ++m_Report.hullNonSolidPolygons;
         AddReportEntry(m_Report.nonSolidFaces, entry);
@@ -960,15 +965,12 @@ nlohmann::json CShadowProxyBuilder::MakeReport(const ShadowCasterSet& casters) c
     return report;
 }
 
-//The report's hull check: where the hull came from, why there is none when the world model's could not be read, the
+//The report's hull check: where the hull came from, why spatial data the world model has could not be used, the
 //polygons counted and those outside solid space.
 nlohmann::json CShadowProxyBuilder::MakeHullCheck() const
 {
-    const auto source = m_pHull ? m_pHull->source : ShadowProxyHullSource::None;
-
     nlohmann::json check;
-    check["source"] = source == ShadowProxyHullSource::WorldModel ? s_HullSourceWorldModel : source == ShadowProxyHullSource::BSP ? s_HullSourceBSP :
-                                                                                                                                    s_HullSourceNone;
+    check["source"] = GetShadowProxyHullSourceName(m_pHull ? m_pHull->source : ShadowProxyHullSource::None);
 
     if (!m_HullProblem.empty())
         check["problem"] = m_HullProblem;
@@ -1078,11 +1080,14 @@ bool BuildShadowProxy(const tinygltf::Model& world, const ShadowProxyParameters&
     //The world model's own spatial data first, so that a rebuild checks what the conversion did; else the BSP's.
     ShadowProxyHull worldHull;
     std::string     hullProblem;
-    ReadShadowProxyHull(world, worldHull, hullProblem);
+    ReadShadowProxyHullFromWorldModel(world, worldHull, hullProblem);
 
-    const bool  bWorldHull = worldHull.source != ShadowProxyHullSource::None;
-    const auto* pHull      = bWorldHull ? &worldHull : pBSPHull && pBSPHull->source != ShadowProxyHullSource::None ? pBSPHull :
-                                                                                                                     nullptr;
+    const ShadowProxyHull* pHull = nullptr;
+
+    if (worldHull.source != ShadowProxyHullSource::None)
+        pHull = &worldHull;
+    else if (pBSPHull && pBSPHull->source != ShadowProxyHullSource::None)
+        pHull = pBSPHull;
 
     CShadowProxyBuilder builder(world, parameters, pHull, hullProblem);
 

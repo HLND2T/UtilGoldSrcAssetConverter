@@ -9,6 +9,8 @@ namespace GoldSrcAssetConverter
 //Field offsets within the records.
 constexpr std::uint32_t BSPPlaneDistOffset        = 12;
 constexpr std::uint32_t BSPPlaneTypeOffset        = 16;
+constexpr std::uint32_t BSPNodeChildrenOffset     = 4;
+constexpr std::uint32_t BSPLeafContentsOffset     = 0;
 constexpr std::uint32_t BSPTexInfoMiptexOffset    = 32;
 constexpr std::uint32_t BSPTexInfoFlagsOffset     = 36;
 constexpr std::uint32_t BSPFaceSideOffset         = 2;
@@ -156,16 +158,35 @@ BSPRawTexInfo CBSPFileReader::ReadTexInfo(std::uint32_t index) const
     return texInfo;
 }
 
-BSPRawPlane CBSPFileReader::ReadPlane(std::uint32_t index) const
+BSPRawPlane DecodeBSPPlane(const std::uint8_t* pRecord)
 {
-    const auto* pPlane = GetLumpData(GoldSrcRender::BSPPlaneLump) + static_cast<std::size_t>(index) * BSPPlaneBytes;
-
     BSPRawPlane plane;
-    plane.normal = ReadVector(pPlane, 0);
-    plane.dist   = ReadFloat(pPlane, BSPPlaneDistOffset);
-    plane.type   = ReadInt32(pPlane, BSPPlaneTypeOffset);
+    plane.normal = ReadVector(pRecord, 0);
+    plane.dist   = ReadFloat(pRecord, BSPPlaneDistOffset);
+    plane.type   = ReadInt32(pRecord, BSPPlaneTypeOffset);
 
     return plane;
+}
+
+BSPRawNode DecodeBSPNode(const std::uint8_t* pRecord)
+{
+    BSPRawNode node;
+    node.plane = static_cast<std::uint32_t>(ReadInt32(pRecord, 0));
+
+    for (std::size_t child = 0; child < BSPNodeChildren; ++child)
+        node.children[child] = ReadInt16(pRecord, BSPNodeChildrenOffset + child * sizeof(std::int16_t));
+
+    return node;
+}
+
+std::int32_t DecodeBSPLeafContents(const std::uint8_t* pRecord)
+{
+    return ReadInt32(pRecord, BSPLeafContentsOffset);
+}
+
+BSPRawPlane CBSPFileReader::ReadPlane(std::uint32_t index) const
+{
+    return DecodeBSPPlane(GetLumpData(GoldSrcRender::BSPPlaneLump) + static_cast<std::size_t>(index) * BSPPlaneBytes);
 }
 
 void CBSPFileReader::ReadFacePolygon(const BSPRawFace& face, std::vector<Vector3>& polygon) const

@@ -556,6 +556,7 @@ void CShadowProxyPackageUpdate::Rebuild()
     ShadowProxyBuild build;
     std::string      error;
 
+    //A rebuild has no BSP, only the world model's own spatial data.
     if (!BuildShadowProxy(world.model, parameters, nullptr, build, error))
     {
         RecordFailure(ConversionError::InvalidPackage, "the shadow proxy of " + world.path + " could not be generated: " + error);

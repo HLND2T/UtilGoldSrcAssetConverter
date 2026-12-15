@@ -7,7 +7,6 @@
 
 #    include "IUtilGoldSrcAssetConverter.h"
 #    include "ShadowProxyGLTF.h"
-#    include "ShadowProxyHull.h"
 #    include "ShadowProxyTriangleTree.h"
 #    include "TinyGLTF.h"
 
@@ -87,12 +86,15 @@ struct ShadowFaceRange
     std::uint32_t indexCount{};
 };
 
+//The model of a primitive that comes from no BSP model, or whose model's coordinates cannot be found.
+constexpr std::int64_t ShadowProxyNoModel = -1;
+
 //A primitive of the world model in its group's coordinates: GoldSrc coordinates of the map for the static set, those
 //of the brush model for its group. texcoords is TEXCOORD_0 of a masked caster; faces are the face records of an opaque
-//caster, empty when the primitive has none that hold. model is the BSP model whose hull 0 holds the primitive's solid,
-//and groupToModel takes the group's coordinates into that model's (the inverse of an entity's transform for a
-//package-owned entity of the static set); model is -1 when the primitive comes from no model, or the transform cannot
-//be inverted.
+//caster, empty when the primitive has none that hold.
+//model is the BSP model whose hull 0 should hold the primitive's solid, and groupToModel takes the group's coordinates
+//into that model's. For a package-owned entity of the static set it is the inverse of the entity node's transform;
+//the primitive's own nodes below it are not undone, as they move the geometry away from where the BSP has it.
 struct ShadowGroupPrimitive
 {
     ShadowPrimitiveRole                 role{ShadowPrimitiveRole::Opaque};
@@ -101,7 +103,7 @@ struct ShadowGroupPrimitive
     std::vector<GoldSrcRender::Vector2> texcoords;
     std::vector<std::uint32_t>          indices;
     std::vector<ShadowFaceRange>        faces;
-    std::int64_t                        model{-1};
+    std::int64_t                        model{ShadowProxyNoModel};
     Matrix4d                            groupToModel{IdentityMatrix4d};
 };
 
@@ -139,9 +141,12 @@ bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, tinygltf::
 //extras.goldsrc models table, a scene without a single root, or a caster that cannot be read.
 bool ReadShadowCasters(const tinygltf::Model& world, ShadowCasterSet& casters, std::string& error);
 
+struct ShadowProxyHull;
+
 //Generates the shadow proxy of a world model (docs/ShadowProxy.md, "The proxy document") and its report. False with a
 //reason when its casters cannot be read (see ReadShadowCasters) or a masked caster's material name names more than one
-//material.
+//material. pBSPHull is the hull of the BSP being converted, which the report checks the solids against when the world
+//model embeds no spatial data that can be used; null for a rebuild, which has the world model only.
 bool BuildShadowProxy(const tinygltf::Model& world, const ShadowProxyParameters& parameters, const ShadowProxyHull* pBSPHull, ShadowProxyBuild& build, std::string& error);
 
 //A buffer of the world model in another file: its uri as the glTF writes it and the digest of the file it names.

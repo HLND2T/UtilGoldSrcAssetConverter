@@ -50,6 +50,9 @@ constexpr std::size_t MaxSceneDepth = 256;
 const tinygltf::Value& GetExtrasMember(const tinygltf::Value& object, const char* szKey);
 const tinygltf::Value& GetExtrasElement(const tinygltf::Value& array, std::size_t index);
 
+//The bytes of the buffer view index of model. False when it has no such view or the view reaches outside its buffer.
+bool LocateBufferView(const tinygltf::Model& model, int index, const std::uint8_t*& pData, std::size_t& byteLength);
+
 //The float elements of the accessor index, components per element, one element after the other; type is the accessor
 //type it must have (TINYGLTF_TYPE_VEC2 or VEC3). False when it is not one, is sparse or reaches outside its buffer
 //view or buffer.
@@ -69,6 +72,8 @@ double GetMatrixElement(const Matrix4d& matrix, std::size_t column, std::size_t 
 
 //The point (x, y, z) transformed by the matrix, in double precision.
 Vector3d TransformPoint(const Matrix4d& matrix, float x, float y, float z);
+
+//The point transformed by the matrix.
 Vector3d TransformPoint(const Matrix4d& matrix, const Vector3d& point);
 
 //The inverse of an affine transform, whose last row is (0, 0, 0, 1). False when its 3x3 part cannot be inverted.

@@ -3020,7 +3020,8 @@ static void TestShadowProxy()
     //Without spatial data in the world model the BSP's hull checks the solids; the door's floor has solid space below.
     auto hullCheck = report["hullCheck"];
     Require(hullCheck["source"] == "bsp" && hullCheck["checkedPolygons"].get<std::uint64_t>() > 0, "the BSP's hull checks the thickened solids");
-    Require(hullCheck["uncheckedPolygons"] == 0 && hullCheck["nonSolidPolygons"] == 0 && hullCheck["nonSolidFaces"].empty(), "every solid is in solid space");
+    Require(hullCheck["checkedPolygons"] == report["statistics"]["thickenedPolygons"] && hullCheck["uncheckedPolygons"] == 0, "every thickened solid is checked");
+    Require(hullCheck["nonSolidPolygons"] == 0 && hullCheck["nonSolidFaces"].empty(), "every solid is in solid space");
 
     //With collision data the world model's own hull checks them, as a rebuild would, and finds the same.
     BSPConversionOptions collisionOptions;
@@ -3029,6 +3030,7 @@ static void TestShadowProxy()
     auto collisionCheck = OutputJSON(Convert(file, collisionOptions).result, s_TestShadowReportPath)["hullCheck"];
     Require(collisionCheck["source"] == "worldModel", "the world model's collision data comes before the BSP");
 
+    //The two differ in their source only.
     hullCheck.erase("source");
     collisionCheck.erase("source");
     Require(collisionCheck == hullCheck, "the world model's hull is the BSP's");
