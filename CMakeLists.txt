@@ -144,8 +144,11 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/MDLMaterialFile.cpp
   src/PNGEncoder.cpp
   src/SHA256.cpp
+  src/ShadowProxyAdopt.cpp
   src/ShadowProxyCasters.cpp
   src/ShadowProxyGenerator.cpp
+  src/ShadowProxyGLTF.cpp
+  src/ShadowProxyPackage.cpp
   src/ShadowProxyTriangleTree.cpp
   src/TinyGLTF.cpp)
 target_compile_features(UtilGoldSrcAssetConverterCore PUBLIC cxx_std_17)
@@ -247,6 +250,12 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_cli.py"
           "$<TARGET_FILE:GoldSrcAssetConverterCLI>" "$<TARGET_FILE:UtilGoldSrcAssetConverterMDLTests>"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:UtilGoldSrcAssetConverter>")
+      # The shadow proxy commands of the command line tool on the test map the BSP tests write.
+      add_test(NAME UtilGoldSrcAssetConverter.ShadowProxyCLI
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/shadow_proxy_cli.py"
+          "$<TARGET_FILE:GoldSrcAssetConverterCLI>" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}"
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:UtilGoldSrcAssetConverter>")
+      set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxyCLI PROPERTIES FIXTURES_REQUIRED UtilGoldSrcAssetConverterOutputs)
     endif()
     add_test(NAME UtilGoldSrcAssetConverter.GLTFValidator
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gltf_validator.py"

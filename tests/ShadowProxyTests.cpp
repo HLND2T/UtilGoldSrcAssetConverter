@@ -4,6 +4,8 @@
 #include "GLBTestReader.h"
 
 #include "BSPConverterInternal.h"
+#include "ConversionCommon.h"
+#include "GoldSrcAssetConverterCore.h"
 #include "ShadowProxy.h"
 
 #include <nlohmann/json.hpp>
@@ -14,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -276,6 +279,18 @@ public:
     {
         auto gltf       = m_Gltf;
         gltf["buffers"] = json::array({json{{"byteLength", m_Buffer.size()}, {"uri", s_DataURIPrefix + EncodeBase64(m_Buffer)}}});
+
+        const auto text = gltf.dump();
+
+        return {text.begin(), text.end()};
+    }
+
+    //The document with its buffer in another file, whose uri is uri; buffer receives the file.
+    std::vector<std::uint8_t> WriteWithExternalBuffer(const std::string& uri, std::vector<std::uint8_t>& buffer) const
+    {
+        auto gltf       = m_Gltf;
+        gltf["buffers"] = json::array({json{{"byteLength", m_Buffer.size()}, {"uri", uri}}});
+        buffer          = m_Buffer;
 
         const auto text = gltf.dump();
 
@@ -1040,6 +1055,637 @@ static void TestDeterminism()
     WriteOutput("shadow_proxy_unit.glb", first.proxy);
 }
 
+/*
+====================
+Package commands
+
+UpdateShadowProxy on a package held in memory: the manifest map.manifest.json beside the asset directory map/, as a
+conversion writes it, read through a file reader and written to a sink that records what it receives.
+====================
+*/
+constexpr char s_ManifestPath[]  = "map.manifest.json";
+constexpr char s_WorldPath[]     = "map/map.gltf";
+constexpr char s_ProxyPath[]     = "map/map.shadow.glb";
+constexpr char s_ReportPath[]    = "map/map.shadow.report.json";
+constexpr char s_EditedPath[]    = "map/map.shadow.edited.glb";
+constexpr char s_GeneratedPath[] = "map/map.shadow.generated.glb";
+
+constexpr int    s_ManifestSchema    = 2;
+constexpr int    s_ManifestIndent    = 2;
+constexpr double s_ThinnerThickness  = 4;
+constexpr double s_ThinnestThickness = 2;
+
+//The brush models of MakeGroupsWorld: the package-owned prop and the runtime door.
+constexpr std::uint32_t s_PropModel = 1;
+constexpr std::uint32_t s_DoorModel = 2;
+
+//A world model buffer in a file whose name needs percent-encoding in its uri.
+constexpr char s_BufferFile[]       = "map/map buffer.bin";
+constexpr char s_BufferURI[]        = "map%20buffer.bin";
+constexpr char s_OutsideBufferURI[] = "../map buffer.bin";
+
+//The GLB container the edited proxies are written back in.
+constexpr std::uint32_t s_GLBVersion  = 2;
+constexpr char          s_JSONPadding = ' ';
+
+using PackageFiles = std::map<std::string, std::vector<std::uint8_t>>;
+
+static std::vector<std::uint8_t> ToBytes(const std::string& text)
+{
+    return {text.begin(), text.end()};
+}
+
+static std::vector<std::uint8_t> ToBytes(const json& document)
+{
+    return ToBytes(document.dump(s_ManifestIndent));
+}
+
+class CPackageReader final : public IConversionFileReader
+{
+public:
+    explicit CPackageReader(const PackageFiles& files) :
+        m_Files(files)
+    {
+    }
+
+    bool ReadFile(const char* szPath, const std::uint8_t** ppData, std::uint64_t* pBytes) noexcept override
+    {
+        const auto file = m_Files.find(szPath);
+
+        if (file == m_Files.end())
+            return false;
+
+        *ppData = file->second.data();
+        *pBytes = file->second.size();
+
+        return true;
+    }
+
+private:
+    const PackageFiles& m_Files;
+};
+
+//What a command wrote, in order, and the diagnostics it gave.
+struct PackageRun
+{
+    ShadowProxySummary          summary;
+    PackageFiles                written;
+    std::vector<std::string>    order;
+    std::vector<DiagnosticCode> diagnostics;
+
+    bool HasDiagnostic(DiagnosticCode code) const
+    {
+        return std::find(diagnostics.begin(), diagnostics.end(), code) != diagnostics.end();
+    }
+
+    bool MessageHas(const char* szText) const
+    {
+        return std::string(summary.szErrorMessage).find(szText) != std::string::npos;
+    }
+};
+
+class CPackageWriter final : public IConversionOutputSink, public IDiagnosticSink
+{
+public:
+    explicit CPackageWriter(PackageRun& run) :
+        m_Run(run)
+    {
+    }
+
+    bool WriteFile(const char* szRelativePath, const std::uint8_t* pData, std::uint64_t bytes) noexcept override
+    {
+        m_Run.order.push_back(szRelativePath);
+        m_Run.written[szRelativePath].assign(pData, pData + bytes);
+
+        return true;
+    }
+
+    void OnDiagnostic(const DiagnosticView& diagnostic) noexcept override
+    {
+        m_Run.diagnostics.push_back(diagnostic.code);
+    }
+
+private:
+    PackageRun& m_Run;
+};
+
+//Runs a request on package, whose files it reads; the manifest path, reader and sinks are filled in.
+static PackageRun RunCommand(const PackageFiles& package, ShadowProxyRequestView request)
+{
+    PackageRun     run;
+    CPackageReader reader(package);
+    CPackageWriter writer(run);
+
+    if (!request.szManifestPath)
+        request.szManifestPath = s_ManifestPath;
+
+    request.pFileReader     = &reader;
+    request.pOutputSink     = &writer;
+    request.pDiagnosticSink = &writer;
+    run.summary             = UpdateShadowProxy(request);
+
+    return run;
+}
+
+static PackageRun RunCommand(const PackageFiles& package, ShadowProxyCommand command)
+{
+    ShadowProxyRequestView request;
+    request.command = command;
+
+    return RunCommand(package, request);
+}
+
+static void Apply(PackageFiles& package, const PackageRun& run)
+{
+    for (const auto& [path, bytes] : run.written)
+        package[path] = bytes;
+}
+
+static json MakeManifest()
+{
+    const json world = {{"name", "World"}, {"model", 0}, {"role", "world"}};
+
+    return {{"schemaVersion", s_ManifestSchema}, {"unitScale", s_UnitScale}, {"models", json::array({s_WorldPath})}, {"graph", json::array({world})}};
+}
+
+static PackageFiles MakePackage(const CTestWorld& world, const json& manifest = MakeManifest())
+{
+    return {{s_ManifestPath, ToBytes(manifest)}, {s_WorldPath, world.Write()}};
+}
+
+static json ReadManifest(const PackageFiles& package)
+{
+    return json::parse(package.at(s_ManifestPath));
+}
+
+static ShadowProxyBuild BuildProxy(const CTestWorld& world, const ShadowProxyParameters& parameters = s_DefaultParameters)
+{
+    ShadowProxyBuild build;
+    std::string      error;
+    Require(TryGenerate(world, parameters, build, error), "the proxy is generated");
+
+    return build;
+}
+
+static std::string Hash(const std::vector<std::uint8_t>& bytes)
+{
+    return HashBytes(bytes.data(), bytes.size());
+}
+
+//A package whose proxy the rebuild command generated.
+static PackageFiles MakeRebuiltPackage(const CTestWorld& world)
+{
+    auto       package = MakePackage(world);
+    const auto run     = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(run.summary.error == ConversionError::None && run.summary.outcome == ShadowProxyOutcome::Generated, "the package's proxy is generated");
+    Apply(package, run);
+
+    return package;
+}
+
+//A GLB of document, as GLBTestReader reads it.
+static std::vector<std::uint8_t> WriteGLB(const Document& document)
+{
+    auto text = document.gltf.dump();
+
+    while (text.size() % s_BufferAlignment)
+        text += s_JSONPadding;
+
+    auto bin = document.bin;
+
+    while (bin.size() % s_BufferAlignment)
+        bin.push_back(0);
+
+    std::vector<std::uint8_t> file;
+
+    const auto AppendUInt32 = [&file](std::size_t value) {
+        const auto word = static_cast<std::uint32_t>(value);
+        const auto at   = file.size();
+        file.resize(at + sizeof(word));
+        std::memcpy(file.data() + at, &word, sizeof(word));
+    };
+
+    const auto length = GLBHeaderBytes + GLBChunkHeader + text.size() + (bin.empty() ? 0 : GLBChunkHeader + bin.size());
+
+    AppendUInt32(GLBMagic);
+    AppendUInt32(s_GLBVersion);
+    AppendUInt32(length);
+    AppendUInt32(text.size());
+    AppendUInt32(GLBChunkJSON);
+    file.insert(file.end(), text.begin(), text.end());
+
+    if (!bin.empty())
+    {
+        AppendUInt32(bin.size());
+        AppendUInt32(GLBChunkBIN);
+        file.insert(file.end(), bin.begin(), bin.end());
+    }
+
+    return file;
+}
+
+//The proxy with Edit applied to its JSON, as a person changes it in an editor.
+static std::vector<std::uint8_t> EditProxy(const std::vector<std::uint8_t>& proxy, const std::function<void(json&)>& Edit)
+{
+    auto document = ParseGLB(proxy);
+    Edit(document.gltf);
+
+    return WriteGLB(document);
+}
+
+static int FindProxyNode(const json& gltf, const std::string& name)
+{
+    for (std::size_t i = 0; i < gltf["nodes"].size(); ++i)
+    {
+        if (gltf["nodes"][i].value("name", "") == name)
+            return static_cast<int>(i);
+    }
+
+    Require(false, "the proxy has the node");
+
+    return -1;
+}
+
+//Rebuild writes the generated proxy, its report and the entry, the manifest last, as a conversion would.
+static void TestRebuildGenerates()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    auto       package = MakePackage(world);
+    const auto run     = RunCommand(package, ShadowProxyCommand::Rebuild);
+    const auto build   = BuildProxy(world);
+
+    Require(run.summary.error == ConversionError::None && run.summary.outcome == ShadowProxyOutcome::Generated && run.diagnostics.empty(), "rebuild generates a proxy");
+    Require(run.order == std::vector<std::string>{s_ProxyPath, s_ReportPath, s_ManifestPath}, "the proxy and report go before the manifest");
+    Require(run.written.at(s_ProxyPath) == build.proxy && run.written.at(s_ReportPath) == ToBytes(build.report), "rebuild gives the generator's proxy and report");
+    Require(build.casterDigest == run.summary.szCasterDigest, "the summary has the caster digest");
+
+    Apply(package, run);
+
+    const auto entry = ReadManifest(package)["shadowProxy"];
+    Require(entry["schemaVersion"] == ShadowProxySchemaVersion && entry["model"] == s_ProxyPath && entry["origin"] == "generated", "the entry names the generated proxy");
+    Require(entry["worldModel"]["sha256"] == Hash(package.at(s_WorldPath)) && entry["worldModel"]["buffers"].empty(), "the entry has the world model's digest");
+    Require(entry["proxySha256"] == Hash(build.proxy) && entry["casterDigest"] == json{{"version", ShadowProxyCasterDigestVersion}, {"sha256", build.casterDigest}}, "the entry has the digests");
+    Require(entry["parameters"]["thickness"] == s_Thickness && entry["parameters"]["chunkSize"] == s_ChunkSize, "the entry has the default parameters");
+
+    const auto again = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(again.summary.outcome == ShadowProxyOutcome::Generated && again.written.at(s_ProxyPath) == build.proxy && again.diagnostics.empty(), "a generated proxy is replaced by the same one");
+}
+
+//Rebuild takes the request's parameters, else the entry's.
+static void TestRebuildParameters()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    auto package  = MakeRebuiltPackage(world);
+    auto manifest = ReadManifest(package);
+
+    manifest["shadowProxy"]["parameters"]["thickness"] = s_ThinnerThickness;
+    package[s_ManifestPath]                            = ToBytes(manifest);
+
+    const auto stored = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(stored.written.at(s_ProxyPath) == BuildProxy(world, {s_ThinnerThickness, s_ChunkSize}).proxy, "rebuild keeps the entry's thickness");
+
+    ShadowProxyRequestView request;
+    request.command   = ShadowProxyCommand::Rebuild;
+    request.thickness = static_cast<float>(s_ThinnestThickness);
+
+    const auto given = RunCommand(package, request);
+    Require(given.written.at(s_ProxyPath) == BuildProxy(world, {s_ThinnestThickness, s_ChunkSize}).proxy, "rebuild takes the requested thickness");
+    Require(json::parse(given.written.at(s_ManifestPath))["shadowProxy"]["parameters"]["thickness"] == s_ThinnestThickness, "the entry records the thickness used");
+}
+
+//An edited proxy is kept: stamped again while its casters stay, stale with the new proxy beside it once they move.
+static void TestRebuildKeepsEditedProxy()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    auto package = MakeRebuiltPackage(world);
+    auto edited  = package.at(s_ProxyPath);
+    edited.push_back(0);
+    package[s_ProxyPath] = edited;
+
+    const auto before = ReadManifest(package)["shadowProxy"];
+
+    //A change of the world model that moves no caster.
+    world.AddMaterial("unused");
+    package[s_WorldPath] = world.Write();
+
+    const auto restamped = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(restamped.summary.outcome == ShadowProxyOutcome::Restamped && restamped.order == std::vector<std::string>{s_ManifestPath}, "a proxy edited in place is kept");
+
+    auto expected                    = before;
+    expected["worldModel"]["sha256"] = Hash(package.at(s_WorldPath));
+    Require(json::parse(restamped.written.at(s_ManifestPath))["shadowProxy"] == expected, "only the world model's digests are stamped again");
+
+    Apply(package, restamped);
+
+    CTestWorld moved;
+    moved.AddWorldMesh({MakeFloor(0, 0, s_SlabDepth, s_QuadSize, 0)});
+    package[s_WorldPath] = moved.Write();
+
+    const auto diverged = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(diverged.summary.outcome == ShadowProxyOutcome::Diverged && diverged.HasDiagnostic(DiagnosticCode::StaleShadowProxy), "an edited proxy whose casters moved is reported stale");
+    Require(diverged.order == std::vector<std::string>{s_GeneratedPath, s_ReportPath, s_ManifestPath} && diverged.written.at(s_GeneratedPath) == BuildProxy(moved).proxy, "the new proxy goes beside it");
+    Require(json::parse(diverged.written.at(s_ManifestPath))["shadowProxy"] == expected, "the manifest keeps the edited proxy's entry");
+
+    //An edited proxy at the path of the new one cannot be kept.
+    auto collision                     = ReadManifest(package);
+    collision["shadowProxy"]["model"]  = s_GeneratedPath;
+    collision["shadowProxy"]["origin"] = "edited";
+    package[s_ManifestPath]            = ToBytes(collision);
+    package[s_GeneratedPath]           = edited;
+    const auto blocked                 = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(blocked.summary.error == ConversionError::InvalidPackage && blocked.written.empty(), "the new proxy does not replace an edited proxy at its path");
+}
+
+//An entry that cannot be used is replaced, with a warning.
+static void TestUnusableEntry()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    const auto base = MakeRebuiltPackage(world);
+
+    const std::vector<std::function<void(json&)>> breakers = {
+        [](json& entry) { entry["schemaVersion"] = ShadowProxySchemaVersion + 1; },
+        [](json& entry) { entry["model"] = "../map.shadow.glb"; },
+        [](json& entry) { entry["origin"] = "unknown"; },
+        [](json& entry) { entry["model"] = s_EditedPath; },
+    };
+
+    for (const auto& Break : breakers)
+    {
+        auto package  = base;
+        auto manifest = ReadManifest(package);
+        Break(manifest["shadowProxy"]);
+        package[s_ManifestPath] = ToBytes(manifest);
+
+        const auto run = RunCommand(package, ShadowProxyCommand::Rebuild);
+        Require(run.summary.outcome == ShadowProxyOutcome::Generated && run.HasDiagnostic(DiagnosticCode::UnusableShadowProxyEntry), "an unusable entry is replaced with a warning");
+    }
+}
+
+//A world model's buffer in another file is read through the package and listed with its digest.
+static void TestExternalBuffers()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    std::vector<std::uint8_t> buffer;
+    auto                      package = MakePackage(world);
+    package[s_WorldPath]              = world.WriteWithExternalBuffer(s_BufferURI, buffer);
+    package[s_BufferFile]             = buffer;
+
+    const auto run = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(run.summary.outcome == ShadowProxyOutcome::Generated && run.written.at(s_ProxyPath) == BuildProxy(world).proxy, "a world model with an external buffer is read");
+
+    const auto buffers = json::parse(run.written.at(s_ManifestPath))["shadowProxy"]["worldModel"]["buffers"];
+    Require(buffers == json::array({json{{"uri", s_BufferURI}, {"sha256", Hash(buffer)}}}), "the entry lists the buffer by its uri");
+
+    auto missing = package;
+    missing.erase(s_BufferFile);
+    Require(RunCommand(missing, ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a missing buffer fails");
+
+    auto outside         = package;
+    outside[s_WorldPath] = world.WriteWithExternalBuffer(s_OutsideBufferURI, buffer);
+    const auto escaped   = RunCommand(outside, ShadowProxyCommand::Rebuild);
+    Require(escaped.summary.error == ConversionError::InvalidPackage && escaped.MessageHas("not in the package"), "a buffer outside the package fails");
+}
+
+//Reconcile writes a conversion's held files as the rebuild rules decide, against the package as it was.
+static void TestReconcile()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    const auto build    = BuildProxy(world);
+    const auto worldGLB = world.Write();
+    auto       manifest = MakeManifest();
+
+    manifest["shadowProxy"]   = MakeShadowProxyManifestEntry(s_ProxyPath, {Hash(worldGLB), {}}, build, s_DefaultParameters);
+    const auto converted      = ToBytes(manifest);
+    const auto convertedPlain = ToBytes(MakeManifest());
+    const auto report         = ToBytes(build.report);
+
+    const auto Reconcile = [&](const PackageFiles& package, const std::vector<std::uint8_t>* pPrevious, const std::vector<std::uint8_t>& convertedManifest, bool bProxy) {
+        ShadowProxyRequestView request;
+        request.command                = ShadowProxyCommand::Reconcile;
+        request.pPreviousManifest      = pPrevious ? pPrevious->data() : nullptr;
+        request.previousManifestBytes  = pPrevious ? pPrevious->size() : 0;
+        request.pConvertedManifest     = convertedManifest.data();
+        request.convertedManifestBytes = convertedManifest.size();
+        request.pGeneratedProxy        = bProxy ? build.proxy.data() : nullptr;
+        request.generatedProxyBytes    = bProxy ? build.proxy.size() : 0;
+        request.pGeneratedReport       = bProxy ? report.data() : nullptr;
+        request.generatedReportBytes   = bProxy ? report.size() : 0;
+
+        return RunCommand(package, request);
+    };
+
+    const PackageFiles fresh = {{s_WorldPath, worldGLB}};
+    const auto         first = Reconcile(fresh, nullptr, converted, true);
+    Require(first.summary.outcome == ShadowProxyOutcome::Generated && first.order == std::vector<std::string>{s_ProxyPath, s_ReportPath, s_ManifestPath}, "a first conversion writes its proxy");
+    Require(first.written.at(s_ManifestPath) == converted && first.written.at(s_ProxyPath) == build.proxy, "the conversion's files are written as they are");
+
+    //The package as the first conversion left it, then its proxy edited in place.
+    auto package = fresh;
+    Apply(package, first);
+    auto edited = build.proxy;
+    edited.push_back(0);
+    package[s_ProxyPath] = edited;
+
+    const auto previous = package.at(s_ManifestPath);
+    const auto kept     = Reconcile(package, &previous, converted, true);
+    Require(kept.summary.outcome == ShadowProxyOutcome::Restamped && kept.order == std::vector<std::string>{s_ManifestPath}, "converting again keeps the edited proxy");
+
+    const auto withoutProxy = Reconcile(package, &previous, convertedPlain, false);
+    Require(withoutProxy.summary.outcome == ShadowProxyOutcome::None && withoutProxy.HasDiagnostic(DiagnosticCode::StaleShadowProxy), "a conversion without a proxy warns of the edited one");
+    Require(withoutProxy.written.at(s_ManifestPath) == convertedPlain, "the conversion's manifest is written");
+
+    const auto notJSON    = ToBytes(std::string("not json"));
+    const auto unreadable = Reconcile(package, &notJSON, converted, true);
+    Require(unreadable.summary.outcome == ShadowProxyOutcome::Generated && unreadable.HasDiagnostic(DiagnosticCode::UnusableShadowProxyEntry), "a previous manifest that cannot be read keeps nothing");
+
+    const auto incomplete = Reconcile(package, &previous, converted, false);
+    Require(incomplete.summary.error == ConversionError::InvalidRequest && incomplete.written.empty(), "a converted entry needs the generated proxy");
+}
+
+//An edge is open when no triangle bounds it the other way, however often either direction occurs: faces that coincide,
+//kept or merged into one as Blender does on import, leave a closed solid closed.
+static void TestOpenEdges()
+{
+    constexpr std::size_t s_TriangleEdges = 3;
+
+    using Triangle = std::array<Vector3d, s_Corners>;
+
+    const Vector3d apex{0, 0, s_QuadSize};
+    const Vector3d origin{0, 0, 0};
+    const Vector3d alongX{s_QuadSize, 0, 0};
+    const Vector3d alongY{0, s_QuadSize, 0};
+
+    //Each face counterclockwise seen from outside.
+    const std::vector<Triangle> tetrahedron = {{origin, alongY, alongX}, {origin, alongX, apex}, {origin, apex, alongY}, {alongX, alongY, apex}};
+
+    const auto CountOpen = [](const std::vector<Triangle>& triangles) {
+        CShadowProxyEdgeCounter counter;
+
+        for (const auto& triangle : triangles)
+            counter.AddTriangle(triangle[0], triangle[1], triangle[2]);
+
+        Vector3d first;
+        return counter.CountOpenEdges(first);
+    };
+
+    Require(CountOpen(tetrahedron) == 0, "a closed solid has no open edges");
+
+    auto doubled = tetrahedron;
+    doubled.insert(doubled.end(), tetrahedron.begin(), tetrahedron.end());
+    Require(CountOpen(doubled) == 0, "a solid with every face twice has no open edges");
+
+    //Two copies of one solid, as the generator makes of a thin brush from its two sides, the second with a face split
+    //about its centre: merging the faces that coincide leaves the first copy and the split face, whose outline runs
+    //the same way as the face it lies on.
+    constexpr double s_Thirds = 3;
+
+    const auto& [a, b, c] = tetrahedron.back();
+    const Vector3d centre{(a.x + b.x + c.x) / s_Thirds, (a.y + b.y + c.y) / s_Thirds, (a.z + b.z + c.z) / s_Thirds};
+
+    auto merged = tetrahedron;
+    merged.insert(merged.end(), {{a, b, centre}, {b, c, centre}, {c, a, centre}});
+    Require(CountOpen(merged) == 0, "merging the faces two copies of a solid share leaves it closed");
+
+    const std::vector<Triangle> opened(tetrahedron.begin() + 1, tetrahedron.end());
+    Require(CountOpen(opened) == s_TriangleEdges, "a removed face opens its edges");
+
+    const std::vector<Triangle> single = {tetrahedron.front(), tetrahedron.front()};
+    Require(CountOpen(single) == s_TriangleEdges, "a one-sided face counts each edge once however often it occurs");
+
+    std::vector<Triangle> reversed;
+
+    for (const auto& triangle : tetrahedron)
+        reversed.push_back({triangle[0], triangle[2], triangle[1]});
+
+    reversed.erase(reversed.begin());
+    reversed.push_back(tetrahedron.front());
+    Require(CountOpen(reversed) == s_TriangleEdges, "a face wound the wrong way opens its edges");
+}
+
+//Adopt checks the edited proxy and names it; an invalid one is refused with what is wrong.
+static void TestAdopt()
+{
+    const auto world   = MakeGroupsWorld();
+    auto       package = MakeRebuiltPackage(world);
+    const auto proxy   = package.at(s_ProxyPath);
+    const auto before  = ReadManifest(package)["shadowProxy"];
+
+    package[s_EditedPath] = proxy;
+
+    const auto adopted = RunCommand(package, ShadowProxyCommand::Adopt);
+    Require(adopted.summary.error == ConversionError::None && adopted.summary.outcome == ShadowProxyOutcome::Adopted && adopted.order == std::vector<std::string>{s_ManifestPath}, "a valid proxy is adopted");
+    Require(adopted.HasDiagnostic(DiagnosticCode::OpenShadowProxyEdges), "the edges of the one-sided floor beside the grate are reported");
+
+    const auto entry = json::parse(adopted.written.at(s_ManifestPath))["shadowProxy"];
+    Require(entry["model"] == s_EditedPath && entry["origin"] == "edited" && entry["proxySha256"] == Hash(proxy), "the entry names the edited proxy");
+    Require(entry["casterDigest"] == before["casterDigest"] && entry["worldModel"] == before["worldModel"], "the entry has the world model's digests");
+    Require(entry["generator"] == before["generator"] && entry["parameters"] == before["parameters"], "generator and parameters stay those of the proxy edited");
+
+    Apply(package, adopted);
+    Require(RunCommand(package, ShadowProxyCommand::Rebuild).summary.outcome == ShadowProxyOutcome::Restamped, "rebuild keeps an adopted proxy");
+
+    struct InvalidEdit
+    {
+        const char*                     szExpected;
+        std::function<void(json& gltf)> Edit;
+    };
+
+    const std::vector<InvalidEdit> edits = {
+        {"duplicate suffix", [](json& gltf) { gltf["nodes"][FindProxyNode(gltf, s_RootName)]["name"] = std::string(s_RootName) + ".001"; }},
+        {"root transform",
+         [](json& gltf) {
+             auto& root = gltf["nodes"][FindProxyNode(gltf, s_RootName)];
+             root.erase("rotation");
+             root.erase("scale");
+         }},
+        {"is not a group name", [](json& gltf) { gltf["nodes"][FindProxyNode(gltf, s_StaticName)]["name"] = std::string(s_StaticName) + ".001"; }},
+        {"is not a group name", [](json& gltf) { gltf["nodes"][FindProxyNode(gltf, s_BrushGroupName + std::to_string(s_DoorModel))]["name"] = s_BrushGroupName + std::string("0") + std::to_string(s_DoorModel); }},
+        {"no runtime brush model", [](json& gltf) { gltf["nodes"][FindProxyNode(gltf, s_BrushGroupName + std::to_string(s_DoorModel))]["name"] = s_BrushGroupName + std::to_string(s_PropModel); }},
+        {"appears twice",
+         [](json& gltf) {
+             gltf["nodes"].push_back({{"name", s_StaticName}});
+             gltf["nodes"][FindProxyNode(gltf, s_RootName)]["children"].push_back(gltf["nodes"].size() - 1);
+         }},
+        {"outside the groups",
+         [](json& gltf) {
+             gltf["nodes"].push_back({{"name", "camera"}, {"mesh", 0}});
+             gltf["nodes"][FindProxyNode(gltf, s_RootName)]["children"].push_back(gltf["nodes"].size() - 1);
+         }},
+        {"no material", [](json& gltf) { gltf["materials"][0]["name"] = std::string(s_GrateName) + ".001"; }},
+        {"alphaMode BLEND", [](json& gltf) { gltf["materials"][0]["alphaMode"] = s_BlendAlphaMode; }},
+    };
+
+    for (const auto& edit : edits)
+    {
+        auto invalid          = package;
+        invalid[s_EditedPath] = EditProxy(proxy, edit.Edit);
+
+        const auto run = RunCommand(invalid, ShadowProxyCommand::Adopt);
+
+        if (!run.MessageHas(edit.szExpected))
+            std::cerr << run.summary.szErrorMessage << '\n';
+
+        Require(run.summary.error == ConversionError::InvalidShadowProxy && run.MessageHas(edit.szExpected) && run.written.empty(), "an invalid proxy is refused with the reason");
+    }
+
+    auto text          = package;
+    text[s_EditedPath] = ToBytes(ParseGLB(proxy).gltf);
+    const auto notGLB  = RunCommand(text, ShadowProxyCommand::Adopt);
+    auto       missing = package;
+    missing.erase(s_EditedPath);
+    const auto notEdited = RunCommand(missing, ShadowProxyCommand::Adopt);
+    Require(notGLB.summary.error == ConversionError::InvalidShadowProxy && notEdited.summary.error == ConversionError::InvalidShadowProxy, "a proxy that is not a GLB, or none, is refused");
+}
+
+//Requests and packages that cannot be worked on fail before anything is written.
+static void TestPackageRequests()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    const auto package = MakePackage(world);
+
+    ShadowProxyRequestView escaping;
+    escaping.szManifestPath = "../map.manifest.json";
+
+    ShadowProxyRequestView negative;
+    negative.thickness = -1;
+
+    ShadowProxyRequestView reconcile;
+    reconcile.command = ShadowProxyCommand::Reconcile;
+
+    for (const auto& request : {escaping, negative, reconcile})
+    {
+        const auto run = RunCommand(package, request);
+        Require(run.summary.error == ConversionError::InvalidRequest && run.written.empty(), "an invalid request fails");
+    }
+
+    ShadowProxyRequestView noReader;
+    noReader.szManifestPath = s_ManifestPath;
+    Require(UpdateShadowProxy(noReader).error == ConversionError::InvalidRequest, "a request without a reader fails");
+
+    auto noManifest = package;
+    noManifest.erase(s_ManifestPath);
+
+    auto noWorld                = MakeManifest();
+    noWorld["graph"][0]["role"] = "sky";
+
+    Require(RunCommand(noManifest, ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a missing manifest fails");
+    Require(RunCommand(MakePackage(world, noWorld), ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a manifest without a world model fails");
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -1059,6 +1705,15 @@ int main(int argc, char** argv)
     TestMirroredEntity();
     TestSharedEdge();
     TestDeterminism();
+    TestRebuildGenerates();
+    TestRebuildParameters();
+    TestRebuildKeepsEditedProxy();
+    TestUnusableEntry();
+    TestExternalBuffers();
+    TestReconcile();
+    TestOpenEdges();
+    TestAdopt();
+    TestPackageRequests();
 
     std::cout << "UtilGoldSrcAssetConverter shadow proxy tests passed\n";
 

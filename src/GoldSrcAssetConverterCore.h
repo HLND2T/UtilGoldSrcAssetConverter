@@ -47,6 +47,9 @@ MDLConversionSummary ConvertMDL(const MDLConversionRequestView& request) noexcep
 
 //See IUtilGoldSrcAssetConverter::ComputeMDLCacheKey.
 MDLCacheKeySummary ComputeMDLCacheKey(const MDLConversionRequestView& request) noexcept;
+
+//See IUtilGoldSrcAssetConverter::UpdateShadowProxy.
+ShadowProxySummary UpdateShadowProxy(const ShadowProxyRequestView& request) noexcept;
 } // namespace GoldSrcAssetConverter
 
 #endif

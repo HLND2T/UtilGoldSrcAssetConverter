@@ -66,6 +66,18 @@ after it beside its game path: the last command writes `out/models/player/gign/g
 `out/models/player/gign/gign.manifest.json`. Every file is written beside its path and renamed over it, the manifest
 last.
 
+The shadow proxy of a converted map is generated again from its world model, after the world model was edited, or a
+proxy corrected by hand in `out/c1a0/c1a0.shadow.edited.glb` is checked and named in the manifest:
+
+```sh
+GoldSrcAssetConverterCLI --shadow-proxy rebuild out/c1a0.manifest.json
+GoldSrcAssetConverterCLI --shadow-proxy adopt out/c1a0.manifest.json
+```
+
+Neither command, nor converting the map again, replaces a proxy edited by hand: while its casters stay it is kept, and
+once they move the new proxy is written beside it as `out/c1a0/c1a0.shadow.generated.glb` (see "Rebuild and adopt" in
+`docs/ShadowProxy.md`).
+
 ## Building
 
 Requires CMake 3.20, Git and MSVC (Windows x86 or x64) or GCC (Linux x86 or x64, x86 with `g++-multilib` and

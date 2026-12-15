@@ -3106,6 +3106,9 @@ int main(int argc, char** argv)
     if (argc > 1)
         TestOutputDirectory() = argv[1];
 
+    //The test map as a file, which tests/shadow_proxy_cli.py converts with the command line tool.
+    WriteOutput("converter_test.bsp", MakeConverterTestBSP());
+
     TestWorldGeometry();
     TestTriangleWinding();
     TestZeroAreaTriangles();

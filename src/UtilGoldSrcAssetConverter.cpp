@@ -24,6 +24,11 @@ public:
     {
         return GoldSrcAssetConverter::ComputeMDLCacheKey(request);
     }
+
+    ShadowProxySummary UpdateShadowProxy(const ShadowProxyRequestView& request) noexcept override
+    {
+        return GoldSrcAssetConverter::UpdateShadowProxy(request);
+    }
 };
 
 EXPOSE_SINGLE_INTERFACE(CUtilGoldSrcAssetConverter, IUtilGoldSrcAssetConverter, UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION);

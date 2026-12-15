@@ -2,8 +2,9 @@
 
 Status: this document is the contract of the shadow proxy of a converted map. From ConverterVersion 23 every map
 conversion generates the proxy and its report and writes the manifest entry (see "Generation"), unless
-`BSPConversionOptions::bExportShadowProxy` is off. The `rebuild` and `adopt` commands are planned (#2450 of
-HLND2T-DiligentGraphics), and "Rebuild and adopt" says what they will do.
+`BSPConversionOptions::bExportShadowProxy` is off. From `UtilGoldSrcAssetConverterAPI_013`,
+`IUtilGoldSrcAssetConverter::UpdateShadowProxy` and the command-line tool's `--shadow-proxy rebuild|adopt` carry out
+"Rebuild and adopt".
 
 A map's faces are the boundaries between empty and solid space, one sided and without thickness. The faces of brushes
 against the sky or the outside of the map are removed when the map is compiled, so the outer side of a roof or of an
@@ -52,7 +53,7 @@ not read by renderers.
 | `proxySha256` | tools | the SHA-256 of the proxy's file when the entry was written |
 | `casterDigest` | tools | the digest of the world's casters when the entry was written (see "Staleness") |
 | `generator` | nobody | the generator that wrote the proxy, for people |
-| `parameters` | nobody | the generator's parameters, for people: `thickness` and `chunkSize` in GoldSrc units |
+| `parameters` | `rebuild` | the generator's parameters: `thickness` and `chunkSize` in GoldSrc units, which `rebuild` keeps unless it is given others |
 
 Digests are 64 hexadecimal digits, written in lowercase and compared ignoring case. The manifest keeps schema 2: a
 reader that does not know `shadowProxy` ignores it, and scene loaders such as the RTXPT path tracer never load the
@@ -247,18 +248,49 @@ extras can change without changing the digest, and so can the order of nodes or 
 
 ## Rebuild and adopt
 
-These are the planned tool commands; both work on a converted package and leave the world model alone.
+Both commands work on a converted package, through its manifest, and leave the world model alone. The world model is
+the model of the manifest's graph node whose `role` is `"world"`; it is read with the buffers it keeps in other files
+(a `.gltf` exported with a separate `.bin`), whose `uri` is resolved relative to it and must stay in the package, and
+without its images. A manifest that cannot be read, or a world model or buffer that is missing, fails with
+`InvalidPackage` and writes nothing.
 
-- `rebuild` generates a proxy from the world model as it is now and compares the entry in the manifest:
-  - no entry, or an entry with `origin` `"generated"` whose proxy still has `proxySha256`: the generated proxy and a
-    new entry are written;
-  - an edited proxy (`origin` `"edited"`, or a proxy that no longer has `proxySha256`) whose `casterDigest` still
-    matches: only `worldModel` is written again, the proxy is kept;
-  - an edited proxy whose casters moved: the new proxy goes to `<resource>.shadow.generated.glb` with the report, and
-    the manifest is left as it is; the renderer finds the edited proxy stale until a person merges the two and adopts
-    the result.
-- `adopt` checks an edited proxy (`<resource>.shadow.edited.glb`) against "The proxy document" and the world model,
-  and writes an entry with `origin` `"edited"`, its `proxySha256`, the world model's digests and `casterDigest`.
-- A conversion writes the manifest again. The command-line tool reads the previous entry first, and applies the
-  `rebuild` rules to an edited proxy afterwards, so that converting a map again does not drop a correction made by
-  hand.
+The previous entry is the manifest's `shadowProxy` before the command:
+
+- none, an entry that is not valid (another `schemaVersion`, a `model` that is not a path of the package, an unknown
+  `origin`), or one whose proxy cannot be read: there is no proxy to keep, and the last two are reported
+  (`UnusableShadowProxyEntry`);
+- `origin` `"generated"` and the proxy still has `proxySha256`: a generated proxy, which is replaced;
+- `origin` `"edited"`, or a proxy that no longer has `proxySha256`: an edited proxy, which is kept.
+
+`rebuild` generates a proxy from the world model as it is now, with the parameters given, else those of the previous
+entry, else the conversion's defaults, and applies the rules:
+
+- no proxy to keep, or a generated one: the proxy goes to `<resource>.shadow.glb`, its report beside it, and the
+  manifest gets its entry;
+- an edited proxy whose `casterDigest` (same version and digest) is the new proxy's: only `worldModel` is written again,
+  in the manifest; the proxy is kept and the renderer uses it again;
+- an edited proxy whose casters moved: the new proxy goes to `<resource>.shadow.generated.glb` with the report, and the
+  manifest keeps the edited proxy's entry, reported (`StaleShadowProxy`); the renderer finds the edited proxy stale
+  until a person merges the two and adopts the result. An edited proxy that is itself
+  `<resource>.shadow.generated.glb` fails the command (`InvalidPackage`) rather than be replaced.
+
+The manifest is written last, as JSON indented by two spaces, as a conversion writes it.
+
+`adopt` reads `<resource>.shadow.edited.glb` beside the world model and checks it against "The proxy document" and the
+world model: a GLB that references no other file, the single root `BSP_Root` with the world model's root transform for
+the manifest's `unitScale`, group names that are `ShadowProxy_Static` or `ShadowProxy_Model_<N>` of a runtime brush
+model, each once, meshes only under the groups, primitives of indexed triangles with a float `POSITION` with `min` and
+`max`, and materials that are none, `OPAQUE`, or `MASK` with a float `TEXCOORD_0` and the name of exactly one world
+material. A name with Blender's `.001` suffix is reported as such. Any problem fails the command
+(`InvalidShadowProxy`) and names what is wrong. Edges of a group's opaque casters that a triangle bounds and none bounds
+the other way, between positions with the same coordinates, are reported for a person to check (`OpenShadowProxyEdges`,
+information): the faces the generator keeps one-sided have them too. How often an edge occurs does not matter, so the
+faces where the solids of a thin brush coincide, which Blender merges on import, do not open it. A valid proxy gets an entry with `origin` `"edited"`, its `proxySha256`, the world model's digests and
+`casterDigest`, and the `generator` and `parameters` of the previous entry, which name the proxy the edit started
+from.
+
+A conversion writes the manifest again, and depends on nothing but its request. The command-line tool holds back the
+proxy, the report and the manifest a conversion writes and passes them to `UpdateShadowProxy`'s `Reconcile`, which
+applies the `rebuild` rules to them against the package's previous manifest before writing them, so that converting a
+map again does not drop a correction made by hand. A conversion without a proxy writes its manifest without an entry,
+and reports an edited proxy it no longer names.

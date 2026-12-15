@@ -178,7 +178,8 @@ unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVer
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
 leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
 gives every material a name no other material has; its interface is `UtilGoldSrcAssetConverterAPI_012`, whose
-options add the shadow proxy's.
+options add the shadow proxy's. `UtilGoldSrcAssetConverterAPI_013` adds `UpdateShadowProxy` (see "Shadow proxy") and
+leaves the conversion's output and versions as they are.
 
 ## Environment light
 
@@ -405,6 +406,13 @@ CLI equivalents are `--no-shadow-proxy`, `--shadow-proxy-thickness <units>` and 
 A world model the generator cannot read back, which the converter never writes, fails the conversion with
 `InternalError`.
 
+`IUtilGoldSrcAssetConverter::UpdateShadowProxy` works on a converted package through a file reader and an output sink:
+`Rebuild` generates the proxy again from the world model as it is now, `Adopt` names a proxy corrected by hand, and
+`Reconcile` applies the rebuild rules to the files of a new conversion, which the caller holds back until then, so that
+converting a map again keeps a proxy edited by hand. A conversion itself never reads the package it replaces: its
+output depends only on its request. The rules are in "Rebuild and adopt" of [ShadowProxy.md](ShadowProxy.md); the CLI
+runs them with `--shadow-proxy rebuild|adopt <manifest>`, and reconciles every map it converts.
+
 ## Output layout
 
 Every path the output sink receives is relative to its root, in this order:
@@ -610,13 +618,16 @@ ctest --test-dir build -C Debug --output-on-failure
 - `UtilGoldSrcAssetConverter.BSP` converts a generated test BSP in every configuration and checks the documents with
   an independent GLB reader and tinygltf.
 - `UtilGoldSrcAssetConverter.ShadowProxy` generates shadow proxies from small world models written in code and
-  checks their solids, the report and `casterDigest`.
+  checks their solids, the report and `casterDigest`, and runs `UpdateShadowProxy` on packages held in memory: rebuild,
+  the rules that keep an edited proxy, external buffers, reconcile and the checks of adopt.
 - `UtilGoldSrcAssetConverter.DLL` loads the built DLL, resolves the interface through `CreateInterface` and converts
-  through caller-implemented sinks only.
+  through caller-implemented sinks only; a rebuild of the converted package gives the conversion's proxy again.
 - `UtilGoldSrcAssetConverter.GLTFValidator` (`UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`, needs node and npm) runs
   the Khronos glTF-Validator on every output and fails on any error. `UtilGoldSrcAssetConverter.ShadowProxyDigest`
   (same option, needs Python) computes `casterDigest` again from [ShadowProxy.md](ShadowProxy.md) alone on the world
   models the shadow proxy tests write, and fails when it differs from the converter's.
+  `UtilGoldSrcAssetConverter.ShadowProxyCLI` (same option) converts the test map with the command line tool, then
+  rebuilds, edits, converts again, adopts and converts again, checking what each step keeps.
 - `UtilGoldSrcAssetConverter.DiligentLoader` (when `DILIGENT_INCLUDE_DIRS`, `DILIGENT_LIBRARY_DIRS` and
   `DILIGENT_LIBRARIES` name the prebuilt DiligentEngine) loads every output with `GLTF::Model` without a device.
 

@@ -128,7 +128,11 @@ enum class ConversionError : std::uint32_t
     OutputFailed,
     InternalError,
     //The studio model or its texture model failed validation, or its bones cannot be chained.
-    InvalidMDL
+    InvalidMDL,
+    //The manifest, its world model or one of the world model's buffers is missing or is not a converted map's.
+    InvalidPackage,
+    //The proxy adopt checks is missing or is not a valid proxy of the world model (docs/ShadowProxy.md).
+    InvalidShadowProxy
 };
 
 enum class DiagnosticSeverity : std::uint32_t
@@ -174,7 +178,15 @@ enum class DiagnosticCode : std::uint32_t
     //none.
     UnsupportedMaterialImage,
     //A "Packed_" texture whose image does not divide into its columns: it is converted as a texture of one image.
-    InvalidPackedTexture
+    InvalidPackedTexture,
+    //The manifest's shadowProxy entry is not valid or names a proxy that cannot be read: it is replaced as if there were
+    //none.
+    UnusableShadowProxyEntry,
+    //A proxy edited by hand is kept although its casters moved: the renderer finds it stale until it is merged with the
+    //new proxy and adopted again.
+    StaleShadowProxy,
+    //The opaque casters of a proxy being adopted have edges that no triangle bounds the other way: their solid is open there.
+    OpenShadowProxyEdges
 };
 
 //szMessage is borrowed for the duration of the sink call.
@@ -446,6 +458,76 @@ struct MDLCacheKeySummary
 static_assert(GoldSrcRender::IsABIStable<MDLConversionOptions> && GoldSrcRender::IsABIStable<MDLConversionRequestView>);
 static_assert(GoldSrcRender::IsABIStable<MDLConversionStatistics> && GoldSrcRender::IsABIStable<MDLConversionSummary>);
 static_assert(GoldSrcRender::IsABIStable<MDLCacheKeySummary>);
+
+//What IUtilGoldSrcAssetConverter::UpdateShadowProxy does with a converted map's package (docs/ShadowProxy.md, "Rebuild
+//and adopt").
+enum class ShadowProxyCommand : std::uint32_t
+{
+    //Generates the proxy from the world model as it is now and applies the rebuild rules to the manifest's entry.
+    Rebuild,
+    //Checks the proxy <resource>.shadow.edited.glb beside the world model and names it in the manifest as edited.
+    Adopt,
+    //Applies the rebuild rules to the files of a conversion that replaces the package, given in the request, so that
+    //converting a map again keeps a proxy edited by hand.
+    Reconcile
+};
+
+//What UpdateShadowProxy left in the package. None: no proxy is named, as after a conversion without one. Generated: the
+//generated proxy and its entry were written. Restamped: an edited proxy is kept, its entry naming the world model as it
+//is now, since its casters did not move. Diverged: an edited proxy is kept although its casters moved, and the new proxy
+//was written beside it as <resource>.shadow.generated.glb. Adopted: the edited proxy is named.
+enum class ShadowProxyOutcome : std::uint32_t
+{
+    None,
+    Generated,
+    Restamped,
+    Diverged,
+    Adopted
+};
+
+//Everything is borrowed for the call. szManifestPath, required, is the render manifest's path, such as
+//"c1a0.manifest.json"; pFileReader, required, reads it and the package's files by their paths relative to the same root,
+//the manifest's directory joined to the paths the manifest gives, with '/' separators. pOutputSink, required, receives
+//the files written at those paths, the manifest last. pDiagnosticSink may be null. szManifestPath is null-terminated
+//UTF-8 of at most MaxConversionStringLength bytes, with the components of a relative path.
+//Rebuild takes thickness and chunkSize as BSPConversionOptions::shadowProxyThickness and shadowProxyChunkSize; 0 takes
+//those of the manifest's entry, and BSPConversionOptions' defaults without one.
+//Reconcile takes the conversion's files, which the caller has not written yet: the manifest it replaces
+//(pPreviousManifest, null when there was none) and those it wrote (pConvertedManifest, and pGeneratedProxy and
+//pGeneratedReport when the conversion generated a proxy); szManifestPath is the converted manifest's path, and
+//pFileReader still reads the package as it was.
+struct ShadowProxyRequestView
+{
+    ShadowProxyCommand     command{ShadowProxyCommand::Rebuild};
+    const char*            szManifestPath{};
+    IConversionFileReader* pFileReader{};
+    float                  thickness{};
+    float                  chunkSize{};
+    const std::uint8_t*    pPreviousManifest{};
+    std::uint64_t          previousManifestBytes{};
+    const std::uint8_t*    pConvertedManifest{};
+    std::uint64_t          convertedManifestBytes{};
+    const std::uint8_t*    pGeneratedProxy{};
+    std::uint64_t          generatedProxyBytes{};
+    const std::uint8_t*    pGeneratedReport{};
+    std::uint64_t          generatedReportBytes{};
+    IConversionOutputSink* pOutputSink{};
+    IDiagnosticSink*       pDiagnosticSink{};
+};
+
+//error is ConversionError::None on success, when every file has been written to the output sink; szErrorMessage and
+//warningCount as BSPConversionSummary has them. szCasterDigest is the casterDigest of the world model's casters when
+//the command read them (Rebuild and Adopt) or the conversion gave them (Reconcile), empty otherwise.
+struct ShadowProxySummary
+{
+    ConversionError    error{ConversionError::None};
+    char               szErrorMessage[ErrorMessageCapacity]{};
+    std::uint32_t      warningCount{};
+    ShadowProxyOutcome outcome{ShadowProxyOutcome::None};
+    char               szCasterDigest[SHA256HexCapacity]{};
+};
+
+static_assert(GoldSrcRender::IsABIStable<ShadowProxyRequestView> && GoldSrcRender::IsABIStable<ShadowProxySummary>);
 } // namespace GoldSrcAssetConverter
 
 //Stateless: conversions may run on several threads at once, each calling back on its own thread.
@@ -471,8 +553,12 @@ public:
     //ConvertMDL on what only building the package finds, such as a vertex that is not finite. Callers use it to find
     //a package converted before (see "Cache key" in docs/MDLConversion.md).
     virtual GoldSrcAssetConverter::MDLCacheKeySummary ComputeMDLCacheKey(const GoldSrcAssetConverter::MDLConversionRequestView& request) noexcept = 0;
+
+    //Rebuilds or adopts the shadow proxy of a converted map's package, or reconciles a new conversion with the proxy the
+    //package had, leaving the world model alone (see ShadowProxyCommand and docs/ShadowProxy.md, "Rebuild and adopt").
+    virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_012"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_013"
 
 #endif

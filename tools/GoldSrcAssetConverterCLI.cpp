@@ -11,6 +11,9 @@
 //                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>]
+//  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
+//                           [--shadow-proxy-chunk-size <units>]
+//  GoldSrcAssetConverterCLI --shadow-proxy adopt <manifest>
 //
 //Without -basedir, <map> and the WAD files are paths of the local file system. With -basedir, the tool loads
 //filesystem_stdio.dll from beside the executable and mounts the game's search paths as the engine does (see
@@ -29,6 +32,12 @@
 //file <model>_external.txt beside it is converted with the images it names, read through the game's search paths, or
 //for a local file from the game directory that holds its models directory. Only -o, --scale and the file system
 //options apply to models.
+//
+//--shadow-proxy rebuilds the shadow proxy of a converted map from its world model as it is now, or adopts the proxy
+//<resource>/<resource>.shadow.edited.glb corrected by hand (docs/ShadowProxy.md, "Rebuild and adopt"); rebuild keeps
+//the thickness and chunk size the manifest's entry records unless they are given. Converting a map again applies the
+//rebuild rules to the proxy the package had, so that a proxy edited by hand is kept: the conversion's proxy, report and
+//manifest are held back until the converter has compared them with the package.
 //
 //Every file is written beside its final path, then renamed over it, so a reader never sees a partly written file; the
 //manifest, written last, is replaced only once the asset it names is in place.
@@ -97,6 +106,15 @@ static const char     s_TextureModelSuffix[]     = "T";
 static const char     s_MaterialFileSuffix[]     = "_external.txt";
 static const char     s_ModelDirectory[]         = "models";
 static const char     s_TemporaryFileExtension[] = ".tmp";
+
+//The files of a conversion the shadow proxy rules decide on (docs/ShadowProxy.md, "Files").
+static const char s_ShadowProxyExtension[]       = ".shadow.glb";
+static const char s_ShadowProxyReportExtension[] = ".shadow.report.json";
+static const char s_ManifestExtension[]          = ".manifest.json";
+
+//The commands of --shadow-proxy.
+static const char s_RebuildCommand[] = "rebuild";
+static const char s_AdoptCommand[]   = "adopt";
 
 //Options of map conversions, which a model conversion refuses.
 static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--svengine", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
@@ -356,6 +374,8 @@ static void PrintUsage(std::ostream& stream)
               "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
+              "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
+              "       GoldSrcAssetConverterCLI --shadow-proxy adopt <manifest>\n"
               "  --blueshift, --svengine: the map is a Blue Shift map (entity and plane lumps swapped) or a Sven Co-op map (SvEngine's\n"
               "      wider face extents and water bounds); GoldSrc otherwise\n"
               "  --source-model: the game path of a local model outside a models directory, which names its outputs\n"
@@ -370,7 +390,10 @@ static void PrintUsage(std::ostream& stream)
               "  --area-lights-per-group <1-64>: rectangle budget per emitter (default 16)\n"
               "  --no-shadow-proxy: write neither the shadow proxy nor its report, and no shadowProxy manifest entry\n"
               "  --shadow-proxy-thickness <units>: depth of the proxy's solids behind one-sided casters, above 0 (default 8)\n"
-              "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024)\n";
+              "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024)\n"
+              "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
+              "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
+              "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
 }
 
 //Reports a malformed command line.
@@ -929,6 +952,202 @@ public:
     }
 };
 
+static bool EndsWith(std::string_view text, std::string_view suffix)
+{
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+//Reads the files of a package by their paths relative to its manifest's directory, as UpdateShadowProxy asks for them.
+class CPackageFileReader final : public IConversionFileReader
+{
+public:
+    explicit CPackageFileReader(std::filesystem::path directory) :
+        m_Directory(std::move(directory))
+    {
+    }
+
+    bool ReadFile(const char* szPath, const std::uint8_t** ppData, std::uint64_t* pBytes) noexcept override
+    {
+        try
+        {
+            const bool bRead = ReadLocalFile(m_Directory / std::filesystem::u8path(szPath), m_Bytes);
+
+            *ppData = m_Bytes.data();
+            *pBytes = m_Bytes.size();
+
+            return bRead;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+private:
+    std::filesystem::path     m_Directory;
+    std::vector<std::uint8_t> m_Bytes;
+};
+
+//A file of a conversion held back: its path and bytes, once written.
+struct HeldFile
+{
+    bool                      bHeld{};
+    std::string               path;
+    std::vector<std::uint8_t> bytes;
+};
+
+//Holds back the files of a map conversion the shadow proxy rules decide on, the proxy, its report and the manifest,
+//and passes every other file on: the package keeps its manifest and proxy until UpdateShadowProxy has read them.
+class CShadowProxyHoldingSink final : public IConversionOutputSink
+{
+public:
+    explicit CShadowProxyHoldingSink(IConversionOutputSink& output) :
+        m_Output(output)
+    {
+    }
+
+    bool WriteFile(const char* szRelativePath, const std::uint8_t* pData, std::uint64_t bytes) noexcept override
+    {
+        try
+        {
+            auto* pHeld = FindHeldFile(szRelativePath);
+
+            if (!pHeld)
+                return m_Output.WriteFile(szRelativePath, pData, bytes);
+
+            pHeld->bHeld = true;
+            pHeld->path  = szRelativePath;
+            pHeld->bytes.assign(pData, pData + bytes);
+
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    const HeldFile& GetProxy() const
+    {
+        return m_Proxy;
+    }
+
+    const HeldFile& GetReport() const
+    {
+        return m_Report;
+    }
+
+    const HeldFile& GetManifest() const
+    {
+        return m_Manifest;
+    }
+
+private:
+    HeldFile* FindHeldFile(std::string_view path)
+    {
+        if (EndsWith(path, s_ShadowProxyExtension))
+            return &m_Proxy;
+
+        if (EndsWith(path, s_ShadowProxyReportExtension))
+            return &m_Report;
+
+        return EndsWith(path, s_ManifestExtension) ? &m_Manifest : nullptr;
+    }
+
+    IConversionOutputSink& m_Output;
+    HeldFile               m_Proxy;
+    HeldFile               m_Report;
+    HeldFile               m_Manifest;
+};
+
+static const char* GetShadowProxyOutcomeName(ShadowProxyOutcome outcome)
+{
+    switch (outcome)
+    {
+        case ShadowProxyOutcome::Generated:
+            return "generated";
+        case ShadowProxyOutcome::Restamped:
+            return "edited proxy kept, stamped with the world model";
+        case ShadowProxyOutcome::Diverged:
+            return "edited proxy kept but stale, new proxy written beside it";
+        case ShadowProxyOutcome::Adopted:
+            return "edited proxy adopted";
+        case ShadowProxyOutcome::None:
+            break;
+    }
+
+    return "none";
+}
+
+//Writes the files a map conversion held back into the output directory as the rebuild rules decide, against the
+//package as it still is. False with a message on stderr when they cannot be written.
+static bool ReconcileShadowProxy(IUtilGoldSrcAssetConverter* pConverter, const std::filesystem::path& outputDirectory, const CShadowProxyHoldingSink& held, IConversionOutputSink& outputSink, IDiagnosticSink& diagnosticSink, ShadowProxySummary& summary)
+{
+    const auto& manifest = held.GetManifest();
+    const auto& proxy    = held.GetProxy();
+    const auto& report   = held.GetReport();
+
+    std::vector<std::uint8_t> previous;
+    const bool                bPrevious = ReadLocalFile(outputDirectory / std::filesystem::u8path(manifest.path), previous);
+    CPackageFileReader        reader(outputDirectory);
+
+    ShadowProxyRequestView request;
+    request.command                = ShadowProxyCommand::Reconcile;
+    request.szManifestPath         = manifest.path.c_str();
+    request.pFileReader            = &reader;
+    request.pPreviousManifest      = bPrevious ? previous.data() : nullptr;
+    request.previousManifestBytes  = bPrevious ? previous.size() : 0;
+    request.pConvertedManifest     = manifest.bytes.data();
+    request.convertedManifestBytes = manifest.bytes.size();
+    request.pGeneratedProxy        = proxy.bHeld ? proxy.bytes.data() : nullptr;
+    request.generatedProxyBytes    = proxy.bytes.size();
+    request.pGeneratedReport       = report.bHeld ? report.bytes.data() : nullptr;
+    request.generatedReportBytes   = report.bytes.size();
+    request.pOutputSink            = &outputSink;
+    request.pDiagnosticSink        = &diagnosticSink;
+
+    summary = pConverter->UpdateShadowProxy(request);
+
+    if (summary.error != ConversionError::None)
+        std::cerr << "the shadow proxy rules could not be applied: " << summary.szErrorMessage << '\n';
+
+    return summary.error == ConversionError::None;
+}
+
+//Rebuilds or adopts the shadow proxy of the package whose manifest is manifestPath, in place.
+static int UpdatePackageShadowProxy(IUtilGoldSrcAssetConverter* pConverter, ShadowProxyCommand command, const std::filesystem::path& manifestPath, float thickness, float chunkSize)
+{
+    const auto directory    = manifestPath.has_parent_path() ? manifestPath.parent_path() : std::filesystem::path(".");
+    const auto manifestName = manifestPath.filename().u8string();
+
+    CPackageFileReader     reader(directory);
+    CDirectoryOutputSink   outputSink(directory);
+    CConsoleDiagnosticSink diagnosticSink;
+
+    ShadowProxyRequestView request;
+    request.command         = command;
+    request.szManifestPath  = manifestName.c_str();
+    request.pFileReader     = &reader;
+    request.thickness       = thickness;
+    request.chunkSize       = chunkSize;
+    request.pOutputSink     = &outputSink;
+    request.pDiagnosticSink = &diagnosticSink;
+
+    const auto summary = pConverter->UpdateShadowProxy(request);
+
+    if (summary.error != ConversionError::None)
+    {
+        std::cerr << "shadow proxy " << (command == ShadowProxyCommand::Adopt ? s_AdoptCommand : s_RebuildCommand) << " failed: " << summary.szErrorMessage << '\n';
+        return EXIT_FAILURE;
+    }
+
+    std::cout << manifestPath.string() << '\n'
+              << "  shadow proxy " << GetShadowProxyOutcomeName(summary.outcome) << ", caster digest " << summary.szCasterDigest << '\n'
+              << "  warnings " << summary.warningCount << '\n';
+
+    return EXIT_SUCCESS;
+}
+
 //Reads the images a model's material file names: through the game's file system, or from a local game directory, whose
 //file names are found whatever their case. Without either, it has no files.
 class CGameFileReader final : public IConversionFileReader
@@ -1116,6 +1335,11 @@ int main(int argc, char** argv)
     std::string                        sourceModelPath;
     bool                               bMapOptions{};
     BSPConversionRequestView           request;
+    std::string                        shadowProxyCommand;
+    bool                               bConversionOptions{};
+    bool                               bShadowProxyParameters{};
+    float                              shadowProxyThickness{};
+    float                              shadowProxyChunkSize{};
 
     for (int i = 1; i < argc; ++i)
     {
@@ -1131,7 +1355,17 @@ int main(int argc, char** argv)
         if (std::find(std::begin(s_MapOptions), std::end(s_MapOptions), argument) != std::end(s_MapOptions))
             bMapOptions = true;
 
-        if (argument == "-o" && bValue)
+        //--shadow-proxy takes the shadow proxy parameters only.
+        const bool bShadowProxyParameter = argument == "--shadow-proxy-thickness" || argument == "--shadow-proxy-chunk-size";
+
+        if (bShadowProxyParameter)
+            bShadowProxyParameters = true;
+        else if (argument[0] == '-' && argument != "--shadow-proxy")
+            bConversionOptions = true;
+
+        if (argument == "--shadow-proxy" && bValue && shadowProxyCommand.empty())
+            shadowProxyCommand = argv[++i];
+        else if (argument == "-o" && bValue)
             outputDirectory = argv[++i];
         else if (argument == "-basedir" && bValue)
             baseDirectory = argv[++i];
@@ -1197,6 +1431,7 @@ int main(int argc, char** argv)
             }
 
             request.options.shadowProxyThickness = thickness;
+            shadowProxyThickness                 = thickness;
         }
         else if (argument == "--shadow-proxy-chunk-size" && bValue)
         {
@@ -1210,6 +1445,7 @@ int main(int argc, char** argv)
             }
 
             request.options.shadowProxyChunkSize = chunkSize;
+            shadowProxyChunkSize                 = chunkSize;
         }
         else if (argument == "--area-lights-per-group" && bValue)
         {
@@ -1264,6 +1500,24 @@ int main(int argc, char** argv)
 
     if (input.empty())
         return Usage();
+
+    if (!shadowProxyCommand.empty())
+    {
+        const bool bRebuild = shadowProxyCommand == s_RebuildCommand;
+        const bool bAdopt   = shadowProxyCommand == s_AdoptCommand;
+
+        if ((!bRebuild && !bAdopt) || bConversionOptions || (bAdopt && bShadowProxyParameters))
+            return Usage();
+
+        auto* pConverter = LoadConverter();
+
+        if (!pConverter)
+            return EXIT_FAILURE;
+
+        const auto command = bAdopt ? ShadowProxyCommand::Adopt : ShadowProxyCommand::Rebuild;
+
+        return UpdatePackageShadowProxy(pConverter, command, std::filesystem::u8path(input), shadowProxyThickness, shadowProxyChunkSize);
+    }
 
     const bool bModel = IsModelPath(input);
 
@@ -1344,9 +1598,10 @@ int main(int argc, char** argv)
     const auto sourcePath   = std::filesystem::u8path(mapPath).generic_u8string();
 
     //The converter puts the asset into a directory named after the resource, and the manifest beside it.
-    CWADTextureResolver    resolver(pConverter, wads, pFileSystem);
-    CDirectoryOutputSink   outputSink(outputDirectory);
-    CConsoleDiagnosticSink diagnosticSink;
+    CWADTextureResolver     resolver(pConverter, wads, pFileSystem);
+    CDirectoryOutputSink    outputSink(outputDirectory);
+    CShadowProxyHoldingSink holdingSink(outputSink);
+    CConsoleDiagnosticSink  diagnosticSink;
 
     request.asset.szIdentifier = identifier.c_str();
     request.asset.pFile        = file.data();
@@ -1354,7 +1609,7 @@ int main(int argc, char** argv)
     request.pTextureResolver   = &resolver;
     request.szResourceName     = resourceName.c_str();
     request.szSourcePath       = sourcePath.c_str();
-    request.pOutputSink        = &outputSink;
+    request.pOutputSink        = &holdingSink;
     request.pDiagnosticSink    = &diagnosticSink;
 
     const auto summary = pConverter->ConvertBSP(request);
@@ -1364,6 +1619,11 @@ int main(int argc, char** argv)
         std::cerr << "conversion failed: " << summary.szErrorMessage << '\n';
         return EXIT_FAILURE;
     }
+
+    ShadowProxySummary shadowProxy;
+
+    if (!ReconcileShadowProxy(pConverter, outputDirectory, holdingSink, outputSink, diagnosticSink, shadowProxy))
+        return EXIT_FAILURE;
 
     const auto& statistics = summary.statistics;
 
@@ -1376,7 +1636,8 @@ int main(int argc, char** argv)
               << "  meshes " << statistics.meshCount << ", materials " << statistics.materialCount << ", textures " << statistics.textureCount << " (" << statistics.missingTextureCount
               << " missing), lightmap pages " << statistics.lightmapPageCount << ", lightmap layers " << statistics.lightmapCount << '\n'
               << "  visibility bytes " << statistics.visibilityDataBytes << ", collision bytes " << statistics.collisionDataBytes << '\n'
-              << "  warnings " << summary.warningCount << ", cache key " << summary.szCacheKey << '\n';
+              << "  shadow proxy " << GetShadowProxyOutcomeName(shadowProxy.outcome) << '\n'
+              << "  warnings " << summary.warningCount + shadowProxy.warningCount << ", cache key " << summary.szCacheKey << '\n';
 
     return EXIT_SUCCESS;
 }
