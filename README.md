@@ -59,7 +59,8 @@ GoldSrcAssetConverterCLI models/player/gign/gign.mdl -basedir "D:/Half-Life" -ga
 ```
 
 Each map goes into a directory named after it, with its render manifest beside it: the first command writes
-`out/c1a0/c1a0.glb` and `out/c1a0.manifest.json`, and with `--gltf --external-textures` `out/c1a0/c1a0.gltf` and the
+`out/c1a0/c1a0.glb`, its shadow proxy `out/c1a0/c1a0.shadow.glb` with the report `out/c1a0/c1a0.shadow.report.json`,
+and `out/c1a0.manifest.json`, and with `--gltf --external-textures` `out/c1a0/c1a0.gltf` and the
 images in `out/c1a0/textures/` (see "Output layout" in `docs/BSPConversion.md`). A model goes into a directory named
 after it beside its game path: the last command writes `out/models/player/gign/gign/gign.glb` and
 `out/models/player/gign/gign.manifest.json`. Every file is written beside its path and renamed over it, the manifest

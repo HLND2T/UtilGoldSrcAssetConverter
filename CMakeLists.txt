@@ -137,6 +137,9 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/MDLMaterialFile.cpp
   src/PNGEncoder.cpp
   src/SHA256.cpp
+  src/ShadowProxyCasters.cpp
+  src/ShadowProxyGenerator.cpp
+  src/ShadowProxyTriangleTree.cpp
   src/TinyGLTF.cpp)
 target_compile_features(UtilGoldSrcAssetConverterCore PUBLIC cxx_std_17)
 target_include_directories(UtilGoldSrcAssetConverterCore
@@ -205,6 +208,16 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   endif()
   add_test(NAME UtilGoldSrcAssetConverter.MDL COMMAND UtilGoldSrcAssetConverterMDLTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
   set_tests_properties(UtilGoldSrcAssetConverter.MDL PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
+
+  add_executable(UtilGoldSrcAssetConverterShadowProxyTests tests/ShadowProxyTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterShadowProxyTests PRIVATE UtilGoldSrcAssetConverterCore)
+  target_include_directories(UtilGoldSrcAssetConverterShadowProxyTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterShadowProxyTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.ShadowProxy COMMAND UtilGoldSrcAssetConverterShadowProxyTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
+  set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxy PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
 
   # The DLL through its published interface only, loaded from the path given.
   add_executable(UtilGoldSrcAssetConverterDllTests

@@ -22,6 +22,9 @@ namespace GoldSrcAssetConverter
 //The largest BSPConversionOptions::environmentLightAngularSizeDegrees: a sun disk that covers a hemisphere.
 constexpr float MaxEnvironmentLightAngularSizeDegrees = 180.0f;
 
+//The smallest BSPConversionOptions::shadowProxyChunkSize, in GoldSrc units.
+constexpr float MinShadowProxyChunkSize = 1.0f;
+
 enum class OutputFormat : std::uint32_t
 {
     //A .gltf JSON document whose binary buffer is embedded as a data URI.
@@ -103,6 +106,15 @@ struct BSPConversionOptions
     //directional light child as extras.goldsrc.angularSize. Zero requests the hard-shadow limit. Renderers that
     //understand this metadata distribute the same illuminance over the sun disk; node scale does not affect it.
     float environmentLightAngularSizeDegrees{2.0f};
+
+    //Write the shadow proxy <resource>/<resource>.shadow.glb, geometry that only casts shadows, with its report
+    //<resource>/<resource>.shadow.report.json, and name it in the render manifest's shadowProxy entry
+    //(docs/ShadowProxy.md). The opaque casters become closed solids reaching shadowProxyThickness GoldSrc units behind
+    //their faces, less where another face is nearer; finite and above 0. The static set is split into chunks of about
+    //shadowProxyChunkSize units; finite and at least MinShadowProxyChunkSize.
+    bool  bExportShadowProxy{true};
+    float shadowProxyThickness{8.0f};
+    float shadowProxyChunkSize{1024.0f};
 };
 
 enum class ConversionError : std::uint32_t
@@ -234,8 +246,9 @@ public:
 //Receives the converted files, on the converting thread, with paths relative to the sink's root. A map: the asset itself
 //first, <resource>/<resource>.glb or .gltf, then its external images under <resource>/textures/, the sky's cube map
 //<resource>/<resource>.sky.dds when it is exported, the area light descriptor
-//<resource>/<resource>.sh9/area-lights.json, and last the render manifest <resource>.manifest.json, which names the
-//others relative to the root. Assets written to one root need distinct resource names. A studio model, whose source
+//<resource>/<resource>.sh9/area-lights.json, the shadow proxy <resource>/<resource>.shadow.glb and its report
+//<resource>/<resource>.shadow.report.json when it is exported, and last the render manifest <resource>.manifest.json,
+//which names the others relative to the root. Assets written to one root need distinct resource names. A studio model, whose source
 //model path <directory>/<name>.mdl places it: the render asset <directory>/<name>/<name>.glb, then the package's
 //manifest <directory>/<name>.manifest.json (docs/MDLConversion.md). szRelativePath and pData are borrowed for the call.
 class IConversionOutputSink : public IBaseInterface
@@ -460,6 +473,6 @@ public:
     virtual GoldSrcAssetConverter::MDLCacheKeySummary ComputeMDLCacheKey(const GoldSrcAssetConverter::MDLConversionRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_011"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_012"
 
 #endif
