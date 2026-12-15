@@ -106,11 +106,14 @@ static const char     s_TextureModelSuffix[]     = "T";
 static const char     s_MaterialFileSuffix[]     = "_external.txt";
 static const char     s_ModelDirectory[]         = "models";
 static const char     s_TemporaryFileExtension[] = ".tmp";
+static const char     s_WADExtension[]           = ".wad";
 
-//The files of a conversion the shadow proxy rules decide on (docs/ShadowProxy.md, "Files").
+//The files of a conversion the shadow proxy rules decide on (docs/ShadowProxy.md, "Files"): the proxy and its report in
+//the asset directory, the manifest beside it. Keep in sync with ShadowProxy.h and the converter's manifest name.
 static const char s_ShadowProxyExtension[]       = ".shadow.glb";
 static const char s_ShadowProxyReportExtension[] = ".shadow.report.json";
 static const char s_ManifestExtension[]          = ".manifest.json";
+static const char s_PackagePathSeparator[]       = "/";
 
 //The commands of --shadow-proxy.
 static const char s_RebuildCommand[] = "rebuild";
@@ -389,11 +392,37 @@ static void PrintUsage(std::ostream& stream)
               "  --no-area-lights: write an empty area light sidecar\n"
               "  --area-lights-per-group <1-64>: rectangle budget per emitter (default 16)\n"
               "  --no-shadow-proxy: write neither the shadow proxy nor its report, and no shadowProxy manifest entry\n"
-              "  --shadow-proxy-thickness <units>: depth of the proxy's solids behind one-sided casters, above 0 (default 8)\n"
-              "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024)\n"
+              "  --shadow-proxy-thickness <units>: depth of the proxy's solids behind one-sided casters, above 0 (default 8 for a\n"
+              "      conversion)\n"
+              "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024 for a conversion)\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
               "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
               "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
+}
+
+//Adds every *.wad of directory, in name order, to wadPaths. False with a message on stderr when the directory cannot
+//be read.
+static bool AddDirectoryWADs(const std::filesystem::path& directory, std::vector<std::filesystem::path>& wadPaths)
+{
+    std::vector<std::filesystem::path> directoryWads;
+    std::error_code                    error;
+
+    for (std::filesystem::directory_iterator entry(directory, error), end; !error && entry != end; entry.increment(error))
+    {
+        if (EqualIgnoringCase(entry->path().extension().u8string(), s_WADExtension))
+            directoryWads.push_back(entry->path());
+    }
+
+    if (error)
+    {
+        std::cerr << "cannot read the directory " << directory.string() << '\n';
+        return false;
+    }
+
+    std::sort(directoryWads.begin(), directoryWads.end());
+    wadPaths.insert(wadPaths.end(), directoryWads.begin(), directoryWads.end());
+
+    return true;
 }
 
 //Reports a malformed command line.
@@ -952,12 +981,28 @@ public:
     }
 };
 
-static bool EndsWith(std::string_view text, std::string_view suffix)
+//Whether path, resolved through the links of the directories that exist, lies inside directory: the files of a package
+//may not reach outside it through a linked directory.
+static bool IsInsideDirectory(const std::filesystem::path& directory, const std::filesystem::path& path)
 {
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+    std::error_code error;
+    const auto      root = std::filesystem::weakly_canonical(directory, error);
+
+    if (error)
+        return false;
+
+    const auto resolved = std::filesystem::weakly_canonical(path, error);
+
+    if (error)
+        return false;
+
+    const auto relative = resolved.lexically_relative(root);
+
+    return !relative.empty() && *relative.begin() != "." && *relative.begin() != "..";
 }
 
-//Reads the files of a package by their paths relative to its manifest's directory, as UpdateShadowProxy asks for them.
+//Reads the files of a package by their paths relative to its manifest's directory, as UpdateShadowProxy asks for them;
+//a file outside the directory is not read.
 class CPackageFileReader final : public IConversionFileReader
 {
 public:
@@ -970,7 +1015,8 @@ public:
     {
         try
         {
-            const bool bRead = ReadLocalFile(m_Directory / std::filesystem::u8path(szPath), m_Bytes);
+            const auto path  = m_Directory / std::filesystem::u8path(szPath);
+            const bool bRead = IsInsideDirectory(m_Directory, path) && ReadLocalFile(path, m_Bytes);
 
             *ppData = m_Bytes.data();
             *pBytes = m_Bytes.size();
@@ -988,7 +1034,7 @@ private:
     std::vector<std::uint8_t> m_Bytes;
 };
 
-//A file of a conversion held back: its path and bytes, once written.
+//A file of a conversion or of a package update held back: its path and, once written, its bytes.
 struct HeldFile
 {
     bool                      bHeld{};
@@ -996,14 +1042,20 @@ struct HeldFile
     std::vector<std::uint8_t> bytes;
 };
 
-//Holds back the files of a map conversion the shadow proxy rules decide on, the proxy, its report and the manifest,
-//and passes every other file on: the package keeps its manifest and proxy until UpdateShadowProxy has read them.
+//Holds back the files of a map conversion the shadow proxy rules decide on, the proxy, its report and the manifest, at
+//the paths the converter gives them for the resource, and passes every other file on: the package keeps its manifest
+//and proxy until UpdateShadowProxy has read them.
 class CShadowProxyHoldingSink final : public IConversionOutputSink
 {
 public:
-    explicit CShadowProxyHoldingSink(IConversionOutputSink& output) :
+    CShadowProxyHoldingSink(IConversionOutputSink& output, const std::string& resourceName) :
         m_Output(output)
     {
+        const auto assetPath = resourceName + s_PackagePathSeparator + resourceName;
+
+        m_Proxy.path    = assetPath + s_ShadowProxyExtension;
+        m_Report.path   = assetPath + s_ShadowProxyReportExtension;
+        m_Manifest.path = resourceName + s_ManifestExtension;
     }
 
     bool WriteFile(const char* szRelativePath, const std::uint8_t* pData, std::uint64_t bytes) noexcept override
@@ -1016,7 +1068,6 @@ public:
                 return m_Output.WriteFile(szRelativePath, pData, bytes);
 
             pHeld->bHeld = true;
-            pHeld->path  = szRelativePath;
             pHeld->bytes.assign(pData, pData + bytes);
 
             return true;
@@ -1045,13 +1096,13 @@ public:
 private:
     HeldFile* FindHeldFile(std::string_view path)
     {
-        if (EndsWith(path, s_ShadowProxyExtension))
-            return &m_Proxy;
+        for (auto* pHeld : {&m_Proxy, &m_Report, &m_Manifest})
+        {
+            if (path == pHeld->path)
+                return pHeld;
+        }
 
-        if (EndsWith(path, s_ShadowProxyReportExtension))
-            return &m_Report;
-
-        return EndsWith(path, s_ManifestExtension) ? &m_Manifest : nullptr;
+        return nullptr;
     }
 
     IConversionOutputSink& m_Output;
@@ -1060,6 +1111,62 @@ private:
     HeldFile               m_Manifest;
 };
 
+//Keeps the files UpdateShadowProxy writes until it has succeeded, then publishes them in their order: a failed request
+//leaves the package as it was.
+class CPackageUpdateSink final : public IConversionOutputSink
+{
+public:
+    explicit CPackageUpdateSink(std::filesystem::path directory) :
+        m_Directory(std::move(directory))
+    {
+    }
+
+    bool WriteFile(const char* szRelativePath, const std::uint8_t* pData, std::uint64_t bytes) noexcept override
+    {
+        try
+        {
+            HeldFile file;
+            file.bHeld = true;
+            file.path  = szRelativePath;
+            file.bytes.assign(pData, pData + bytes);
+            m_Files.push_back(std::move(file));
+
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    //Writes the files kept to output, each inside the package's directory. False with a message on stderr at the first
+    //that cannot be written.
+    bool Publish(IConversionOutputSink& output) const
+    {
+        for (const auto& file : m_Files)
+        {
+            if (!IsInsideDirectory(m_Directory, m_Directory / std::filesystem::u8path(file.path)))
+            {
+                std::cerr << file.path << " is outside the package's directory\n";
+                return false;
+            }
+
+            if (!output.WriteFile(file.path.c_str(), file.bytes.data(), file.bytes.size()))
+            {
+                std::cerr << "cannot write " << file.path << '\n';
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+private:
+    std::filesystem::path m_Directory;
+    std::vector<HeldFile> m_Files;
+};
+
+//What the console prints for the outcome of a shadow proxy update.
 static const char* GetShadowProxyOutcomeName(ShadowProxyOutcome outcome)
 {
     switch (outcome)
@@ -1079,6 +1186,23 @@ static const char* GetShadowProxyOutcomeName(ShadowProxyOutcome outcome)
     return "none";
 }
 
+//The previous manifest of a package, which a conversion replaces: none when there is no file, false with a message on
+//stderr when there is one that cannot be read.
+static bool ReadPreviousManifest(const std::filesystem::path& path, bool& bPrevious, std::vector<std::uint8_t>& bytes)
+{
+    //A path that does not exist, or whose directory does not, gives an error code and a status of no file.
+    std::error_code error;
+    bPrevious = std::filesystem::exists(std::filesystem::symlink_status(path, error));
+
+    if (bPrevious && !ReadLocalFile(path, bytes))
+    {
+        std::cerr << "cannot read the previous manifest " << path.string() << '\n';
+        return false;
+    }
+
+    return true;
+}
+
 //Writes the files a map conversion held back into the output directory as the rebuild rules decide, against the
 //package as it still is. False with a message on stderr when they cannot be written.
 static bool ReconcileShadowProxy(IUtilGoldSrcAssetConverter* pConverter, const std::filesystem::path& outputDirectory, const CShadowProxyHoldingSink& held, IConversionOutputSink& outputSink, IDiagnosticSink& diagnosticSink, ShadowProxySummary& summary)
@@ -1087,9 +1211,20 @@ static bool ReconcileShadowProxy(IUtilGoldSrcAssetConverter* pConverter, const s
     const auto& proxy    = held.GetProxy();
     const auto& report   = held.GetReport();
 
+    if (!manifest.bHeld)
+    {
+        std::cerr << "the conversion wrote no manifest " << manifest.path << '\n';
+        return false;
+    }
+
     std::vector<std::uint8_t> previous;
-    const bool                bPrevious = ReadLocalFile(outputDirectory / std::filesystem::u8path(manifest.path), previous);
-    CPackageFileReader        reader(outputDirectory);
+    bool                      bPrevious{};
+
+    if (!ReadPreviousManifest(outputDirectory / std::filesystem::u8path(manifest.path), bPrevious, previous))
+        return false;
+
+    CPackageFileReader reader(outputDirectory);
+    CPackageUpdateSink updateSink(outputDirectory);
 
     ShadowProxyRequestView request;
     request.command                = ShadowProxyCommand::Reconcile;
@@ -1103,15 +1238,18 @@ static bool ReconcileShadowProxy(IUtilGoldSrcAssetConverter* pConverter, const s
     request.generatedProxyBytes    = proxy.bytes.size();
     request.pGeneratedReport       = report.bHeld ? report.bytes.data() : nullptr;
     request.generatedReportBytes   = report.bytes.size();
-    request.pOutputSink            = &outputSink;
+    request.pOutputSink            = &updateSink;
     request.pDiagnosticSink        = &diagnosticSink;
 
     summary = pConverter->UpdateShadowProxy(request);
 
     if (summary.error != ConversionError::None)
+    {
         std::cerr << "the shadow proxy rules could not be applied: " << summary.szErrorMessage << '\n';
+        return false;
+    }
 
-    return summary.error == ConversionError::None;
+    return updateSink.Publish(outputSink);
 }
 
 //Rebuilds or adopts the shadow proxy of the package whose manifest is manifestPath, in place.
@@ -1121,6 +1259,7 @@ static int UpdatePackageShadowProxy(IUtilGoldSrcAssetConverter* pConverter, Shad
     const auto manifestName = manifestPath.filename().u8string();
 
     CPackageFileReader     reader(directory);
+    CPackageUpdateSink     updateSink(directory);
     CDirectoryOutputSink   outputSink(directory);
     CConsoleDiagnosticSink diagnosticSink;
 
@@ -1130,7 +1269,7 @@ static int UpdatePackageShadowProxy(IUtilGoldSrcAssetConverter* pConverter, Shad
     request.pFileReader     = &reader;
     request.thickness       = thickness;
     request.chunkSize       = chunkSize;
-    request.pOutputSink     = &outputSink;
+    request.pOutputSink     = &updateSink;
     request.pDiagnosticSink = &diagnosticSink;
 
     const auto summary = pConverter->UpdateShadowProxy(request);
@@ -1140,6 +1279,9 @@ static int UpdatePackageShadowProxy(IUtilGoldSrcAssetConverter* pConverter, Shad
         std::cerr << "shadow proxy " << (command == ShadowProxyCommand::Adopt ? s_AdoptCommand : s_RebuildCommand) << " failed: " << summary.szErrorMessage << '\n';
         return EXIT_FAILURE;
     }
+
+    if (!updateSink.Publish(outputSink))
+        return EXIT_FAILURE;
 
     std::cout << manifestPath.string() << '\n'
               << "  shadow proxy " << GetShadowProxyOutcomeName(summary.outcome) << ", caster digest " << summary.szCasterDigest << '\n'
@@ -1332,6 +1474,7 @@ int main(int argc, char** argv)
     bool                               bAddons{};
     bool                               bHDModels{true};
     std::vector<std::filesystem::path> wadPaths;
+    std::vector<std::filesystem::path> wadDirectories;
     std::string                        sourceModelPath;
     bool                               bMapOptions{};
     BSPConversionRequestView           request;
@@ -1380,21 +1523,7 @@ int main(int argc, char** argv)
         else if (argument == "--wad" && bValue)
             wadPaths.emplace_back(argv[++i]);
         else if (argument == "--wad-dir" && bValue)
-        {
-            std::vector<std::filesystem::path> directoryWads;
-
-            for (const auto& entry : std::filesystem::directory_iterator(argv[++i]))
-            {
-                auto extension = entry.path().extension().string();
-                std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-                if (extension == ".wad")
-                    directoryWads.push_back(entry.path());
-            }
-
-            std::sort(directoryWads.begin(), directoryWads.end());
-            wadPaths.insert(wadPaths.end(), directoryWads.begin(), directoryWads.end());
-        }
+            wadDirectories.emplace_back(argv[++i]);
         else if (argument == "--gltf")
             request.options.format = OutputFormat::GLTF;
         else if (argument == "--blueshift" || argument == "--svengine")
@@ -1566,6 +1695,12 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
+    for (const auto& directory : wadDirectories)
+    {
+        if (!AddDirectoryWADs(directory, wadPaths))
+            return EXIT_FAILURE;
+    }
+
     std::vector<std::vector<std::uint8_t>> wads;
 
     if (pFileSystem)
@@ -1600,7 +1735,7 @@ int main(int argc, char** argv)
     //The converter puts the asset into a directory named after the resource, and the manifest beside it.
     CWADTextureResolver     resolver(pConverter, wads, pFileSystem);
     CDirectoryOutputSink    outputSink(outputDirectory);
-    CShadowProxyHoldingSink holdingSink(outputSink);
+    CShadowProxyHoldingSink holdingSink(outputSink, resourceName);
     CConsoleDiagnosticSink  diagnosticSink;
 
     request.asset.szIdentifier = identifier.c_str();

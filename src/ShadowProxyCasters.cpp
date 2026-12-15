@@ -21,7 +21,6 @@ constexpr char s_SkySurfaceType[]     = "sky";
 constexpr char s_SkyBoxSurfaceType[]  = "skybox";
 constexpr char s_WaterSurfaceType[]   = "water";
 constexpr char s_TriggerTextureName[] = "aaatrigger";
-constexpr char s_MaskAlphaMode[]      = "MASK";
 constexpr char s_BlendAlphaMode[]     = "BLEND";
 
 //Face record columns a primitive's triangles are grouped by, and their values in FaceRecordColumns.
@@ -34,15 +33,6 @@ constexpr std::size_t s_IndexCountValue    = 2;
 constexpr std::size_t s_FaceRecordValues   = 3;
 
 using FaceRecordColumns = std::array<std::size_t, s_FaceRecordValues>;
-
-constexpr std::size_t s_Vector3Components = 3;
-constexpr std::size_t s_Vector2Components = 2;
-constexpr std::size_t s_TriangleCorners   = 3;
-
-//The axes x, y and z: the components of a vector.
-constexpr std::size_t s_AxisX = 0;
-constexpr std::size_t s_AxisY = 1;
-constexpr std::size_t s_AxisZ = 2;
 
 //The corners of a triangle a mirroring transform swaps to turn it back.
 constexpr std::size_t s_SecondCorner = 1;
@@ -177,13 +167,6 @@ static std::string GetExtrasString(const tinygltf::Value& object, const char* sz
     return value.IsString() ? value.Get<std::string>() : std::string{};
 }
 
-static bool EqualsIgnoringCase(std::string_view a, std::string_view b)
-{
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-           });
-}
-
 //Whether the material has the aaatrigger tool texture: its originalTextureName, or without one its name, as the
 //backend reads it.
 static bool IsTriggerMaterial(const tinygltf::Material& material)
@@ -192,11 +175,11 @@ static bool IsTriggerMaterial(const tinygltf::Material& material)
     const auto&            textureName = GetExtrasMember(GetGoldSrcExtras(material.extras), "originalTextureName");
 
     if (textureName.IsString())
-        return EqualsIgnoringCase(textureName.Get<std::string>(), triggerName);
+        return EqualsIgnoringASCIICase(textureName.Get<std::string>(), triggerName);
 
     const bool bPrefixed = material.name.size() >= triggerName.size();
 
-    return bPrefixed && EqualsIgnoringCase(std::string_view(material.name).substr(0, triggerName.size()), triggerName);
+    return bPrefixed && EqualsIgnoringASCIICase(std::string_view(material.name).substr(0, triggerName.size()), triggerName);
 }
 
 //What a primitive is to the shadow proxy by its mode, indices and material; false for one that is left out: not
@@ -220,7 +203,7 @@ static bool ClassifyPrimitive(const tinygltf::Model& world, const tinygltf::Prim
             role = ShadowPrimitiveRole::Stopper;
         else if (IsTriggerMaterial(material) || material.alphaMode == s_BlendAlphaMode)
             return false;
-        else if (material.alphaMode == s_MaskAlphaMode)
+        else if (material.alphaMode == MaskAlphaMode)
             role = ShadowPrimitiveRole::Masked;
     }
 
@@ -259,14 +242,14 @@ static bool FindFaceRecordColumns(const tinygltf::Value& goldsrc, FaceRecordColu
 static std::vector<ShadowFaceRange> ReadFaceRanges(const tinygltf::Primitive& primitive, const FaceRecordColumns& columns, std::size_t indexCount)
 {
     std::vector<ShadowFaceRange> ranges;
-    std::vector<bool>            placed(indexCount / s_TriangleCorners);
+    std::vector<bool>            placed(indexCount / TriangleCornerCount);
 
     const auto& records = GetExtrasMember(GetGoldSrcExtras(primitive.extras), "faces");
 
     if (!records.IsArray())
         return ranges;
 
-    constexpr auto s_Corners = static_cast<std::int64_t>(s_TriangleCorners);
+    constexpr auto s_Corners = static_cast<std::int64_t>(TriangleCornerCount);
 
     for (std::size_t i = 0; i < records.ArrayLen(); ++i)
     {
@@ -568,7 +551,7 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
     std::vector<float>         texcoords;
     std::vector<std::uint32_t> indices;
 
-    const bool bPositions = positionsAt != primitive.attributes.end() && ReadFloatAccessor(m_World, positionsAt->second, TINYGLTF_TYPE_VEC3, s_Vector3Components, positions);
+    const bool bPositions = positionsAt != primitive.attributes.end() && ReadFloatAccessor(m_World, positionsAt->second, TINYGLTF_TYPE_VEC3, Vector3Components, positions);
     const bool bIndices   = ReadIndexAccessor(m_World, primitive.indices, indices);
 
     if (!bPositions || !bIndices)
@@ -587,8 +570,8 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
         return false;
     }
 
-    const auto vertexCount = positions.size() / s_Vector3Components;
-    const bool bTriangles  = indices.size() % s_TriangleCorners == 0 && std::all_of(indices.begin(), indices.end(), [vertexCount](std::uint32_t vertex) {
+    const auto vertexCount = positions.size() / Vector3Components;
+    const bool bTriangles  = indices.size() % TriangleCornerCount == 0 && std::all_of(indices.begin(), indices.end(), [vertexCount](std::uint32_t vertex) {
                                 return vertex < vertexCount;
                              });
 
@@ -601,8 +584,8 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
     if (role == ShadowPrimitiveRole::Masked)
     {
         const auto texcoordsAt = primitive.attributes.find("TEXCOORD_0");
-        const bool bTexcoords  = texcoordsAt != primitive.attributes.end() && ReadFloatAccessor(m_World, texcoordsAt->second, TINYGLTF_TYPE_VEC2, s_Vector2Components, texcoords) &&
-            texcoords.size() / s_Vector2Components == vertexCount;
+        const bool bTexcoords  = texcoordsAt != primitive.attributes.end() && ReadFloatAccessor(m_World, texcoordsAt->second, TINYGLTF_TYPE_VEC2, Vector2Components, texcoords) &&
+            texcoords.size() / Vector2Components == vertexCount;
 
         if (!bTexcoords)
         {
@@ -631,8 +614,8 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
 
     for (std::size_t vertex = 0; vertex < vertexCount; ++vertex)
     {
-        const auto* pPosition = &positions[vertex * s_Vector3Components];
-        const auto  position  = TransformPoint(transform, pPosition[s_AxisX], pPosition[s_AxisY], pPosition[s_AxisZ]);
+        const auto* pPosition = &positions[vertex * Vector3Components];
+        const auto  position  = TransformPoint(transform, pPosition[AxisX], pPosition[AxisY], pPosition[AxisZ]);
 
         if (!IsFloatCoordinate(position.x) || !IsFloatCoordinate(position.y) || !IsFloatCoordinate(position.z))
         {
@@ -646,12 +629,12 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
     //A mirroring transform turns the triangles' fronts around: their corners are reordered to keep them facing out.
     if (IsMirroring(transform))
     {
-        for (std::size_t corner = 0; corner < output.indices.size(); corner += s_TriangleCorners)
+        for (std::size_t corner = 0; corner < output.indices.size(); corner += TriangleCornerCount)
             std::swap(output.indices[corner + s_SecondCorner], output.indices[corner + s_ThirdCorner]);
     }
 
-    for (std::size_t vertex = 0; vertex < texcoords.size() / s_Vector2Components; ++vertex)
-        output.texcoords.push_back({texcoords[vertex * s_Vector2Components], texcoords[vertex * s_Vector2Components + 1]});
+    for (std::size_t vertex = 0; vertex < texcoords.size() / Vector2Components; ++vertex)
+        output.texcoords.push_back({texcoords[vertex * Vector2Components], texcoords[vertex * Vector2Components + 1]});
 
     if (role == ShadowPrimitiveRole::Opaque && m_bFaceRecords)
         output.faces = ReadFaceRanges(primitive, m_FaceColumns, indices.size());
@@ -705,14 +688,14 @@ void CShadowCasterReader::AddDigestRecord(std::uint32_t group, int mesh, std::ui
     else
         writer.WriteUInt32(s_OpaqueDigestKind);
 
-    writer.WriteUInt32(static_cast<std::uint32_t>(positions.size() / s_Vector3Components));
+    writer.WriteUInt32(static_cast<std::uint32_t>(positions.size() / Vector3Components));
 
     for (const auto component : positions)
         writer.WriteFloat32(component);
 
     if (role == ShadowPrimitiveRole::Masked)
     {
-        writer.WriteUInt32(static_cast<std::uint32_t>(texcoords.size() / s_Vector2Components));
+        writer.WriteUInt32(static_cast<std::uint32_t>(texcoords.size() / Vector2Components));
 
         for (const auto component : texcoords)
             writer.WriteFloat32(component);
@@ -741,26 +724,12 @@ void CShadowCasterReader::FinishDigest()
     m_Casters.casterDigest = hash.FinishHex();
 }
 
-bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, OutputFormat format, tinygltf::Model& model, std::string& error)
+bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, tinygltf::Model& model, std::string& error)
 {
-    if (file.size() > std::numeric_limits<unsigned int>::max())
-    {
-        error = "the world model is too large for tinygltf";
-        return false;
-    }
+    //A conversion's document holds its buffers: it references no file.
+    const ExternalFiles noFiles;
 
-    tinygltf::TinyGLTF loader;
-    loader.SetImageLoader(SkipImage, nullptr);
-
-    std::string warning;
-    const auto  bytes = static_cast<unsigned int>(file.size());
-    const bool  bLoaded =
-        format == OutputFormat::GLB ? loader.LoadBinaryFromMemory(&model, &error, &warning, file.data(), bytes) : loader.LoadASCIIFromString(&model, &error, &warning, reinterpret_cast<const char*>(file.data()), bytes, "");
-
-    if (!bLoaded && error.empty())
-        error = "tinygltf cannot read the world model";
-
-    return bLoaded;
+    return LoadGLTFDocument(file, {}, noFiles, model, error);
 }
 
 bool ReadShadowCasters(const tinygltf::Model& world, ShadowCasterSet& casters, std::string& error)

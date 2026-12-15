@@ -32,6 +32,9 @@ constexpr std::uint32_t ShadowProxySchemaVersion = 1;
 //The rules of casterDigest (docs/ShadowProxy.md, "Staleness").
 constexpr std::uint32_t ShadowProxyCasterDigestVersion = 1;
 
+//The glTF alpha mode of masked casters, in the world model and in the proxy.
+constexpr char MaskAlphaMode[] = "MASK";
+
 //Changes whenever the same world model and parameters give another proxy or report; the manifest entry's generator.
 constexpr std::uint32_t ShadowProxyGeneratorVersion = 1;
 
@@ -123,7 +126,7 @@ struct ShadowProxyBuild
 
 //Reads a world model from its file without its images: a GLB, or a .gltf whose buffers are data URIs (as the converter
 //writes it). False with a reason when tinygltf cannot read it.
-bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, OutputFormat format, tinygltf::Model& model, std::string& error);
+bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, tinygltf::Model& model, std::string& error);
 
 //Selects and digests the casters of a converted map's world model. False with a reason when the model is not one: no
 //extras.goldsrc models table, a scene without a single root, or a caster that cannot be read.

@@ -1480,7 +1480,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
         const ShadowProxyParameters parameters{request.options.shadowProxyThickness, request.options.shadowProxyChunkSize};
 
         tinygltf::Model world;
-        const bool      bLoaded = LoadShadowProxyWorldModel(file, request.options.format, world, error);
+        const bool      bLoaded = LoadShadowProxyWorldModel(file, world, error);
         const bool      bBuilt  = bLoaded && BuildShadowProxy(world, parameters, shadowProxy, error);
 
         if (!bBuilt)

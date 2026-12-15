@@ -4,12 +4,8 @@
 #include "GoldSrcAssetConverterCore.h"
 #include "ShadowProxyGLTF.h"
 
-#include <algorithm>
-#include <cctype>
 #include <cmath>
-#include <cstring>
 #include <limits>
-#include <map>
 #include <string_view>
 
 namespace GoldSrcAssetConverter
@@ -20,85 +16,22 @@ constexpr char s_ManifestWorldRole[] = "world";
 constexpr char s_ShadowProxyKey[]    = "shadowProxy";
 constexpr int  s_ManifestIndent      = 2;
 
-//A GLB begins with its header, the magic "glTF", its version and its length, then its JSON chunk: the chunk's length,
-//its type "JSON" and the text.
-constexpr std::uint32_t s_GLBMagic            = 0x46546C67;
-constexpr std::uint32_t s_GLBJSONChunkType    = 0x4E4F534A;
-constexpr std::size_t   s_GLBHeaderBytes      = 12;
-constexpr std::size_t   s_GLBChunkHeaderBytes = 8;
+//What a path of the package may not hold: a Windows separator, a drive's colon, or a null character, which would end
+//the path the reader and the sink are given before the one checked here.
+constexpr std::string_view s_ForbiddenPathCharacters("\\:\0", 3);
 
-constexpr char s_DataURIPrefix[] = "data:";
+//The path components that name a directory by its relation to another, which a path of the package may not have.
+constexpr std::string_view s_CurrentDirectory(".");
+constexpr std::string_view s_ParentDirectory("..");
 
 //The most problems an adopt failure names in its message; the rest are counted.
 constexpr std::size_t s_MaxListedProblems = 8;
 
-//The files of a world model kept outside it, by path from the reader's root, which tinygltf reads through the callbacks
-//below: nothing else is found.
-using ExternalFiles = std::map<std::string, std::vector<std::uint8_t>>;
-
-static bool ExternalFileExists(const std::string& path, void* pUserData)
-{
-    return static_cast<const ExternalFiles*>(pUserData)->count(path) != 0;
-}
-
-static std::string ExpandExternalFilePath(const std::string& path, void*)
-{
-    return path;
-}
-
-static bool ReadExternalFile(std::vector<unsigned char>* pBytes, std::string* pError, const std::string& path, void* pUserData)
-{
-    const auto* pFiles = static_cast<const ExternalFiles*>(pUserData);
-    const auto  file   = pFiles->find(path);
-
-    if (file == pFiles->end())
-    {
-        *pError = "not in the package";
-        return false;
-    }
-
-    pBytes->assign(file->second.begin(), file->second.end());
-
-    return true;
-}
-
-static std::uint32_t ReadUInt32(const std::uint8_t* pBytes)
-{
-    std::uint32_t value{};
-    std::memcpy(&value, pBytes, sizeof(value));
-
-    return value;
-}
-
-//Whether the file is a GLB rather than a .gltf, by its magic.
-static bool IsGLB(const std::vector<std::uint8_t>& file)
-{
-    return file.size() >= s_GLBHeaderBytes && ReadUInt32(file.data()) == s_GLBMagic;
-}
-
-//The JSON text of a glTF document: a .gltf's whole file, a GLB's first chunk. Empty when a GLB has none.
-static std::string_view GetGLTFJSON(const std::vector<std::uint8_t>& file)
-{
-    const auto* pText = reinterpret_cast<const char*>(file.data());
-
-    if (!IsGLB(file))
-        return {pText, file.size()};
-
-    constexpr auto s_JSONOffset = s_GLBHeaderBytes + s_GLBChunkHeaderBytes;
-
-    if (file.size() < s_JSONOffset || ReadUInt32(file.data() + s_GLBHeaderBytes + sizeof(std::uint32_t)) != s_GLBJSONChunkType)
-        return {};
-
-    const auto length = ReadUInt32(file.data() + s_GLBHeaderBytes);
-
-    return length <= file.size() - s_JSONOffset ? std::string_view(pText + s_JSONOffset, length) : std::string_view{};
-}
-
 //Whether path is a path of the package relative to its manifest: components separated by '/', none empty, "." or "..",
-//without '\\' or ':', so that it names no drive and leaves no directory.
+//without '\\', ':' or a null character, so that it names no drive and leaves no directory.
 static bool IsPackagePath(std::string_view path)
 {
-    if (path.empty() || path.find_first_of("\\:") != std::string_view::npos)
+    if (path.empty() || path.find_first_of(s_ForbiddenPathCharacters) != std::string_view::npos)
         return false;
 
     for (std::size_t start = 0;;)
@@ -106,7 +39,7 @@ static bool IsPackagePath(std::string_view path)
         const auto end       = path.find(PathSeparator, start);
         const auto component = path.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start);
 
-        if (component.empty() || component == "." || component == "..")
+        if (component.empty() || component == s_CurrentDirectory || component == s_ParentDirectory)
             return false;
 
         if (end == std::string_view::npos)
@@ -134,16 +67,16 @@ static std::string GetResourcePath(const std::string& worldModelPath)
     return extension == std::string::npos || extension < directory.size() ? worldModelPath : worldModelPath.substr(0, extension);
 }
 
+//Whether text ends with suffix, letter for letter.
 static bool EndsWith(std::string_view text, std::string_view suffix)
 {
     return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
 }
 
-static bool EqualsIgnoringASCIICase(std::string_view a, std::string_view b)
+//The path of another file of the proxy's: proxyPath, which ends with ShadowProxyExtension, with extension instead.
+static std::string ReplaceProxyExtension(const std::string& proxyPath, const char* szExtension)
 {
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-           });
+    return proxyPath.substr(0, proxyPath.size() - (sizeof(ShadowProxyExtension) - 1)) + szExtension;
 }
 
 //The string member szKey of a JSON object, empty when there is none.
@@ -172,18 +105,6 @@ static bool GetJSONNumber(const nlohmann::json& object, const char* szKey, doubl
     return bNumber;
 }
 
-//The entry's casterDigest, version and digest, empty for an entry without a valid one.
-static std::string GetCasterDigest(const nlohmann::json& entry)
-{
-    const auto digest = entry.is_object() ? entry.find("casterDigest") : entry.end();
-    double     version{};
-
-    if (digest == entry.end() || !GetJSONNumber(*digest, "version", version) || version != ShadowProxyCasterDigestVersion)
-        return {};
-
-    return GetJSONString(*digest, "sha256");
-}
-
 //The member szKey of a JSON object, null when there is none.
 static nlohmann::json GetJSONMember(const nlohmann::json& object, const char* szKey)
 {
@@ -195,33 +116,73 @@ static nlohmann::json GetJSONMember(const nlohmann::json& object, const char* sz
     return value != object.end() ? *value : nlohmann::json();
 }
 
-//The path of the world model, the model of the manifest's world node; empty when the manifest names none that is a
-//path of the package.
-static std::string FindWorldModelPath(const nlohmann::json& manifest)
+//The entry's casterDigest.sha256, empty when the entry has no casterDigest of the current version.
+static std::string ReadCasterDigest(const nlohmann::json& entry)
 {
-    const auto graph  = GetJSONMember(manifest, "graph");
-    const auto models = GetJSONMember(manifest, "models");
+    const auto digest = GetJSONMember(entry, "casterDigest");
+    double     version{};
 
-    if (!graph.is_array() || !models.is_array())
+    if (!GetJSONNumber(digest, "version", version) || version != ShadowProxyCasterDigestVersion)
         return {};
 
-    for (const auto& node : graph)
+    return GetJSONString(digest, "sha256");
+}
+
+//Adds the graph nodes of nodes and of their children, at most MaxSceneDepth deep, whose role is the world's to
+//worldNodes. False for a graph deeper than that.
+static bool CollectWorldNodes(const nlohmann::json& nodes, std::size_t depth, std::vector<nlohmann::json>& worldNodes)
+{
+    if (!nodes.is_array())
+        return true;
+
+    if (depth >= MaxSceneDepth)
+        return false;
+
+    for (const auto& node : nodes)
     {
-        if (GetJSONString(node, "role") != s_ManifestWorldRole)
-            continue;
+        if (GetJSONString(node, "role") == s_ManifestWorldRole)
+            worldNodes.push_back(node);
 
-        const auto model  = GetJSONMember(node, "model");
-        const bool bModel = model.is_number_unsigned() && model.get<std::uint64_t>() < models.size() && models[model.get<std::size_t>()].is_string();
-
-        if (!bModel)
-            return {};
-
-        const auto path = models[model.get<std::size_t>()].get<std::string>();
-
-        return IsPackagePath(path) ? path : std::string();
+        if (!CollectWorldNodes(GetJSONMember(node, "children"), depth + 1, worldNodes))
+            return false;
     }
 
-    return {};
+    return true;
+}
+
+//The path of the world model, the model of the manifest's single world node, which may be nested; empty when the
+//manifest names none, or more than one, or one that is not a path of the package.
+static std::string FindWorldModelPath(const nlohmann::json& manifest)
+{
+    const auto                  models = GetJSONMember(manifest, "models");
+    std::vector<nlohmann::json> worldNodes;
+
+    if (!models.is_array() || !CollectWorldNodes(GetJSONMember(manifest, "graph"), 0, worldNodes) || worldNodes.size() != 1)
+        return {};
+
+    const auto model  = GetJSONMember(worldNodes.front(), "model");
+    const bool bModel = model.is_number_unsigned() && model.get<std::uint64_t>() < models.size() && models[model.get<std::size_t>()].is_string();
+
+    if (!bModel)
+        return {};
+
+    const auto path = models[model.get<std::size_t>()].get<std::string>();
+
+    return IsPackagePath(path) ? path : std::string();
+}
+
+//The message of an adopt that found problems: the first few of them, and how many more there are.
+static std::string DescribeProblems(const std::string& editedPath, const std::vector<std::string>& problems)
+{
+    auto message = "the edited proxy " + editedPath + " is not valid: ";
+
+    for (std::size_t i = 0; i < problems.size() && i < s_MaxListedProblems; ++i)
+        message += (i ? "; " : "") + problems[i];
+
+    if (problems.size() > s_MaxListedProblems)
+        message += "; and " + std::to_string(problems.size() - s_MaxListedProblems) + " more";
+
+    return message;
 }
 
 //The world model of a package as tinygltf reads it, with the digests of its files.
@@ -232,11 +193,12 @@ struct PackageWorldModel
     ShadowProxyWorldModelDigests digests;
 };
 
-//What the previous entry of the manifest names: nothing (or what cannot be used), a generated proxy as it was written,
-//or a proxy edited by hand, which the rebuild rules keep.
+//What the previous entry of the manifest names: no entry, one that cannot be used, a generated proxy as it was
+//written, or a proxy edited by hand, which the rebuild rules keep.
 enum class PreviousShadowProxy : std::uint32_t
 {
     None,
+    Unusable,
     Generated,
     Edited
 };
@@ -259,7 +221,7 @@ struct PendingShadowProxy
 CShadowProxyPackageUpdate
 
 Carries out a request of UpdateShadowProxy on a package: the files are read through the request's reader and written
-to its sink, at the paths of the package joined to the manifest's directory. Every step reports its failure in the
+to its sink, at the paths of the package joined to the manifest's directory. Every step that fails records why in the
 summary and returns false.
 ====================
 */
@@ -274,22 +236,29 @@ public:
     void Run();
 
 private:
-    bool ValidateRequest();
-    void Rebuild();
-    void Adopt();
-    void Reconcile();
-
-    bool                  Failed(ConversionError error, const std::string& message);
+    bool                  RecordFailure(ConversionError error, const std::string& message);
     bool                  ReadRootFile(const std::string& rootPath, std::vector<std::uint8_t>& bytes) const;
     bool                  ReadPackageFile(const std::string& path, std::vector<std::uint8_t>& bytes) const;
     bool                  WritePackageFile(const std::string& path, const std::uint8_t* pData, std::size_t bytes);
     bool                  WriteManifest(const nlohmann::json& manifest);
     bool                  ParseManifest(const std::uint8_t* pData, std::size_t bytes, const std::string& name, nlohmann::json& manifest);
     bool                  ReadManifest(nlohmann::json& manifest);
+    bool                  CollectExternalBuffers(const std::vector<std::uint8_t>& file, PackageWorldModel& world, ExternalFiles& externalFiles);
     bool                  LoadWorldModel(const nlohmann::json& manifest, PackageWorldModel& world);
     PreviousShadowProxy   ClassifyPreviousEntry(const nlohmann::json& previous);
-    bool                  ApplyRebuildRules(const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest);
+    bool                  WritePendingProxy(const std::string& proxyPath, const PendingShadowProxy& pending, const nlohmann::json& manifest);
+    bool                  ReplaceProxy(PreviousShadowProxy previousProxy, const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest);
+    bool                  KeepEditedProxy(const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest);
+    bool                  WriteByRebuildRules(PreviousShadowProxy previousProxy, const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest);
     ShadowProxyParameters SelectParameters(const nlohmann::json& previous) const;
+    void                  Rebuild();
+    bool                  LoadEditedProxy(const std::string& editedPath, std::vector<std::uint8_t>& file, tinygltf::Model& proxy);
+    void                  ReportOpenEdges(const ShadowProxyCheck& check);
+    void                  Adopt();
+    void                  ReadPreviousEntry(nlohmann::json& previous, PreviousShadowProxy& previousProxy);
+    bool                  ReadConvertedProxy(const nlohmann::json& converted, PendingShadowProxy& pending);
+    void                  Reconcile();
+    bool                  ValidateRequest();
 
     const ShadowProxyRequestView& m_Request;
     CConversionDiagnostics&       m_Diagnostics;
@@ -298,13 +267,15 @@ private:
     std::string                   m_ManifestDirectory;
 };
 
-bool CShadowProxyPackageUpdate::Failed(ConversionError error, const std::string& message)
+//Records the failure in the summary; false, for the step to return.
+bool CShadowProxyPackageUpdate::RecordFailure(ConversionError error, const std::string& message)
 {
     Fail(m_Summary, error, message);
 
     return false;
 }
 
+//A file at a path from the reader's root. False when the reader has none.
 bool CShadowProxyPackageUpdate::ReadRootFile(const std::string& rootPath, std::vector<std::uint8_t>& bytes) const
 {
     const std::uint8_t* pData{};
@@ -317,49 +288,92 @@ bool CShadowProxyPackageUpdate::ReadRootFile(const std::string& rootPath, std::v
     return bRead;
 }
 
+//A file at a path of the package. False when the reader has none.
 bool CShadowProxyPackageUpdate::ReadPackageFile(const std::string& path, std::vector<std::uint8_t>& bytes) const
 {
     return ReadRootFile(m_ManifestDirectory + path, bytes);
 }
 
+//Writes a file at a path of the package; false with OutputFailed when the sink rejects it.
 bool CShadowProxyPackageUpdate::WritePackageFile(const std::string& path, const std::uint8_t* pData, std::size_t bytes)
 {
     const auto rootPath = m_ManifestDirectory + path;
 
     if (!m_Request.pOutputSink->WriteFile(rootPath.c_str(), pData, bytes))
-        return Failed(ConversionError::OutputFailed, "the output sink rejected " + rootPath);
+        return RecordFailure(ConversionError::OutputFailed, "the output sink rejected " + rootPath);
 
     return true;
 }
 
+//Writes the manifest at the request's path, indented as a conversion writes it.
 bool CShadowProxyPackageUpdate::WriteManifest(const nlohmann::json& manifest)
 {
     const auto text = manifest.dump(s_ManifestIndent);
 
     if (!m_Request.pOutputSink->WriteFile(m_ManifestPath.c_str(), reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
-        return Failed(ConversionError::OutputFailed, "the output sink rejected " + m_ManifestPath);
+        return RecordFailure(ConversionError::OutputFailed, "the output sink rejected " + m_ManifestPath);
 
     return true;
 }
 
+//Parses a render manifest, which is a JSON object; InvalidPackage otherwise.
 bool CShadowProxyPackageUpdate::ParseManifest(const std::uint8_t* pData, std::size_t bytes, const std::string& name, nlohmann::json& manifest)
 {
     manifest = nlohmann::json::parse(pData, pData + bytes, nullptr, false);
 
     if (!manifest.is_object())
-        return Failed(ConversionError::InvalidPackage, name + " is not a render manifest");
+        return RecordFailure(ConversionError::InvalidPackage, name + " is not a render manifest");
 
     return true;
 }
 
+//Reads and parses the manifest at the request's path.
 bool CShadowProxyPackageUpdate::ReadManifest(nlohmann::json& manifest)
 {
     std::vector<std::uint8_t> bytes;
 
     if (!ReadRootFile(m_ManifestPath, bytes))
-        return Failed(ConversionError::InvalidPackage, "cannot read the manifest " + m_ManifestPath);
+        return RecordFailure(ConversionError::InvalidPackage, "cannot read the manifest " + m_ManifestPath);
 
     return ParseManifest(bytes.data(), bytes.size(), m_ManifestPath, manifest);
+}
+
+//Reads the buffers the world model's file keeps in other files of the package into externalFiles, by the path tinygltf
+//asks for, and digests them by their URI.
+bool CShadowProxyPackageUpdate::CollectExternalBuffers(const std::vector<std::uint8_t>& file, PackageWorldModel& world, ExternalFiles& externalFiles)
+{
+    const auto json     = GetGLTFJSON(file);
+    const auto document = nlohmann::json::parse(json.begin(), json.end(), nullptr, false);
+
+    if (!document.is_object())
+        return RecordFailure(ConversionError::InvalidPackage, "the world model " + world.path + " is not a glTF document");
+
+    const auto directory = GetDirectory(world.path);
+    const auto buffers   = GetJSONMember(document, "buffers");
+
+    for (const auto& buffer : buffers.is_array() ? buffers : nlohmann::json::array())
+    {
+        const auto uri = GetJSONString(buffer, "uri");
+
+        if (uri.empty() || IsDataURI(uri))
+            continue;
+
+        std::string decoded;
+
+        if (!DecodeURIPath(uri, decoded) || !IsPackagePath(directory + decoded))
+            return RecordFailure(ConversionError::InvalidPackage, "the world model's buffer " + uri + " is not in the package");
+
+        const auto                path = directory + decoded;
+        std::vector<std::uint8_t> bytes;
+
+        if (!ReadPackageFile(path, bytes))
+            return RecordFailure(ConversionError::InvalidPackage, "cannot read the world model's buffer " + uri);
+
+        world.digests.buffers.push_back({uri, HashBytes(bytes.data(), bytes.size())});
+        externalFiles[m_ManifestDirectory + path] = std::move(bytes);
+    }
+
+    return true;
 }
 
 //Reads the world model the manifest names, and the buffers it keeps in other files, which it digests; its images are
@@ -369,71 +383,28 @@ bool CShadowProxyPackageUpdate::LoadWorldModel(const nlohmann::json& manifest, P
     world.path = FindWorldModelPath(manifest);
 
     if (world.path.empty())
-        return Failed(ConversionError::InvalidPackage, "the manifest names no world model in the package");
+        return RecordFailure(ConversionError::InvalidPackage, "the manifest names no single world model in the package");
 
     std::vector<std::uint8_t> file;
+    ExternalFiles             externalFiles;
+    std::string               error;
 
     if (!ReadPackageFile(world.path, file))
-        return Failed(ConversionError::InvalidPackage, "cannot read the world model " + world.path);
+        return RecordFailure(ConversionError::InvalidPackage, "cannot read the world model " + world.path);
 
     world.digests.sha256 = HashBytes(file.data(), file.size());
 
-    const auto json     = GetGLTFJSON(file);
-    const auto document = nlohmann::json::parse(json.begin(), json.end(), nullptr, false);
+    if (!CollectExternalBuffers(file, world, externalFiles))
+        return false;
 
-    if (!document.is_object() || file.size() > std::numeric_limits<unsigned int>::max())
-        return Failed(ConversionError::InvalidPackage, "the world model " + world.path + " is not a glTF document tinygltf reads");
-
-    const auto    directory = GetDirectory(world.path);
-    const auto    buffers   = GetJSONMember(document, "buffers");
-    ExternalFiles externalFiles;
-
-    for (const auto& buffer : buffers.is_array() ? buffers : nlohmann::json::array())
-    {
-        const auto uri = GetJSONString(buffer, "uri");
-
-        if (uri.empty() || uri.compare(0, sizeof(s_DataURIPrefix) - 1, s_DataURIPrefix) == 0)
-            continue;
-
-        std::string decoded;
-        tinygltf::URIDecode(uri, &decoded, nullptr);
-
-        const auto                path = directory + decoded;
-        std::vector<std::uint8_t> bytes;
-
-        if (!IsPackagePath(path))
-            return Failed(ConversionError::InvalidPackage, "the world model's buffer " + uri + " is not in the package");
-
-        if (!ReadPackageFile(path, bytes))
-            return Failed(ConversionError::InvalidPackage, "cannot read the world model's buffer " + uri);
-
-        world.digests.buffers.push_back({uri, HashBytes(bytes.data(), bytes.size())});
-        externalFiles[m_ManifestDirectory + path] = std::move(bytes);
-    }
-
-    tinygltf::TinyGLTF    loader;
-    tinygltf::FsCallbacks callbacks{};
-    callbacks.FileExists     = ExternalFileExists;
-    callbacks.ExpandFilePath = ExpandExternalFilePath;
-    callbacks.ReadWholeFile  = ReadExternalFile;
-    callbacks.user_data      = &externalFiles;
-    loader.SetFsCallbacks(callbacks);
-    loader.SetImageLoader(SkipImage, nullptr);
-
-    std::string error;
-    std::string warning;
-    const auto  baseDirectory = m_ManifestDirectory + directory;
-    const auto  bytes         = static_cast<unsigned int>(file.size());
-    const bool  bLoaded       = IsGLB(file) ? loader.LoadBinaryFromMemory(&world.model, &error, &warning, file.data(), bytes, baseDirectory) : loader.LoadASCIIFromString(&world.model, &error, &warning, reinterpret_cast<const char*>(file.data()), bytes, baseDirectory);
-
-    if (!bLoaded)
-        return Failed(ConversionError::InvalidPackage, "tinygltf cannot read the world model " + world.path + ": " + error);
+    if (!LoadGLTFDocument(file, m_ManifestDirectory + GetDirectory(world.path), externalFiles, world.model, error))
+        return RecordFailure(ConversionError::InvalidPackage, "tinygltf cannot read the world model " + world.path + ": " + error);
 
     return true;
 }
 
 //What the manifest's previous entry names, read through the package: an entry that is not valid, or whose proxy cannot
-//be read, is reported and counts as none.
+//be read, is reported and cannot be used.
 PreviousShadowProxy CShadowProxyPackageUpdate::ClassifyPreviousEntry(const nlohmann::json& previous)
 {
     if (previous.is_null())
@@ -447,16 +418,16 @@ PreviousShadowProxy CShadowProxyPackageUpdate::ClassifyPreviousEntry(const nlohm
 
     if (!bEntry)
     {
-        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnusableShadowProxyEntry, "the manifest's shadowProxy entry is not valid: it is replaced");
-        return PreviousShadowProxy::None;
+        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnusableShadowProxyEntry, "the manifest's shadowProxy entry is not valid: it is not kept");
+        return PreviousShadowProxy::Unusable;
     }
 
     std::vector<std::uint8_t> proxy;
 
     if (!ReadPackageFile(model, proxy))
     {
-        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnusableShadowProxyEntry, "the shadow proxy " + model + " the manifest names cannot be read: it is replaced");
-        return PreviousShadowProxy::None;
+        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnusableShadowProxyEntry, "the shadow proxy " + model + " the manifest names cannot be read: its entry is not kept");
+        return PreviousShadowProxy::Unusable;
     }
 
     const bool bUnchanged = EqualsIgnoringASCIICase(GetJSONString(previous, "proxySha256"), HashBytes(proxy.data(), proxy.size()));
@@ -464,36 +435,44 @@ PreviousShadowProxy CShadowProxyPackageUpdate::ClassifyPreviousEntry(const nlohm
     return origin == ShadowProxyGeneratedOrigin && bUnchanged ? PreviousShadowProxy::Generated : PreviousShadowProxy::Edited;
 }
 
-//The rebuild rules (docs/ShadowProxy.md, "Rebuild and adopt"): a generated proxy, or none, is replaced by the pending
-//one; an edited proxy is kept, stamped with the world model's digests when its casters did not move, or left stale
-//with the pending proxy beside it when they did. The manifest, holding the entry that applies, is written last.
-bool CShadowProxyPackageUpdate::ApplyRebuildRules(const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest)
+//Writes the pending proxy at proxyPath, its report, then the manifest, which names them.
+bool CShadowProxyPackageUpdate::WritePendingProxy(const std::string& proxyPath, const PendingShadowProxy& pending, const nlohmann::json& manifest)
 {
-    const auto previousProxy = ClassifyPreviousEntry(previous);
-    const auto previousPath  = GetJSONString(previous, "model");
+    return WritePackageFile(proxyPath, pending.pProxy, pending.proxyBytes) && WritePackageFile(pending.reportPath, pending.pReport, pending.reportBytes) && WriteManifest(manifest);
+}
 
-    if (pending.entry.is_null())
+//Writes the pending proxy where the previous entry names no edited proxy. A file at its path that the entry does not
+//name as an unchanged generated proxy may be an edit: it is never replaced, and the package is refused.
+bool CShadowProxyPackageUpdate::ReplaceProxy(PreviousShadowProxy previousProxy, const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest)
+{
+    const bool bNamed = previousProxy == PreviousShadowProxy::Generated && EqualsIgnoringASCIICase(GetJSONString(previous, "model"), pending.proxyPath);
+
+    std::vector<std::uint8_t> existing;
+
+    if (!bNamed && ReadPackageFile(pending.proxyPath, existing))
     {
-        if (previousProxy == PreviousShadowProxy::Edited)
-            m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::StaleShadowProxy, "the package has no shadow proxy any more: adopt the edited proxy " + previousPath + " to name it again");
+        const auto editedPath = ReplaceProxyExtension(pending.proxyPath, ShadowProxyEditedExtension);
 
-        m_Summary.outcome = ShadowProxyOutcome::None;
-
-        return WriteManifest(manifest);
+        return RecordFailure(ConversionError::InvalidPackage, pending.proxyPath + " exists, and the manifest does not name it as a generated proxy: delete it to generate the proxy again, or rename it to " + editedPath + " and adopt it");
     }
 
-    if (previousProxy != PreviousShadowProxy::Edited)
-    {
-        manifest[s_ShadowProxyKey] = pending.entry;
-        m_Summary.outcome          = ShadowProxyOutcome::Generated;
+    manifest[s_ShadowProxyKey] = pending.entry;
+    m_Summary.outcome          = ShadowProxyOutcome::Generated;
 
-        return WritePackageFile(pending.proxyPath, pending.pProxy, pending.proxyBytes) && WritePackageFile(pending.reportPath, pending.pReport, pending.reportBytes) && WriteManifest(manifest);
-    }
+    return WritePendingProxy(pending.proxyPath, pending, manifest);
+}
 
-    const auto previousDigest = GetCasterDigest(previous);
-    const bool bSameCasters   = !previousDigest.empty() && EqualsIgnoringASCIICase(previousDigest, GetCasterDigest(pending.entry));
+//Keeps the edited proxy of the previous entry: stamped with the world model's digests when its casters did not move,
+//else left stale with the pending proxy beside it. An entry without a casterDigest to compare is refused.
+bool CShadowProxyPackageUpdate::KeepEditedProxy(const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest)
+{
+    const auto previousPath   = GetJSONString(previous, "model");
+    const auto previousDigest = ReadCasterDigest(previous);
 
-    if (bSameCasters)
+    if (previousDigest.empty())
+        return RecordFailure(ConversionError::InvalidPackage, "the entry of the edited proxy " + previousPath + " has no casterDigest of version " + std::to_string(ShadowProxyCasterDigestVersion) + ": adopt it again");
+
+    if (EqualsIgnoringASCIICase(previousDigest, ReadCasterDigest(pending.entry)))
     {
         auto kept          = previous;
         kept["worldModel"] = pending.entry["worldModel"];
@@ -504,10 +483,10 @@ bool CShadowProxyPackageUpdate::ApplyRebuildRules(const nlohmann::json& previous
         return WriteManifest(manifest);
     }
 
-    const auto generatedPath = pending.proxyPath.substr(0, pending.proxyPath.size() - (sizeof(ShadowProxyExtension) - 1)) + ShadowProxyGeneratedExtension;
+    const auto generatedPath = ReplaceProxyExtension(pending.proxyPath, ShadowProxyGeneratedExtension);
 
-    if (generatedPath == previousPath)
-        return Failed(ConversionError::InvalidPackage, "the edited proxy " + previousPath + " is where the new proxy goes: rename it and adopt it");
+    if (EqualsIgnoringASCIICase(previousPath, generatedPath) || EqualsIgnoringASCIICase(previousPath, pending.reportPath))
+        return RecordFailure(ConversionError::InvalidPackage, "the edited proxy " + previousPath + " is where the new proxy or its report goes: rename it and adopt it");
 
     m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::StaleShadowProxy,
                          "the casters of the edited proxy " + previousPath + " moved: it is kept and stale, and the new proxy is " + generatedPath + "; merge the two and adopt the result");
@@ -515,7 +494,27 @@ bool CShadowProxyPackageUpdate::ApplyRebuildRules(const nlohmann::json& previous
     manifest[s_ShadowProxyKey] = previous;
     m_Summary.outcome          = ShadowProxyOutcome::Diverged;
 
-    return WritePackageFile(generatedPath, pending.pProxy, pending.proxyBytes) && WritePackageFile(pending.reportPath, pending.pReport, pending.reportBytes) && WriteManifest(manifest);
+    return WritePendingProxy(generatedPath, pending, manifest);
+}
+
+//The rebuild rules (docs/ShadowProxy.md, "Rebuild and adopt"): writes the pending proxy, or keeps an edited one, and
+//the manifest with the entry that applies, last.
+bool CShadowProxyPackageUpdate::WriteByRebuildRules(PreviousShadowProxy previousProxy, const nlohmann::json& previous, const PendingShadowProxy& pending, nlohmann::json& manifest)
+{
+    if (pending.entry.is_null())
+    {
+        if (previousProxy == PreviousShadowProxy::Edited)
+            m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::StaleShadowProxy, "the package has no shadow proxy any more: adopt the edited proxy " + GetJSONString(previous, "model") + " to name it again");
+
+        m_Summary.outcome = ShadowProxyOutcome::None;
+
+        return WriteManifest(manifest);
+    }
+
+    if (previousProxy == PreviousShadowProxy::Edited)
+        return KeepEditedProxy(previous, pending, manifest);
+
+    return ReplaceProxy(previousProxy, previous, pending, manifest);
 }
 
 //The parameters of a rebuild: the request's, else those of the previous entry, else the conversion's defaults.
@@ -541,6 +540,7 @@ ShadowProxyParameters CShadowProxyPackageUpdate::SelectParameters(const nlohmann
     return parameters;
 }
 
+//Generates the proxy of the package's world model again and writes it by the rebuild rules.
 void CShadowProxyPackageUpdate::Rebuild()
 {
     nlohmann::json    manifest;
@@ -549,15 +549,16 @@ void CShadowProxyPackageUpdate::Rebuild()
     if (!ReadManifest(manifest) || !LoadWorldModel(manifest, world))
         return;
 
-    const auto previous   = GetJSONMember(manifest, s_ShadowProxyKey);
-    const auto parameters = SelectParameters(previous);
+    const auto previous      = GetJSONMember(manifest, s_ShadowProxyKey);
+    const auto previousProxy = ClassifyPreviousEntry(previous);
+    const auto parameters    = SelectParameters(previous);
 
     ShadowProxyBuild build;
     std::string      error;
 
     if (!BuildShadowProxy(world.model, parameters, build, error))
     {
-        Failed(ConversionError::InvalidPackage, "the shadow proxy of " + world.path + " could not be generated: " + error);
+        RecordFailure(ConversionError::InvalidPackage, "the shadow proxy of " + world.path + " could not be generated: " + error);
         return;
     }
 
@@ -573,9 +574,40 @@ void CShadowProxyPackageUpdate::Rebuild()
     pending.pReport     = reinterpret_cast<const std::uint8_t*>(build.report.data());
     pending.reportBytes = build.report.size();
 
-    ApplyRebuildRules(previous, pending, manifest);
+    WriteByRebuildRules(previousProxy, previous, pending, manifest);
 }
 
+//Reads the edited proxy, a GLB that references no other file.
+bool CShadowProxyPackageUpdate::LoadEditedProxy(const std::string& editedPath, std::vector<std::uint8_t>& file, tinygltf::Model& proxy)
+{
+    if (!ReadPackageFile(editedPath, file))
+        return RecordFailure(ConversionError::InvalidShadowProxy, "cannot read the edited proxy " + editedPath);
+
+    const ExternalFiles noFiles;
+    std::string         error;
+
+    if (!IsGLB(file))
+        return RecordFailure(ConversionError::InvalidShadowProxy, "the edited proxy " + editedPath + " is not a GLB");
+
+    if (!LoadGLTFDocument(file, {}, noFiles, proxy, error))
+        return RecordFailure(ConversionError::InvalidShadowProxy, "the edited proxy " + editedPath + " is not a GLB tinygltf reads: " + error);
+
+    return true;
+}
+
+//Reports each group whose opaque casters have open edges, for a person to check.
+void CShadowProxyPackageUpdate::ReportOpenEdges(const ShadowProxyCheck& check)
+{
+    for (const auto& open : check.openEdges)
+    {
+        const auto& first    = open.first;
+        const auto  position = "(" + std::to_string(first.x) + ", " + std::to_string(first.y) + ", " + std::to_string(first.z) + ")";
+
+        m_Diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::OpenShadowProxyEdges, open.group + " has " + std::to_string(open.count) + " open edges, which no triangle bounds the other way, the first at " + position);
+    }
+}
+
+//Checks <resource>.shadow.edited.glb against the proxy document and names it in the manifest as the package's proxy.
 void CShadowProxyPackageUpdate::Adopt()
 {
     nlohmann::json    manifest;
@@ -590,13 +622,13 @@ void CShadowProxyPackageUpdate::Adopt()
 
     if (!ReadShadowCasters(world.model, casters, error))
     {
-        Failed(ConversionError::InvalidPackage, "the casters of " + world.path + " cannot be read: " + error);
+        RecordFailure(ConversionError::InvalidPackage, "the casters of " + world.path + " cannot be read: " + error);
         return;
     }
 
     if (!GetJSONNumber(manifest, "unitScale", unitScale) || !(unitScale > 0))
     {
-        Failed(ConversionError::InvalidPackage, "the manifest has no unitScale above 0");
+        RecordFailure(ConversionError::InvalidPackage, "the manifest has no unitScale above 0");
         return;
     }
 
@@ -604,59 +636,21 @@ void CShadowProxyPackageUpdate::Adopt()
 
     const auto                editedPath = GetResourcePath(world.path) + ShadowProxyEditedExtension;
     std::vector<std::uint8_t> file;
+    tinygltf::Model           proxy;
+    ShadowProxyCheck          check;
 
-    if (!ReadPackageFile(editedPath, file))
-    {
-        Failed(ConversionError::InvalidShadowProxy, "cannot read the edited proxy " + editedPath);
+    if (!LoadEditedProxy(editedPath, file, proxy))
         return;
-    }
 
-    //The proxy references no other file: the callbacks find none.
-    ExternalFiles         noFiles;
-    tinygltf::TinyGLTF    loader;
-    tinygltf::FsCallbacks callbacks{};
-    callbacks.FileExists     = ExternalFileExists;
-    callbacks.ExpandFilePath = ExpandExternalFilePath;
-    callbacks.ReadWholeFile  = ReadExternalFile;
-    callbacks.user_data      = &noFiles;
-    loader.SetFsCallbacks(callbacks);
-    loader.SetImageLoader(SkipImage, nullptr);
-
-    tinygltf::Model proxy;
-    std::string     warning;
-    const bool      bGLB    = IsGLB(file) && file.size() <= std::numeric_limits<unsigned int>::max();
-    const bool      bLoaded = bGLB && loader.LoadBinaryFromMemory(&proxy, &error, &warning, file.data(), static_cast<unsigned int>(file.size()), "");
-
-    if (!bLoaded)
-    {
-        Failed(ConversionError::InvalidShadowProxy, "the edited proxy " + editedPath + " is not a GLB tinygltf reads: " + error);
-        return;
-    }
-
-    ShadowProxyCheck check;
     CheckShadowProxyDocument(proxy, world.model, casters, unitScale, check);
 
     if (!check.problems.empty())
     {
-        auto message = "the edited proxy " + editedPath + " is not valid: ";
-
-        for (std::size_t i = 0; i < check.problems.size() && i < s_MaxListedProblems; ++i)
-            message += (i ? "; " : "") + check.problems[i];
-
-        if (check.problems.size() > s_MaxListedProblems)
-            message += "; and " + std::to_string(check.problems.size() - s_MaxListedProblems) + " more";
-
-        Failed(ConversionError::InvalidShadowProxy, message);
+        RecordFailure(ConversionError::InvalidShadowProxy, DescribeProblems(editedPath, check.problems));
         return;
     }
 
-    for (const auto& open : check.openEdges)
-    {
-        const auto& first = open.first;
-        m_Diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::OpenShadowProxyEdges,
-                             open.group + " has " + std::to_string(open.count) + " open edges, which no triangle bounds the other way, the first at (" + std::to_string(first.x) + ", " + std::to_string(first.y) + ", " +
-                                 std::to_string(first.z) + ")");
-    }
+    ReportOpenEdges(check);
 
     //generator and parameters, for people, stay those of the proxy the edit started from.
     const auto     previous = GetJSONMember(manifest, s_ShadowProxyKey);
@@ -682,61 +676,94 @@ void CShadowProxyPackageUpdate::Adopt()
     WriteManifest(manifest);
 }
 
+//The entry of the manifest a conversion replaces, and what it names. A previous manifest that cannot be parsed has an
+//entry that cannot be used.
+void CShadowProxyPackageUpdate::ReadPreviousEntry(nlohmann::json& previous, PreviousShadowProxy& previousProxy)
+{
+    previous      = nullptr;
+    previousProxy = PreviousShadowProxy::None;
+
+    if (!m_Request.pPreviousManifest)
+        return;
+
+    const auto* pBegin = m_Request.pPreviousManifest;
+    const auto  old    = nlohmann::json::parse(pBegin, pBegin + static_cast<std::size_t>(m_Request.previousManifestBytes), nullptr, false);
+
+    if (!old.is_object())
+    {
+        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnusableShadowProxyEntry, "the previous manifest " + m_ManifestPath + " is not a render manifest: its shadow proxy entry is not kept");
+        previousProxy = PreviousShadowProxy::Unusable;
+        return;
+    }
+
+    previous      = GetJSONMember(old, s_ShadowProxyKey);
+    previousProxy = ClassifyPreviousEntry(previous);
+}
+
+//The proxy a conversion generated, as its manifest names it and the request gives it: an entry whose proxy is not the
+//request's, or a request without the proxy or its report, is refused.
+bool CShadowProxyPackageUpdate::ReadConvertedProxy(const nlohmann::json& converted, PendingShadowProxy& pending)
+{
+    pending.entry = GetJSONMember(converted, s_ShadowProxyKey);
+
+    if (pending.entry.is_null())
+        return true;
+
+    pending.proxyPath     = GetJSONString(pending.entry, "model");
+    pending.pProxy        = m_Request.pGeneratedProxy;
+    pending.proxyBytes    = static_cast<std::size_t>(m_Request.generatedProxyBytes);
+    pending.pReport       = m_Request.pGeneratedReport;
+    pending.reportBytes   = static_cast<std::size_t>(m_Request.generatedReportBytes);
+    const bool bProxyPath = IsPackagePath(pending.proxyPath) && EndsWith(pending.proxyPath, ShadowProxyExtension);
+    const bool bFiles     = pending.pProxy && pending.proxyBytes && pending.pReport && pending.reportBytes;
+
+    if (!bProxyPath || !bFiles)
+        return RecordFailure(ConversionError::InvalidRequest, "the converted manifest names a shadow proxy the request does not give");
+
+    if (!EqualsIgnoringASCIICase(GetJSONString(pending.entry, "proxySha256"), HashBytes(pending.pProxy, pending.proxyBytes)))
+        return RecordFailure(ConversionError::InvalidRequest, "the generated proxy of the request is not the one the converted manifest names");
+
+    pending.reportPath = ReplaceProxyExtension(pending.proxyPath, ShadowProxyReportExtension);
+
+    CopyTruncatedString(m_Summary.szCasterDigest, ReadCasterDigest(pending.entry));
+
+    return true;
+}
+
+//Writes the files a conversion held back by the rebuild rules, against the package as the conversion found it.
 void CShadowProxyPackageUpdate::Reconcile()
 {
-    nlohmann::json converted;
-    const auto     convertedBytes = static_cast<std::size_t>(m_Request.convertedManifestBytes);
+    nlohmann::json      converted;
+    nlohmann::json      previous;
+    PreviousShadowProxy previousProxy{};
+    PendingShadowProxy  pending;
+    const auto          convertedBytes = static_cast<std::size_t>(m_Request.convertedManifestBytes);
 
     if (!ParseManifest(m_Request.pConvertedManifest, convertedBytes, "the converted manifest", converted))
         return;
 
-    //The previous manifest only gives the entry to keep: one that cannot be read gives none.
-    nlohmann::json previous;
-
-    if (m_Request.pPreviousManifest)
+    if (FindWorldModelPath(converted).empty())
     {
-        const auto* pBegin = m_Request.pPreviousManifest;
-        const auto  old    = nlohmann::json::parse(pBegin, pBegin + static_cast<std::size_t>(m_Request.previousManifestBytes), nullptr, false);
-
-        if (!old.is_object())
-            m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnusableShadowProxyEntry, "the previous manifest " + m_ManifestPath + " is not a render manifest: its shadow proxy is not kept");
-
-        previous = GetJSONMember(old, s_ShadowProxyKey);
+        RecordFailure(ConversionError::InvalidRequest, "the converted manifest names no single world model");
+        return;
     }
 
-    PendingShadowProxy pending;
-    pending.entry = GetJSONMember(converted, s_ShadowProxyKey);
+    if (!ReadConvertedProxy(converted, pending))
+        return;
 
-    if (!pending.entry.is_null())
-    {
-        pending.proxyPath     = GetJSONString(pending.entry, "model");
-        const bool bProxyPath = IsPackagePath(pending.proxyPath) && EndsWith(pending.proxyPath, ShadowProxyExtension);
-
-        if (!bProxyPath || !m_Request.pGeneratedProxy || !m_Request.pGeneratedReport)
-        {
-            Failed(ConversionError::InvalidRequest, "the converted manifest names a shadow proxy the request does not give");
-            return;
-        }
-
-        pending.reportPath  = pending.proxyPath.substr(0, pending.proxyPath.size() - (sizeof(ShadowProxyExtension) - 1)) + ShadowProxyReportExtension;
-        pending.pProxy      = m_Request.pGeneratedProxy;
-        pending.proxyBytes  = static_cast<std::size_t>(m_Request.generatedProxyBytes);
-        pending.pReport     = m_Request.pGeneratedReport;
-        pending.reportBytes = static_cast<std::size_t>(m_Request.generatedReportBytes);
-
-        CopyTruncatedString(m_Summary.szCasterDigest, GetCasterDigest(pending.entry));
-    }
-
-    ApplyRebuildRules(previous, pending, converted);
+    ReadPreviousEntry(previous, previousProxy);
+    WriteByRebuildRules(previousProxy, previous, pending, converted);
 }
 
+//Checks the request: its reader and sink, the manifest's path, the borrowed files, the parameters, and the files a
+//command needs.
 bool CShadowProxyPackageUpdate::ValidateRequest()
 {
     if (!m_Request.pFileReader || !m_Request.pOutputSink)
-        return Failed(ConversionError::InvalidRequest, "the request has no file reader or no output sink");
+        return RecordFailure(ConversionError::InvalidRequest, "the request has no file reader or no output sink");
 
     if (!m_Request.szManifestPath || !ValidRequestString(m_Request.szManifestPath) || !IsPackagePath(m_Request.szManifestPath))
-        return Failed(ConversionError::InvalidRequest, "the manifest path is not a relative path of at most " + std::to_string(MaxConversionStringLength) + " bytes");
+        return RecordFailure(ConversionError::InvalidRequest, "the manifest path is not a relative path of at most " + std::to_string(MaxConversionStringLength) + " bytes");
 
     const auto IsBorrowed = [](const std::uint8_t* pData, std::uint64_t bytes) {
         return (pData || !bytes) && bytes <= std::numeric_limits<std::size_t>::max();
@@ -746,16 +773,16 @@ bool CShadowProxyPackageUpdate::ValidateRequest()
         IsBorrowed(m_Request.pGeneratedProxy, m_Request.generatedProxyBytes) && IsBorrowed(m_Request.pGeneratedReport, m_Request.generatedReportBytes);
 
     if (!bViews)
-        return Failed(ConversionError::InvalidRequest, "a file of the request has bytes but no data");
+        return RecordFailure(ConversionError::InvalidRequest, "a file of the request has bytes but no data");
 
     const bool bThickness = m_Request.thickness == 0 || (std::isfinite(m_Request.thickness) && m_Request.thickness > 0);
     const bool bChunkSize = m_Request.chunkSize == 0 || (std::isfinite(m_Request.chunkSize) && m_Request.chunkSize >= MinShadowProxyChunkSize);
 
     if (!bThickness || !bChunkSize)
-        return Failed(ConversionError::InvalidRequest, "the thickness must be 0 or finite and above 0, the chunk size 0 or finite and at least " + std::to_string(static_cast<int>(MinShadowProxyChunkSize)));
+        return RecordFailure(ConversionError::InvalidRequest, "the thickness must be 0 or finite and above 0, the chunk size 0 or finite and at least " + nlohmann::json(MinShadowProxyChunkSize).dump());
 
-    if (m_Request.command == ShadowProxyCommand::Reconcile && !m_Request.pConvertedManifest)
-        return Failed(ConversionError::InvalidRequest, "a reconcile request has no converted manifest");
+    if (m_Request.command == ShadowProxyCommand::Reconcile && (!m_Request.pConvertedManifest || !m_Request.convertedManifestBytes))
+        return RecordFailure(ConversionError::InvalidRequest, "a reconcile request has no converted manifest");
 
     m_ManifestPath      = m_Request.szManifestPath;
     m_ManifestDirectory = GetDirectory(m_ManifestPath);
@@ -763,6 +790,7 @@ bool CShadowProxyPackageUpdate::ValidateRequest()
     return true;
 }
 
+//Carries out the request's command once the request is valid.
 void CShadowProxyPackageUpdate::Run()
 {
     if (!ValidateRequest())
@@ -780,11 +808,13 @@ void CShadowProxyPackageUpdate::Run()
             Reconcile();
             break;
         default:
-            Failed(ConversionError::InvalidRequest, "unknown shadow proxy command");
+            RecordFailure(ConversionError::InvalidRequest, "unknown shadow proxy command");
             break;
     }
 }
 
+//UtilGoldSrcAssetConverterAPI_013::UpdateShadowProxy: carries out the request, turning exceptions into errors; a
+//failed request has no outcome.
 ShadowProxySummary UpdateShadowProxy(const ShadowProxyRequestView& request) noexcept
 {
     ShadowProxySummary     summary;

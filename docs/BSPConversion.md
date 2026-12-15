@@ -619,7 +619,8 @@ ctest --test-dir build -C Debug --output-on-failure
   an independent GLB reader and tinygltf.
 - `UtilGoldSrcAssetConverter.ShadowProxy` generates shadow proxies from small world models written in code and
   checks their solids, the report and `casterDigest`, and runs `UpdateShadowProxy` on packages held in memory: rebuild,
-  the rules that keep an edited proxy, external buffers, reconcile and the checks of adopt.
+  the rules that keep an edited proxy or refuse to replace a file they cannot tell from one, external buffers and
+  their uris, reconcile, the checks of adopt and the open edge count.
 - `UtilGoldSrcAssetConverter.DLL` loads the built DLL, resolves the interface through `CreateInterface` and converts
   through caller-implemented sinks only; a rebuild of the converted package gives the conversion's proxy again.
 - `UtilGoldSrcAssetConverter.GLTFValidator` (`UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`, needs node and npm) runs
@@ -627,7 +628,8 @@ ctest --test-dir build -C Debug --output-on-failure
   (same option, needs Python) computes `casterDigest` again from [ShadowProxy.md](ShadowProxy.md) alone on the world
   models the shadow proxy tests write, and fails when it differs from the converter's.
   `UtilGoldSrcAssetConverter.ShadowProxyCLI` (same option) converts the test map with the command line tool, then
-  rebuilds, edits, converts again, adopts and converts again, checking what each step keeps.
+  rebuilds, edits, converts again, converts without the manifest, adopts and converts again, checking what each step
+  keeps, and converts a map whose name ends with `.shadow`.
 - `UtilGoldSrcAssetConverter.DiligentLoader` (when `DILIGENT_INCLUDE_DIRS`, `DILIGENT_LIBRARY_DIRS` and
   `DILIGENT_LIBRARIES` name the prebuilt DiligentEngine) loads every output with `GLTF::Model` without a device.
 

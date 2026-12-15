@@ -17,7 +17,6 @@ namespace GoldSrcAssetConverter
 {
 //Names of the proxy document (docs/ShadowProxy.md, "The proxy document").
 constexpr char s_ChunkSeparator  = '_';
-constexpr char s_MaskAlphaMode[] = "MASK";
 constexpr char s_GeneratorTool[] = "shadowproxy";
 constexpr char s_NameSeparator   = ' ';
 
@@ -733,7 +732,7 @@ bool CShadowProxyBuilder::AddMaterials(const ShadowCasterSet& casters, tinygltf:
 
         tinygltf::Material copy;
         copy.name        = source.name;
-        copy.alphaMode   = s_MaskAlphaMode;
+        copy.alphaMode   = MaskAlphaMode;
         copy.alphaCutoff = source.alphaCutoff;
         copy.doubleSided = true;
 

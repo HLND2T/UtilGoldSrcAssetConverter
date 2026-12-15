@@ -99,6 +99,9 @@ std::string MakeFloatBitsKey(float value);
 //Whether path is longer than extension and ends with it, whatever the case of their ASCII letters.
 bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension);
 
+//Whether a and b are the same text but for the case of ASCII letters.
+bool EqualsIgnoringASCIICase(std::string_view a, std::string_view b);
+
 //UTF-8 text for JSON: the bytes themselves when they are UTF-8, otherwise each byte decoded as Latin-1 (U+0000 to
 //U+00FF, reversible) with bLatin1 set.
 std::string MakeJSONString(const std::string& bytes, bool& bLatin1);

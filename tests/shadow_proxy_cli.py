@@ -1,6 +1,7 @@
 """Exercises the shadow proxy commands of the real command line tool on the test map the BSP tests write
 (docs/ShadowProxy.md, "Rebuild and adopt"): a conversion, rebuild, a proxy edited in place kept by a new conversion,
-casters that move, adopt, and a conversion that keeps the adopted proxy.
+casters that move, adopt, a conversion that keeps the adopted proxy, a package whose manifest is gone, and a map whose
+name ends like a proxy's.
 
 usage: shadow_proxy_cli.py <GoldSrcAssetConverterCLI> <test output directory>
 """
@@ -14,7 +15,20 @@ import sys
 import tempfile
 
 RESOURCE = "converter_test"
+# A map whose resource name ends with ".shadow": its world model, <name>.glb, ends like a proxy.
+SHADOW_NAMED_RESOURCE = "converter_test.shadow"
 SCALE_THAT_MOVES_CASTERS = "2"
+REFUSED_THICKNESS = "4"
+MISSING_DIRECTORY = "no such directory"
+
+# An edit that changes nothing but the proxy's digest.
+EDIT_BYTES = b"\0"
+
+# What the tool prints for each outcome (GetShadowProxyOutcomeName).
+GENERATED = "shadow proxy generated"
+RESTAMPED = "stamped with the world model"
+DIVERGED = "kept but stale"
+ADOPTED = "adopted"
 
 
 def run(*arguments, success=True):
@@ -30,8 +44,12 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def read_manifest(manifest):
+    return json.loads(manifest.read_text())
+
+
 def entry(manifest):
-    return json.loads(manifest.read_text())["shadowProxy"]
+    return read_manifest(manifest)["shadowProxy"]
 
 
 def expect(condition, message):
@@ -39,7 +57,7 @@ def expect(condition, message):
         raise AssertionError(message)
 
 
-def exercise(root):
+def exercise_rules(root):
     source = root / f"{RESOURCE}.bsp"
     shutil.copyfile(bsp, source)
 
@@ -49,39 +67,64 @@ def exercise(root):
     edited = output / RESOURCE / f"{RESOURCE}.shadow.edited.glb"
     generated = output / RESOURCE / f"{RESOURCE}.shadow.generated.glb"
 
-    def convert(*options):
-        return run(str(source), "-o", str(output), *options)
+    def convert(*options, success=True):
+        return run(str(source), "-o", str(output), *options, success=success)
 
-    expect("shadow proxy generated" in convert(), "a conversion generates the proxy")
+    expect(GENERATED in convert(), "a conversion generates the proxy")
     converted = digest(proxy)
 
-    expect("shadow proxy generated" in run("--shadow-proxy", "rebuild", str(manifest)), "rebuild generates the proxy")
+    expect(GENERATED in run("--shadow-proxy", "rebuild", str(manifest)), "rebuild generates the proxy")
     expect(digest(proxy) == converted, "rebuild gives the conversion's proxy")
 
     # A proxy edited in place survives a new conversion.
-    proxy.write_bytes(proxy.read_bytes() + b"\0")
+    proxy.write_bytes(proxy.read_bytes() + EDIT_BYTES)
     in_place = digest(proxy)
-    expect("stamped with the world model" in convert(), "a new conversion keeps the edited proxy")
+    expect(RESTAMPED in convert(), "a new conversion keeps the edited proxy")
     expect(digest(proxy) == in_place and entry(manifest)["proxySha256"] == converted, "the edited proxy and its entry stay")
 
     # Casters that move leave the edited proxy stale, with the new proxy beside it.
     output_text = convert("--scale", SCALE_THAT_MOVES_CASTERS)
-    expect("kept but stale" in output_text and generated.is_file(), "moved casters leave the new proxy beside the edited one")
+    expect(DIVERGED in output_text and generated.is_file(), "moved casters leave the new proxy beside the edited one")
     expect(digest(proxy) == in_place and entry(manifest)["model"] == f"{RESOURCE}/{RESOURCE}.shadow.glb", "the manifest keeps the edited proxy")
+
+    # Without its manifest, the package no longer says the proxy is generated: a conversion does not replace it.
+    saved = manifest.read_bytes()
+    manifest.unlink()
+    convert("--scale", SCALE_THAT_MOVES_CASTERS, success=False)
+    expect(digest(proxy) == in_place, "a conversion without the manifest does not replace the edited proxy")
+    manifest.write_bytes(saved)
 
     # The merged proxy is adopted, and later conversions keep it.
     run("--shadow-proxy", "adopt", str(manifest), success=False)
     shutil.copyfile(generated, edited)
-    expect("adopted" in run("--shadow-proxy", "adopt", str(manifest)), "adopt names the edited proxy")
+    expect(ADOPTED in run("--shadow-proxy", "adopt", str(manifest)), "adopt names the edited proxy")
     adopted = entry(manifest)
     expect(adopted["model"] == f"{RESOURCE}/{RESOURCE}.shadow.edited.glb" and adopted["origin"] == "edited", "the entry names the adopted proxy")
     expect(adopted["proxySha256"] == digest(edited), "the entry has the adopted proxy's digest")
-    expect("stamped with the world model" in convert("--scale", SCALE_THAT_MOVES_CASTERS), "a new conversion keeps the adopted proxy")
+    expect(RESTAMPED in convert("--scale", SCALE_THAT_MOVES_CASTERS), "a new conversion keeps the adopted proxy")
 
-    # Command lines that mix the commands with conversion options are refused.
-    run("--shadow-proxy", "adopt", str(manifest), "--shadow-proxy-thickness", "4", success=False)
+    # Command lines that mix the commands with conversion options are refused before anything is read.
+    run("--shadow-proxy", "adopt", str(manifest), "--shadow-proxy-thickness", REFUSED_THICKNESS, success=False)
     run("--shadow-proxy", "rebuild", str(manifest), "--gltf", success=False)
+    run("--shadow-proxy", "rebuild", str(manifest), "--wad-dir", str(root / MISSING_DIRECTORY), success=False)
     run("--shadow-proxy", "merge", str(manifest), success=False)
+
+
+def exercise_shadow_named_map(root):
+    source = root / f"{SHADOW_NAMED_RESOURCE}.bsp"
+    shutil.copyfile(bsp, source)
+
+    for options in [(), ("--no-shadow-proxy",)]:
+        output = root / ("out" + "".join(options))
+        run(str(source), "-o", str(output), *options)
+
+        manifest = read_manifest(output / f"{SHADOW_NAMED_RESOURCE}.manifest.json")
+        world = output / manifest["models"][0]
+        expect(world.name == f"{SHADOW_NAMED_RESOURCE}.glb" and world.is_file(), "the world model of a map named like a proxy is written")
+        expect(("shadowProxy" in manifest) == (not options), "the proxy is generated unless it is turned off")
+
+        if not options:
+            expect((output / entry(output / f"{SHADOW_NAMED_RESOURCE}.manifest.json")["model"]).is_file(), "its proxy is written beside it")
 
 
 if __name__ == "__main__":
@@ -89,6 +132,9 @@ if __name__ == "__main__":
     bsp = Path(sys.argv[2]) / f"{RESOURCE}.bsp"
 
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(directory))
+        exercise_rules(Path(directory))
+
+    with tempfile.TemporaryDirectory() as directory:
+        exercise_shadow_named_map(Path(directory))
 
     print("UtilGoldSrcAssetConverter shadow proxy CLI tests passed")

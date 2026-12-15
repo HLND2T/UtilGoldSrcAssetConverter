@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <map>
 #include <set>
@@ -15,10 +14,8 @@
 namespace GoldSrcAssetConverter
 {
 constexpr char s_OpaqueAlphaMode[]     = "OPAQUE";
-constexpr char s_MaskAlphaMode[]       = "MASK";
 constexpr char s_PositionAttribute[]   = "POSITION";
 constexpr char s_TexcoordAttribute[]   = "TEXCOORD_0";
-constexpr char s_DataURIPrefix[]       = "data:";
 constexpr char s_GroupNamePrefix[]     = "ShadowProxy_";
 constexpr char s_DuplicateSeparator    = '.';
 constexpr int  s_DuplicateSuffixDigits = 3;
@@ -32,37 +29,34 @@ constexpr std::size_t s_MaxModelDigits = std::numeric_limits<std::uint32_t>::dig
 
 constexpr std::uint64_t s_DecimalBase = 10;
 
-constexpr std::size_t s_Vector3Components = 3;
-constexpr std::size_t s_Vector2Components = 2;
-constexpr std::size_t s_TriangleCorners   = 3;
-constexpr std::size_t s_MatrixColumn      = 4;
-
-//The components of a position.
-constexpr std::size_t s_AxisX = 0;
-constexpr std::size_t s_AxisY = 1;
-constexpr std::size_t s_AxisZ = 2;
-
 //The corners of a triangle; a mirroring transform swaps the last two to turn it back.
 constexpr std::size_t s_FirstCorner  = 0;
 constexpr std::size_t s_SecondCorner = 1;
 constexpr std::size_t s_ThirdCorner  = 2;
 
+//The depth of a group node: a child of BSP_Root, at depth 0.
+constexpr std::size_t s_GroupDepth = 1;
+
+//What a child of BSP_Root is: no group, the static set's group, or a brush model's.
+enum class ProxyGroup : std::uint32_t
+{
+    None,
+    Static,
+    BrushModel
+};
+
 //The world model's root transform for unitScale, (x, y, z) -> (x, z, -y) * unitScale, column-major.
 static Matrix4d MakeRootMatrix(double unitScale)
 {
-    constexpr std::size_t s_ColumnX = 0;
-    constexpr std::size_t s_ColumnY = s_MatrixColumn;
-    constexpr std::size_t s_ColumnZ = 2 * s_MatrixColumn;
-    constexpr std::size_t s_RowX    = 0;
-    constexpr std::size_t s_RowY    = 1;
-    constexpr std::size_t s_RowZ    = 2;
-    constexpr std::size_t s_Last    = MatrixElements - 1;
+    const auto Element = [](std::size_t column, std::size_t row) {
+        return column * MatrixColumn + row;
+    };
 
     Matrix4d matrix{};
-    matrix[s_ColumnX + s_RowX] = unitScale;
-    matrix[s_ColumnY + s_RowZ] = -unitScale;
-    matrix[s_ColumnZ + s_RowY] = unitScale;
-    matrix[s_Last]             = 1;
+    matrix[Element(AxisX, AxisX)]                       = unitScale;
+    matrix[Element(AxisY, AxisZ)]                       = -unitScale;
+    matrix[Element(AxisZ, AxisY)]                       = unitScale;
+    matrix[Element(MatrixColumn - 1, MatrixColumn - 1)] = 1;
 
     return matrix;
 }
@@ -70,9 +64,9 @@ static Matrix4d MakeRootMatrix(double unitScale)
 //Whether name ends with the ".001" Blender gives a copy of a node or material whose name is taken.
 static bool HasDuplicateSuffix(std::string_view name)
 {
-    constexpr auto s_SuffixLength = static_cast<std::size_t>(s_DuplicateSuffixDigits) + 1;
+    constexpr auto suffixLength = static_cast<std::size_t>(s_DuplicateSuffixDigits) + 1;
 
-    if (name.size() <= s_SuffixLength || name[name.size() - s_SuffixLength] != s_DuplicateSeparator)
+    if (name.size() <= suffixLength || name[name.size() - suffixLength] != s_DuplicateSeparator)
         return false;
 
     const auto digits = name.substr(name.size() - s_DuplicateSuffixDigits);
@@ -111,6 +105,15 @@ static bool ParseBrushGroupName(const std::string& name, std::uint32_t& model)
     model = static_cast<std::uint32_t>(value);
 
     return true;
+}
+
+//Which group a child of BSP_Root named name is, with the brush model of a brush model's group.
+static ProxyGroup ParseGroupName(const std::string& name, std::uint32_t& model)
+{
+    if (name == ShadowProxyStaticGroupName)
+        return ProxyGroup::Static;
+
+    return ParseBrushGroupName(name, model) ? ProxyGroup::BrushModel : ProxyGroup::None;
 }
 
 std::uint32_t CShadowProxyEdgeCounter::GetVertex(const Vector3d& position)
@@ -178,11 +181,15 @@ public:
 private:
     void CheckReferences();
     void CheckRoot(int root);
-    bool CheckGroupName(const std::string& name);
+    void RecordGroup(const std::string& name, ProxyGroup group, std::uint32_t model);
     void VisitNode(int node, const std::string* pGroup, const Matrix4d& transform, std::size_t depth, CShadowProxyEdgeCounter* pEdges);
     void CheckMesh(int mesh, const std::string& group, const Matrix4d& transform, CShadowProxyEdgeCounter& edges);
     void CheckPrimitive(const tinygltf::Primitive& primitive, const std::string& where, const Matrix4d& transform, CShadowProxyEdgeCounter& edges);
     bool CheckMaterial(const tinygltf::Primitive& primitive, const std::string& where, bool& bMasked);
+    bool ReadPositions(const tinygltf::Primitive& primitive, const std::string& where, std::vector<float>& positions);
+    bool CheckTexcoords(const tinygltf::Primitive& primitive, const std::string& where, std::size_t vertexCount);
+    bool ReadTriangles(const tinygltf::Primitive& primitive, const std::string& where, std::size_t vertexCount, std::vector<std::uint32_t>& indices);
+    bool TransformPositions(const std::vector<float>& positions, const Matrix4d& transform, const std::string& where, std::vector<Vector3d>& points);
 
     void AddProblem(const std::string& problem)
     {
@@ -202,17 +209,14 @@ private:
 //images, which renderers ignore.
 void CShadowProxyChecker::CheckReferences()
 {
-    const auto IsExternal = [](const std::string& uri) {
-        return !uri.empty() && uri.compare(0, sizeof(s_DataURIPrefix) - 1, s_DataURIPrefix) != 0;
-    };
-
     for (const auto& image : m_Proxy.images)
     {
-        if (IsExternal(image.uri))
+        if (!image.uri.empty() && !IsDataURI(image.uri))
             AddProblem("the image \"" + image.name + "\" references the file " + image.uri);
     }
 }
 
+//BSP_Root is named so, has no mesh, and has the world model's root transform for the manifest's unitScale.
 void CShadowProxyChecker::CheckRoot(int root)
 {
     const auto& node = m_Proxy.nodes[root];
@@ -237,40 +241,24 @@ void CShadowProxyChecker::CheckRoot(int root)
     }
 }
 
-//Whether name is a group name of the proxy, whose model, for a brush model's group, is a runtime brush model of the
-//world model; a name like one that is not, or a group named twice, is a problem.
-bool CShadowProxyChecker::CheckGroupName(const std::string& name)
+//Records a group of the proxy: a group named twice, or a brush model's group whose model is not a runtime brush model
+//of the world model, is a problem.
+void CShadowProxyChecker::RecordGroup(const std::string& name, ProxyGroup group, std::uint32_t model)
 {
-    std::uint32_t model{};
-    const bool    bStatic = name == ShadowProxyStaticGroupName;
-    const bool    bBrush  = !bStatic && ParseBrushGroupName(name, model);
-
-    if (!bStatic && !bBrush)
-    {
-        if (name.compare(0, sizeof(s_GroupNamePrefix) - 1, s_GroupNamePrefix) == 0)
-            AddProblem(DescribeName(name) + " is not a group name");
-
-        return false;
-    }
-
     if (!m_Groups.insert(name).second)
         AddProblem("the group " + name + " appears twice");
 
-    const bool bRuntime = !bBrush || std::binary_search(m_Casters.runtimeModels.begin(), m_Casters.runtimeModels.end(), model);
-
-    if (!bRuntime)
+    if (group == ProxyGroup::BrushModel && !std::binary_search(m_Casters.runtimeModels.begin(), m_Casters.runtimeModels.end(), model))
         AddProblem("the group " + name + " names no runtime brush model of the world model");
-
-    return true;
 }
 
 //Walks the scene below the root: the children of BSP_Root that are groups hold meshes, in their own coordinates, and
-//every other node must not.
+//every other node must not. The scene is at most MaxSceneDepth nodes deep, BSP_Root included, as the world model's.
 void CShadowProxyChecker::VisitNode(int node, const std::string* pGroup, const Matrix4d& transform, std::size_t depth, CShadowProxyEdgeCounter* pEdges)
 {
     const bool bNode = node >= 0 && static_cast<std::size_t>(node) < m_Proxy.nodes.size();
 
-    if (!bNode || m_Visited[node] || depth > MaxSceneDepth)
+    if (!bNode || m_Visited[node] || depth >= MaxSceneDepth)
     {
         AddProblem("the scene is not a tree of at most " + std::to_string(MaxSceneDepth) + " levels");
         return;
@@ -293,6 +281,7 @@ void CShadowProxyChecker::VisitNode(int node, const std::string* pGroup, const M
         VisitNode(child, pGroup, nodeTransform, depth + 1, pEdges);
 }
 
+//Checks every primitive of a mesh of the group, which has at least one.
 void CShadowProxyChecker::CheckMesh(int mesh, const std::string& group, const Matrix4d& transform, CShadowProxyEdgeCounter& edges)
 {
     if (static_cast<std::size_t>(mesh) >= m_Proxy.meshes.size())
@@ -302,6 +291,9 @@ void CShadowProxyChecker::CheckMesh(int mesh, const std::string& group, const Ma
     }
 
     const auto& gltfMesh = m_Proxy.meshes[mesh];
+
+    if (gltfMesh.primitives.empty())
+        AddProblem("the mesh \"" + gltfMesh.name + "\" in " + group + " has no primitive");
 
     for (std::size_t i = 0; i < gltfMesh.primitives.size(); ++i)
         CheckPrimitive(gltfMesh.primitives[i], "primitive " + std::to_string(i) + " of the mesh \"" + gltfMesh.name + "\" in " + group, transform, edges);
@@ -327,7 +319,7 @@ bool CShadowProxyChecker::CheckMaterial(const tinygltf::Primitive& primitive, co
     if (material.alphaMode == s_OpaqueAlphaMode)
         return true;
 
-    if (material.alphaMode != s_MaskAlphaMode)
+    if (material.alphaMode != MaskAlphaMode)
     {
         AddProblem(where + " has the material " + DescribeName(material.name) + " of alphaMode " + material.alphaMode + ": casters are OPAQUE or MASK");
         return false;
@@ -348,6 +340,137 @@ bool CShadowProxyChecker::CheckMaterial(const tinygltf::Primitive& primitive, co
     return true;
 }
 
+//The primitive's positions: a float VEC3 POSITION accessor of at least one element, all finite and within the
+//accessor's min and max, which a renderer takes as the primitive's bounds. False with a problem otherwise.
+bool CShadowProxyChecker::ReadPositions(const tinygltf::Primitive& primitive, const std::string& where, std::vector<float>& positions)
+{
+    const auto positionsAt = primitive.attributes.find(s_PositionAttribute);
+    const bool bPositions  = positionsAt != primitive.attributes.end() && ReadFloatAccessor(m_Proxy, positionsAt->second, TINYGLTF_TYPE_VEC3, Vector3Components, positions);
+
+    if (!bPositions || positions.empty())
+    {
+        AddProblem(where + " has no float VEC3 POSITION accessor with elements that can be read");
+        return false;
+    }
+
+    if (!std::all_of(positions.begin(), positions.end(), [](float value) { return std::isfinite(value); }))
+    {
+        AddProblem(where + " has a position that is not finite");
+        return false;
+    }
+
+    const auto& accessor = m_Proxy.accessors[positionsAt->second];
+
+    if (accessor.minValues.size() != Vector3Components || accessor.maxValues.size() != Vector3Components)
+    {
+        AddProblem(where + " has a POSITION accessor without min and max");
+        return false;
+    }
+
+    //min and max hold float values written as decimals: a value rounding to the float next to one stays within.
+    constexpr auto s_Lowest  = -std::numeric_limits<float>::infinity();
+    constexpr auto s_Highest = std::numeric_limits<float>::infinity();
+
+    for (std::size_t axis = 0; axis < Vector3Components; ++axis)
+    {
+        const auto low  = std::nextafter(static_cast<float>(accessor.minValues[axis]), s_Lowest);
+        const auto high = std::nextafter(static_cast<float>(accessor.maxValues[axis]), s_Highest);
+
+        for (std::size_t i = axis; i < positions.size(); i += Vector3Components)
+        {
+            if (!(positions[i] >= low && positions[i] <= high))
+            {
+                AddProblem(where + " has positions outside the min and max of its POSITION accessor: update them");
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+//A masked primitive's TEXCOORD_0: float VEC2, finite, one for each position. False with a problem otherwise.
+bool CShadowProxyChecker::CheckTexcoords(const tinygltf::Primitive& primitive, const std::string& where, std::size_t vertexCount)
+{
+    const auto         texcoordsAt = primitive.attributes.find(s_TexcoordAttribute);
+    std::vector<float> texcoords;
+    const bool         bTexcoords = texcoordsAt != primitive.attributes.end() && ReadFloatAccessor(m_Proxy, texcoordsAt->second, TINYGLTF_TYPE_VEC2, Vector2Components, texcoords);
+
+    if (!bTexcoords || texcoords.size() != vertexCount * Vector2Components)
+    {
+        AddProblem(where + " is masked but has no float VEC2 TEXCOORD_0 accessor with one element for each position");
+        return false;
+    }
+
+    if (!std::all_of(texcoords.begin(), texcoords.end(), [](float value) { return std::isfinite(value); }))
+    {
+        AddProblem(where + " has a texture coordinate that is not finite");
+        return false;
+    }
+
+    return true;
+}
+
+//The primitive's indices: at least one whole triangle, every index one of its vertexCount positions. False with a
+//problem otherwise.
+bool CShadowProxyChecker::ReadTriangles(const tinygltf::Primitive& primitive, const std::string& where, std::size_t vertexCount, std::vector<std::uint32_t>& indices)
+{
+    if (primitive.indices < 0 || !ReadIndexAccessor(m_Proxy, primitive.indices, indices))
+    {
+        AddProblem(where + " has no index accessor that can be read");
+        return false;
+    }
+
+    const bool bTriangles = !indices.empty() && indices.size() % TriangleCornerCount == 0;
+    const bool bIndices   = std::all_of(indices.begin(), indices.end(), [vertexCount](std::uint32_t index) { return index < vertexCount; });
+
+    if (!bTriangles || !bIndices)
+    {
+        AddProblem(where + " has indices that are not whole triangles of its positions");
+        return false;
+    }
+
+    return true;
+}
+
+//The positions in the group's coordinates, each of which a float can hold. False with a problem otherwise.
+bool CShadowProxyChecker::TransformPositions(const std::vector<float>& positions, const Matrix4d& transform, const std::string& where, std::vector<Vector3d>& points)
+{
+    points.clear();
+
+    for (std::size_t i = 0; i < positions.size(); i += Vector3Components)
+    {
+        const auto point = TransformPoint(transform, positions[i + AxisX], positions[i + AxisY], positions[i + AxisZ]);
+
+        if (!IsFloatCoordinate(point.x) || !IsFloatCoordinate(point.y) || !IsFloatCoordinate(point.z))
+        {
+            AddProblem(where + " has a position that its node's transform takes beyond what a float holds");
+            return false;
+        }
+
+        points.push_back(point);
+    }
+
+    return true;
+}
+
+//Adds the triangles of indices, between points, to the edges of their group, turned back when the transform mirrors.
+static void AddTriangleEdges(const std::vector<std::uint32_t>& indices, const std::vector<Vector3d>& points, bool bMirroring, CShadowProxyEdgeCounter& edges)
+{
+    for (std::size_t i = 0; i < indices.size(); i += TriangleCornerCount)
+    {
+        const auto& first  = points[indices[i + s_FirstCorner]];
+        const auto& second = points[indices[i + s_SecondCorner]];
+        const auto& third  = points[indices[i + s_ThirdCorner]];
+
+        if (bMirroring)
+            edges.AddTriangle(first, third, second);
+        else
+            edges.AddTriangle(first, second, third);
+    }
+}
+
+//Checks a primitive as "The proxy document" asks, and counts the edges of an opaque one.
 void CShadowProxyChecker::CheckPrimitive(const tinygltf::Primitive& primitive, const std::string& where, const Matrix4d& transform, CShadowProxyEdgeCounter& edges)
 {
     if (primitive.mode != TINYGLTF_MODE_TRIANGLES)
@@ -356,78 +479,28 @@ void CShadowProxyChecker::CheckPrimitive(const tinygltf::Primitive& primitive, c
         return;
     }
 
-    bool bMasked{};
-
-    if (!CheckMaterial(primitive, where, bMasked))
-        return;
-
-    const auto         positionsAt = primitive.attributes.find(s_PositionAttribute);
-    std::vector<float> positions;
-    const bool         bPositions = positionsAt != primitive.attributes.end() && ReadFloatAccessor(m_Proxy, positionsAt->second, TINYGLTF_TYPE_VEC3, s_Vector3Components, positions);
-
-    if (!bPositions)
-    {
-        AddProblem(where + " has no float VEC3 POSITION accessor that can be read");
-        return;
-    }
-
-    const auto& accessor = m_Proxy.accessors[positionsAt->second];
-
-    if (accessor.minValues.size() != s_Vector3Components || accessor.maxValues.size() != s_Vector3Components)
-        AddProblem(where + " has a POSITION accessor without min and max");
-
-    if (!std::all_of(positions.begin(), positions.end(), [](float value) { return std::isfinite(value); }))
-        AddProblem(where + " has a position that is not finite");
-
-    if (bMasked)
-    {
-        const auto         texcoordsAt = primitive.attributes.find(s_TexcoordAttribute);
-        std::vector<float> texcoords;
-        const bool         bTexcoords = texcoordsAt != primitive.attributes.end() && ReadFloatAccessor(m_Proxy, texcoordsAt->second, TINYGLTF_TYPE_VEC2, s_Vector2Components, texcoords);
-
-        if (!bTexcoords)
-            AddProblem(where + " is masked but has no float VEC2 TEXCOORD_0 accessor that can be read");
-    }
-
+    bool                       bMasked{};
+    std::vector<float>         positions;
     std::vector<std::uint32_t> indices;
-    const auto                 vertexCount = positions.size() / s_Vector3Components;
+    std::vector<Vector3d>      points;
 
-    if (primitive.indices < 0 || !ReadIndexAccessor(m_Proxy, primitive.indices, indices))
-    {
-        AddProblem(where + " has no index accessor that can be read");
-        return;
-    }
-
-    const bool bIndices = indices.size() % s_TriangleCorners == 0 && std::all_of(indices.begin(), indices.end(), [vertexCount](std::uint32_t index) { return index < vertexCount; });
-
-    if (!bIndices)
-    {
-        AddProblem(where + " has indices that are not whole triangles of its positions");
-        return;
-    }
-
-    if (bMasked)
+    if (!CheckMaterial(primitive, where, bMasked) || !ReadPositions(primitive, where, positions))
         return;
 
-    const bool bMirroring = IsMirroring(transform);
+    const auto vertexCount = positions.size() / Vector3Components;
 
-    for (std::size_t i = 0; i < indices.size(); i += s_TriangleCorners)
-    {
-        Vector3d corners[s_TriangleCorners];
+    if (bMasked && !CheckTexcoords(primitive, where, vertexCount))
+        return;
 
-        for (std::size_t corner = 0; corner < s_TriangleCorners; ++corner)
-        {
-            const auto* pPosition = &positions[indices[i + corner] * s_Vector3Components];
-            corners[corner]       = TransformPoint(transform, pPosition[s_AxisX], pPosition[s_AxisY], pPosition[s_AxisZ]);
-        }
+    if (!ReadTriangles(primitive, where, vertexCount, indices) || !TransformPositions(positions, transform, where, points))
+        return;
 
-        if (bMirroring)
-            std::swap(corners[s_SecondCorner], corners[s_ThirdCorner]);
-
-        edges.AddTriangle(corners[s_FirstCorner], corners[s_SecondCorner], corners[s_ThirdCorner]);
-    }
+    if (!bMasked)
+        AddTriangleEdges(indices, points, IsMirroring(transform), edges);
 }
 
+//Checks the whole document: its references, its single root, the root's children, the groups among them with their
+//open edges, and the static group, which a proxy must have.
 void CShadowProxyChecker::Check()
 {
     CheckReferences();
@@ -449,26 +522,35 @@ void CShadowProxyChecker::Check()
 
     for (const auto child : m_Proxy.nodes[root].children)
     {
-        const bool bChild = child >= 0 && static_cast<std::size_t>(child) < m_Proxy.nodes.size();
-        const auto name   = bChild ? m_Proxy.nodes[child].name : std::string();
+        const bool    bChild = child >= 0 && static_cast<std::size_t>(child) < m_Proxy.nodes.size();
+        const auto    name   = bChild ? m_Proxy.nodes[child].name : std::string();
+        std::uint32_t model{};
+        const auto    group = ParseGroupName(name, model);
 
-        if (bChild && CheckGroupName(name))
+        if (group == ProxyGroup::None)
         {
-            CShadowProxyEdgeCounter edges;
-            VisitNode(child, &name, IdentityMatrix4d, 1, &edges);
+            if (name.compare(0, sizeof(s_GroupNamePrefix) - 1, s_GroupNamePrefix) == 0)
+                AddProblem(DescribeName(name) + " is not a group name");
 
-            ShadowProxyOpenEdges open;
-            open.group = name;
-            open.count = edges.CountOpenEdges(open.first);
+            VisitNode(child, nullptr, IdentityMatrix4d, s_GroupDepth, nullptr);
+            continue;
+        }
 
-            if (open.count)
-                m_Check.openEdges.push_back(std::move(open));
-        }
-        else
-        {
-            VisitNode(child, nullptr, IdentityMatrix4d, 1, nullptr);
-        }
+        RecordGroup(name, group, model);
+
+        CShadowProxyEdgeCounter edges;
+        VisitNode(child, &name, IdentityMatrix4d, s_GroupDepth, &edges);
+
+        ShadowProxyOpenEdges open;
+        open.group = name;
+        open.count = edges.CountOpenEdges(open.first);
+
+        if (open.count)
+            m_Check.openEdges.push_back(std::move(open));
     }
+
+    if (!m_Groups.count(ShadowProxyStaticGroupName))
+        AddProblem(std::string("the proxy has no ") + ShadowProxyStaticGroupName + " group under " + ShadowProxyRootNodeName + ": the static set would cast no shadow");
 }
 
 void CheckShadowProxyDocument(const tinygltf::Model& proxy, const tinygltf::Model& world, const ShadowCasterSet& casters, double unitScale, ShadowProxyCheck& check)

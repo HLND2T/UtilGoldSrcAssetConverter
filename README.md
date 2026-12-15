@@ -75,8 +75,9 @@ GoldSrcAssetConverterCLI --shadow-proxy adopt out/c1a0.manifest.json
 ```
 
 Neither command, nor converting the map again, replaces a proxy edited by hand: while its casters stay it is kept, and
-once they move the new proxy is written beside it as `out/c1a0/c1a0.shadow.generated.glb` (see "Rebuild and adopt" in
-`docs/ShadowProxy.md`).
+once they move the new proxy is written beside it as `out/c1a0/c1a0.shadow.generated.glb`. A proxy file the manifest
+does not name as generated, for instance after the manifest was deleted, stops the command instead of being replaced
+(see "Rebuild and adopt" in `docs/ShadowProxy.md`).
 
 ## Building
 

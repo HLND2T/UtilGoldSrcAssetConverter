@@ -7,6 +7,7 @@
 #include "ConversionCommon.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "ShadowProxy.h"
+#include "ShadowProxyGLTF.h"
 
 #include <nlohmann/json.hpp>
 
@@ -84,17 +85,19 @@ const json s_FaceRecordFields = json::array({"texinfo", "face", "firstIndex", "i
 
 constexpr ShadowProxyParameters s_DefaultParameters{s_Thickness, s_ChunkSize};
 
-constexpr char s_RootName[]        = "BSP_Root";
-constexpr char s_StaticName[]      = "ShadowProxy_Static";
-constexpr char s_BrushGroupName[]  = "ShadowProxy_Model_";
-constexpr char s_MaskAlphaMode[]   = "MASK";
-constexpr char s_BlendAlphaMode[]  = "BLEND";
-constexpr char s_GrateName[]       = "{grate";
-constexpr char s_FloorName[]       = "floor";
-constexpr char s_PropName[]        = "func_wall_prop";
-constexpr char s_DataURIPrefix[]   = "data:application/octet-stream;base64,";
-constexpr char s_Base64Alphabet[]  = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-constexpr char s_DefaultGeometry[] = "surface";
+constexpr char s_RootName[]          = "BSP_Root";
+constexpr char s_StaticName[]        = "ShadowProxy_Static";
+constexpr char s_BrushGroupName[]    = "ShadowProxy_Model_";
+constexpr char s_MaskAlphaMode[]     = "MASK";
+constexpr char s_BlendAlphaMode[]    = "BLEND";
+constexpr char s_GrateName[]         = "{grate";
+constexpr char s_FloorName[]         = "floor";
+constexpr char s_PropName[]          = "func_wall_prop";
+constexpr char s_DataURIPrefix[]     = "data:application/octet-stream;base64,";
+constexpr char s_Base64Alphabet[]    = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+constexpr char s_DefaultGeometry[]   = "surface";
+constexpr char s_PositionAttribute[] = "POSITION";
+constexpr char s_TexcoordAttribute[] = "TEXCOORD_0";
 
 /*
 ====================
@@ -374,7 +377,7 @@ static tinygltf::Model LoadWorld(const CTestWorld& world)
 {
     tinygltf::Model model;
     std::string     error;
-    Require(LoadShadowProxyWorldModel(world.Write(), OutputFormat::GLTF, model, error), "the test world loads");
+    Require(LoadShadowProxyWorldModel(world.Write(), model, error), "the test world loads");
 
     return model;
 }
@@ -1070,6 +1073,9 @@ constexpr char s_ReportPath[]    = "map/map.shadow.report.json";
 constexpr char s_EditedPath[]    = "map/map.shadow.edited.glb";
 constexpr char s_GeneratedPath[] = "map/map.shadow.generated.glb";
 
+//The generated path spelled with other letter case.
+constexpr char s_GeneratedCaseVariantPath[] = "map/MAP.shadow.generated.glb";
+
 constexpr int    s_ManifestSchema    = 2;
 constexpr int    s_ManifestIndent    = 2;
 constexpr double s_ThinnerThickness  = 4;
@@ -1083,6 +1089,15 @@ constexpr std::uint32_t s_DoorModel = 2;
 constexpr char s_BufferFile[]       = "map/map buffer.bin";
 constexpr char s_BufferURI[]        = "map%20buffer.bin";
 constexpr char s_OutsideBufferURI[] = "../map buffer.bin";
+
+//A buffer whose uri has a literal '+', the file a decoder taking '+' for a space would read instead, and uris whose
+//escapes are cut short, not hexadecimal, or a null character.
+constexpr char s_PlusBufferFile[]     = "map/map+buffer.bin";
+constexpr char s_PlusBufferURI[]      = "map+buffer.bin";
+constexpr char s_PlusAsSpaceFile[]    = "map/map buffer.bin";
+constexpr char s_TruncatedEscapeURI[] = "map%2";
+constexpr char s_NotHexadecimalURI[]  = "map%zzbuffer.bin";
+constexpr char s_NullEscapeURI[]      = "map%00buffer.bin";
 
 //The GLB container the edited proxies are written back in.
 constexpr std::uint32_t s_GLBVersion  = 2;
@@ -1306,6 +1321,37 @@ static int FindProxyNode(const json& gltf, const std::string& name)
     return -1;
 }
 
+//The primitive of the proxy whose material is the masked grate's.
+static json& FindMaskedPrimitive(json& gltf)
+{
+    for (auto& mesh : gltf["meshes"])
+    {
+        for (auto& primitive : mesh["primitives"])
+        {
+            if (primitive.value("material", -1) >= 0)
+                return primitive;
+        }
+    }
+
+    Require(false, "the proxy has a masked primitive");
+
+    return gltf;
+}
+
+//Hangs a chain of nodes nodes long under BSP_Root, the last nodes deep below it.
+static void AddNodeChain(json& gltf, std::size_t nodes)
+{
+    auto parent = FindProxyNode(gltf, s_RootName);
+
+    for (std::size_t i = 0; i < nodes; ++i)
+    {
+        const auto node = static_cast<int>(gltf["nodes"].size());
+        gltf["nodes"].push_back({{"name", "chain"}});
+        gltf["nodes"][parent]["children"].push_back(node);
+        parent = node;
+    }
+}
+
 //Rebuild writes the generated proxy, its report and the entry, the manifest last, as a conversion would.
 static void TestRebuildGenerates()
 {
@@ -1400,9 +1446,30 @@ static void TestRebuildKeepsEditedProxy()
     package[s_GeneratedPath]           = edited;
     const auto blocked                 = RunCommand(package, ShadowProxyCommand::Rebuild);
     Require(blocked.summary.error == ConversionError::InvalidPackage && blocked.written.empty(), "the new proxy does not replace an edited proxy at its path");
+
+    //Spelled with other letter case, as a case-insensitive file system finds it, or at the report's path.
+    for (const std::string protectedPath : {s_GeneratedCaseVariantPath, s_ReportPath})
+    {
+        auto variant                    = collision;
+        variant["shadowProxy"]["model"] = protectedPath;
+        auto variantPackage             = package;
+        variantPackage[s_ManifestPath]  = ToBytes(variant);
+        variantPackage[protectedPath]   = edited;
+        const auto variantRun           = RunCommand(variantPackage, ShadowProxyCommand::Rebuild);
+        Require(variantRun.summary.error == ConversionError::InvalidPackage && variantRun.written.empty(), "the new files do not replace an edited proxy at their paths, whatever the case");
+    }
+
+    //Without a casterDigest, whether the casters moved cannot be told.
+    auto undigested = ReadManifest(package);
+    undigested["shadowProxy"].erase("casterDigest");
+    package[s_ManifestPath] = ToBytes(undigested);
+    const auto unknown      = RunCommand(package, ShadowProxyCommand::Rebuild);
+    Require(unknown.summary.error == ConversionError::InvalidPackage && unknown.MessageHas("casterDigest") && unknown.written.empty(), "an edited entry without a casterDigest is refused");
 }
 
-//An entry that cannot be used is replaced, with a warning.
+//An entry that cannot be used is reported. A file at the proxy's path that the manifest does not name as an unchanged
+//generated proxy may be an edit: the package is refused rather than the file replaced, and without the file the proxy
+//is generated.
 static void TestUnusableEntry()
 {
     CTestWorld world;
@@ -1413,8 +1480,10 @@ static void TestUnusableEntry()
     const std::vector<std::function<void(json&)>> breakers = {
         [](json& entry) { entry["schemaVersion"] = ShadowProxySchemaVersion + 1; },
         [](json& entry) { entry["model"] = "../map.shadow.glb"; },
+        [](json& entry) { entry["model"] = std::string("map/map\0.shadow.glb", sizeof("map/map\0.shadow.glb") - 1); },
         [](json& entry) { entry["origin"] = "unknown"; },
         [](json& entry) { entry["model"] = s_EditedPath; },
+        [](json& entry) { entry = nullptr; },
     };
 
     for (const auto& Break : breakers)
@@ -1422,10 +1491,20 @@ static void TestUnusableEntry()
         auto package  = base;
         auto manifest = ReadManifest(package);
         Break(manifest["shadowProxy"]);
+
+        if (manifest["shadowProxy"].is_null())
+            manifest.erase("shadowProxy");
+
         package[s_ManifestPath] = ToBytes(manifest);
 
-        const auto run = RunCommand(package, ShadowProxyCommand::Rebuild);
-        Require(run.summary.outcome == ShadowProxyOutcome::Generated && run.HasDiagnostic(DiagnosticCode::UnusableShadowProxyEntry), "an unusable entry is replaced with a warning");
+        const auto refused = RunCommand(package, ShadowProxyCommand::Rebuild);
+        Require(refused.summary.error == ConversionError::InvalidPackage && refused.MessageHas("delete it") && refused.written.empty(), "a proxy no usable entry names is not replaced");
+
+        package.erase(s_ProxyPath);
+
+        const auto generated = RunCommand(package, ShadowProxyCommand::Rebuild);
+        Require(generated.summary.outcome == ShadowProxyOutcome::Generated && generated.written.count(s_ProxyPath), "without the file, the proxy is generated");
+        Require(generated.HasDiagnostic(DiagnosticCode::UnusableShadowProxyEntry) == manifest.contains("shadowProxy"), "an unusable entry is reported");
     }
 }
 
@@ -1454,6 +1533,22 @@ static void TestExternalBuffers()
     outside[s_WorldPath] = world.WriteWithExternalBuffer(s_OutsideBufferURI, buffer);
     const auto escaped   = RunCommand(outside, ShadowProxyCommand::Rebuild);
     Require(escaped.summary.error == ConversionError::InvalidPackage && escaped.MessageHas("not in the package"), "a buffer outside the package fails");
+
+    //'+' names itself, not a space, which a file of that name beside it would be.
+    auto plus               = MakePackage(world);
+    plus[s_WorldPath]       = world.WriteWithExternalBuffer(s_PlusBufferURI, buffer);
+    plus[s_PlusBufferFile]  = buffer;
+    plus[s_PlusAsSpaceFile] = {};
+    const auto plusRun      = RunCommand(plus, ShadowProxyCommand::Rebuild);
+    Require(plusRun.summary.outcome == ShadowProxyOutcome::Generated && plusRun.written.at(s_ProxyPath) == BuildProxy(world).proxy, "a '+' in a buffer's uri is the file's");
+
+    for (const char* szURI : {s_TruncatedEscapeURI, s_NotHexadecimalURI, s_NullEscapeURI})
+    {
+        auto malformed         = package;
+        malformed[s_WorldPath] = world.WriteWithExternalBuffer(szURI, buffer);
+        const auto run         = RunCommand(malformed, ShadowProxyCommand::Rebuild);
+        Require(run.summary.error == ConversionError::InvalidPackage && run.written.empty(), "a buffer uri with a malformed escape fails");
+    }
 }
 
 //Reconcile writes a conversion's held files as the rebuild rules decide, against the package as it was.
@@ -1506,12 +1601,34 @@ static void TestReconcile()
     Require(withoutProxy.summary.outcome == ShadowProxyOutcome::None && withoutProxy.HasDiagnostic(DiagnosticCode::StaleShadowProxy), "a conversion without a proxy warns of the edited one");
     Require(withoutProxy.written.at(s_ManifestPath) == convertedPlain, "the conversion's manifest is written");
 
+    //Without a previous manifest to read, the edited proxy is not replaced either.
     const auto notJSON    = ToBytes(std::string("not json"));
     const auto unreadable = Reconcile(package, &notJSON, converted, true);
-    Require(unreadable.summary.outcome == ShadowProxyOutcome::Generated && unreadable.HasDiagnostic(DiagnosticCode::UnusableShadowProxyEntry), "a previous manifest that cannot be read keeps nothing");
+    Require(unreadable.summary.error == ConversionError::InvalidPackage && unreadable.HasDiagnostic(DiagnosticCode::UnusableShadowProxyEntry) && unreadable.written.empty(), "a previous manifest that cannot be read replaces no proxy");
+
+    const auto noPrevious = Reconcile(package, nullptr, converted, true);
+    Require(noPrevious.summary.error == ConversionError::InvalidPackage && noPrevious.written.empty(), "a package without a manifest replaces no proxy");
 
     const auto incomplete = Reconcile(package, &previous, converted, false);
     Require(incomplete.summary.error == ConversionError::InvalidRequest && incomplete.written.empty(), "a converted entry needs the generated proxy");
+
+    ShadowProxyRequestView empty;
+    empty.command                = ShadowProxyCommand::Reconcile;
+    empty.pConvertedManifest     = converted.data();
+    empty.convertedManifestBytes = converted.size();
+    empty.pGeneratedProxy        = build.proxy.data();
+    empty.pGeneratedReport       = report.data();
+    empty.generatedReportBytes   = report.size();
+    Require(RunCommand(fresh, empty).summary.error == ConversionError::InvalidRequest, "a generated proxy of no bytes is refused");
+
+    auto other                          = manifest;
+    other["shadowProxy"]["proxySha256"] = Hash(edited);
+    const auto otherBytes               = ToBytes(other);
+    const auto mismatched               = Reconcile(fresh, nullptr, otherBytes, true);
+    Require(mismatched.summary.error == ConversionError::InvalidRequest && mismatched.written.empty(), "a generated proxy the converted entry does not name is refused");
+
+    const auto bare = ToBytes(json::object());
+    Require(Reconcile(fresh, nullptr, bare, false).summary.error == ConversionError::InvalidRequest, "a converted manifest without a world model is refused");
 }
 
 //An edge is open when no triangle bounds it the other way, however often either direction occurs: faces that coincide,
@@ -1625,6 +1742,21 @@ static void TestAdopt()
          }},
         {"no material", [](json& gltf) { gltf["materials"][0]["name"] = std::string(s_GrateName) + ".001"; }},
         {"alphaMode BLEND", [](json& gltf) { gltf["materials"][0]["alphaMode"] = s_BlendAlphaMode; }},
+        {"has no ShadowProxy_Static",
+         [](json& gltf) {
+             auto& children = gltf["nodes"][FindProxyNode(gltf, s_RootName)]["children"];
+             children.erase(std::find(children.begin(), children.end(), json(FindProxyNode(gltf, s_StaticName))));
+         }},
+        {"one element for each position", [](json& gltf) { gltf["accessors"][FindMaskedPrimitive(gltf)["attributes"][s_TexcoordAttribute].get<int>()]["count"] = 1; }},
+        {"outside the min and max",
+         [](json& gltf) {
+             auto& positions     = gltf["accessors"][gltf["meshes"][0]["primitives"][0]["attributes"][s_PositionAttribute].get<int>()];
+             positions["max"][0] = positions["min"][0];
+         }},
+        {"not whole triangles", [](json& gltf) { gltf["accessors"][gltf["meshes"][0]["primitives"][0]["indices"].get<int>()]["count"] = 0; }},
+        {"cannot parse one of its primitives", [](json& gltf) { gltf["meshes"][0]["primitives"].push_back({{"mode", s_ModeTriangles}}); }},
+        {"beyond what a float holds", [](json& gltf) { gltf["nodes"][FindProxyNode(gltf, s_StaticName)]["scale"] = {s_BeyondFloatScale, s_BeyondFloatScale, s_BeyondFloatScale}; }},
+        {"not a tree", [](json& gltf) { AddNodeChain(gltf, MaxSceneDepth); }},
     };
 
     for (const auto& edit : edits)
@@ -1639,6 +1771,11 @@ static void TestAdopt()
 
         Require(run.summary.error == ConversionError::InvalidShadowProxy && run.MessageHas(edit.szExpected) && run.written.empty(), "an invalid proxy is refused with the reason");
     }
+
+    //A scene as deep as the world model's may be is a tree.
+    auto deepest          = package;
+    deepest[s_EditedPath] = EditProxy(proxy, [](json& gltf) { AddNodeChain(gltf, MaxSceneDepth - 1); });
+    Require(RunCommand(deepest, ShadowProxyCommand::Adopt).summary.outcome == ShadowProxyOutcome::Adopted, "a scene MaxSceneDepth nodes deep is adopted");
 
     auto text          = package;
     text[s_EditedPath] = ToBytes(ParseGLB(proxy).gltf);
@@ -1684,6 +1821,14 @@ static void TestPackageRequests()
 
     Require(RunCommand(noManifest, ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a missing manifest fails");
     Require(RunCommand(MakePackage(world, noWorld), ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a manifest without a world model fails");
+
+    auto nested     = MakeManifest();
+    nested["graph"] = json::array({json{{"name", "Level"}, {"children", nested["graph"]}}});
+    Require(RunCommand(MakePackage(world, nested), ShadowProxyCommand::Rebuild).summary.outcome == ShadowProxyOutcome::Generated, "a world node under another graph node is found");
+
+    auto twice = MakeManifest();
+    twice["graph"].push_back(twice["graph"][0]);
+    Require(RunCommand(MakePackage(world, twice), ShadowProxyCommand::Rebuild).summary.error == ConversionError::InvalidPackage, "a manifest with two world models fails");
 }
 
 int main(int argc, char** argv)
