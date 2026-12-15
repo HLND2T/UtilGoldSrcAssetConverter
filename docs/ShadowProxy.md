@@ -1,0 +1,182 @@
+# Shadow proxy
+
+Status: this document is the contract of the shadow proxy of a converted map. ConverterVersion 22 writes no proxy; the
+generator and its `rebuild` and `adopt` commands are planned (#2450 of HLND2T-DiligentGraphics), and the sections
+below that describe them say what they will do.
+
+A map's faces are the boundaries between empty and solid space, one sided and without thickness. The faces of brushes
+against the sky or the outside of the map are removed when the map is compiled, so the outer side of a roof or of an
+outer wall is often missing. A shadow map rendered from these faces lets the sun through where depth bias, filtering
+or the size of a cascade's texels is larger than what the faces leave, and no bias or filter brings back an occluder
+that is not there. The shadow proxy is separate geometry that only casts shadows: the opaque faces are thickened into
+closed solids toward the inside of the map's brushes, and the masked faces (fences, grates) are kept as they are,
+alpha tested. It is not drawn in views, path traced, baked into light probes, collided with, culled with the PVS or
+decaled.
+
+## Files
+
+| File | Content |
+| --- | --- |
+| `<resource>/<resource>.shadow.glb` | the generated proxy |
+| `<resource>/<resource>.shadow.edited.glb` | a proxy corrected by hand and adopted (see "Rebuild and adopt") |
+| `<resource>/<resource>.shadow.generated.glb` | a new proxy that `rebuild` leaves beside an edited one whose casters changed |
+| `<resource>/<resource>.shadow.report.json` | what the generator could not decide by itself, for a person to check |
+
+The paths are relative to the manifest's directory, like every path of the world package (see "Render manifest" in
+[BSPConversion.md](BSPConversion.md)). The manifest's `shadowProxy` entry names the proxy in use; the other files are
+not read by renderers.
+
+## Manifest entry
+
+```json
+"shadowProxy": {
+  "schemaVersion": 1,
+  "model": "c1a0/c1a0.shadow.glb",
+  "origin": "generated",
+  "worldModel": { "sha256": "<SHA-256 of c1a0/c1a0.glb>", "buffers": [] },
+  "proxySha256": "<SHA-256 of c1a0/c1a0.shadow.glb>",
+  "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 1",
+  "parameters": { "thickness": 8, "chunkSize": 1024 }
+}
+```
+
+| Key | Read by | Meaning |
+| --- | --- | --- |
+| `schemaVersion` | renderers, tools | the schema of this entry and of the proxy document, 1 |
+| `model` | renderers, tools | the proxy's path; it is not in `models`, and no graph node names it |
+| `origin` | renderers, tools | `"generated"` or `"edited"`; renderers only report it |
+| `worldModel.sha256` | renderers, tools | the SHA-256 of the world model's file (the model of the graph's world node) when the entry was written |
+| `worldModel.buffers` | renderers, tools | for each buffer of the world model whose `uri` is not a `data:` URI, in buffer order: `uri` as the glTF writes it and `sha256` of the file it names (relative to the glTF file); empty for a GLB that keeps its buffer in its binary chunk |
+| `proxySha256` | tools | the SHA-256 of the proxy's file when the entry was written |
+| `casterDigest` | tools | the digest of the world's casters when the entry was written (see "Staleness") |
+| `generator` | nobody | the generator that wrote the proxy, for people |
+| `parameters` | nobody | the generator's parameters, for people: `thickness` and `chunkSize` in GoldSrc units |
+
+Digests are 64 hexadecimal digits, written in lowercase and compared ignoring case. The manifest keeps schema 2: a
+reader that does not know `shadowProxy` ignores it, and scene loaders such as the RTXPT path tracer never load the
+proxy, because it is neither in `models` nor in `graph`.
+
+A renderer uses the proxy only when the entry and the proxy are valid and current; otherwise it reports why once and
+casts shadows from the world's own geometry, the same as without the entry. It never rejects the package for the
+proxy:
+
+- no `shadowProxy`: the world's geometry, nothing reported;
+- `schemaVersion` other than 1, a `model` that is not a path, an unknown `origin` or `worldModel` without its digests:
+  not used;
+- the proxy file missing, outside the package directory, unreadable or not a valid proxy (see "The proxy document"):
+  not used;
+- the world model's file or one of the listed buffers no longer has its digest, or the world model has buffers the
+  entry does not list: not used, the proxy is stale (see "Staleness").
+
+## The proxy document
+
+The proxy is a GLB that references no other file. Its default scene has one root node, `BSP_Root`, whose children are
+the groups:
+
+```text
+BSP_Root                      the world model's root transform
+├── ShadowProxy_Static        GoldSrc coordinates of the map
+│   ├── chunk meshes
+│   └── ...
+└── ShadowProxy_Model_12      GoldSrc coordinates of BSP model 12
+```
+
+- `BSP_Root` has the world model's root transform, `(x, y, z) → (x, z, -y) × unitScale` with the manifest's
+  `unitScale` (see "Coordinates" in [BSPConversion.md](BSPConversion.md)), given as TRS or as `matrix`: no element of
+  its matrix differs from that transform's by more than 1e-5 × `unitScale`. Loaded together, the proxy and the world
+  model line up.
+- `ShadowProxy_Static` holds the static set (see "What casts shadows") in the map's GoldSrc coordinates.
+- `ShadowProxy_Model_<N>` holds the casters of the runtime brush model `N` (decimal, no leading zeros, `N ≥ 1`) in the
+  coordinates of that model, the space of the world model's `Model_<N>_Geometry` mesh. A renderer places it with the
+  transform of each entity showing the model, every frame. A brush model without a group casts with its own geometry.
+- A group name appears at most once. A primitive's coordinates are its node's: the product of the transforms from the
+  group node (included) down to the node with the mesh. Nodes outside the groups may exist (an editor adds cameras or
+  lights) but carry no mesh.
+- Every primitive is `TRIANGLES`, indexed, with a `POSITION` accessor of float `VEC3` (with `min` and `max`, as glTF
+  requires, which a renderer uses as the primitive's bounds). The static set is split into chunks of about
+  `chunkSize` units, so that a light's view culls them.
+- An opaque caster has no material, or a material whose `alphaMode` is `OPAQUE`. Its other attributes are ignored.
+- A masked caster has a material whose `alphaMode` is `MASK` and a `TEXCOORD_0` accessor. The material's name is the
+  name of exactly one material of the world model: a renderer takes that material's base color texture, with its
+  texture transform, and the proxy material's `alphaCutoff` and `doubleSided`. The proxy embeds no texture; textures
+  of proxy materials are ignored.
+- A `BLEND` material, a primitive of another mode, a missing or repeated group, or a mesh outside the groups makes the
+  proxy invalid.
+
+## What casts shadows
+
+The casters are defined on the converter's output, through `extras.goldsrc` (see
+[GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)). They are what the proxy replaces, and what the generator and
+`casterDigest` read:
+
+- The static set: the primitives of the world's surface mesh (`models[]` entry 0, `meshes.surface`) and of the
+  subtrees of package-owned entities. An inline entity is package-owned when its `renderFlags` has `STATIC_PROP` and
+  its node name is unique, and every entity showing its brush model is package-owned too; its subtree ends at nested
+  entity nodes.
+- The runtime brush models: for every other brush model `N ≥ 1`, the primitives of its surface mesh
+  (`models[]` entry `N`, `meshes.surface`).
+- Left out: primitives whose material's `surfaceType` is `sky`, `skybox` or `water`; trigger primitives, whose
+  material's `originalTextureName` is `aaatrigger` ignoring case or, without that field, whose material name starts
+  with `aaatrigger`; `BLEND` primitives; primitives without indices. Studio models and point entities are not covered:
+  they cast with their own geometry.
+- A primitive is masked when its material's `alphaMode` is `MASK`, opaque otherwise.
+
+## Replacement
+
+- The static set is replaced as a whole: with a proxy in use, the static set casts the proxy's opaque and masked
+  casters of `ShadowProxy_Static`; without one, the world's own opaque and masked primitives. Neither draws twice and
+  neither leaves anything out.
+- A runtime brush model with a group casts the group instead of its surface primitives; one without casts its own.
+- When a renderer finds anything wrong with the entry or the proxy, it uses none of the proxy.
+- Only shadow casting changes. Views, path tracing, light probe bakes, collision, the PVS and decals keep the world's
+  own geometry.
+
+## Staleness
+
+Renderers and tools check different things:
+
+- A renderer hashes the world model's file and the buffers the entry lists (they are hashed once per package version)
+  and uses the proxy only when every digest still matches. Any change of those bytes makes the proxy stale, even one
+  that does not move a caster; `rebuild` stamps it again.
+- The tools decide whether a change moved a caster with `casterDigest`, so that `rebuild` neither throws away a
+  correction made by hand nor keeps a proxy whose casters moved.
+- `proxySha256` tells the tools whether the proxy was edited after the entry was written.
+
+`casterDigest` version 1 is the SHA-256 of one record per caster primitive of the world model, sorted by group (the
+static set, then the brush models by number), then by the names of the nodes on the primitive's path, its mesh name
+and its primitive index, with document order breaking ties. Integers are little-endian `uint32`, real numbers
+little-endian IEEE 754 `float64` unless noted, and a string is its UTF-8 byte count as `uint32` followed by the bytes.
+A record is:
+
+1. the group: 0 for the static set, `N` for brush model `N`;
+2. the path: the number of nodes, then for each node from the scene's root node down to the node with the mesh, its
+   name and its local transform as 16 `float64` in column-major order (from `matrix`, or from `translation`,
+   `rotation` and `scale`); no nodes for a brush model's group, which the entity places at run time;
+3. the mesh name and the primitive index;
+4. the kind, 0 for opaque and 1 for masked; for a masked primitive, the material name, `alphaCutoff` (0.5 when
+   absent, as glTF defines) and `doubleSided` as `uint32`;
+5. the positions: their count, then `x`, `y`, `z` of each as `float32`;
+6. for a masked primitive, the texture coordinates of `TEXCOORD_0`: their count, then `u`, `v` of each as `float32`;
+7. the indices: their count, then each as `uint32`.
+
+Nothing else is covered: textures, colors and other material factors, normals, lightmaps, lights and the other
+extras can change without changing the digest, and so can the order of nodes or meshes in the document.
+
+## Rebuild and adopt
+
+These are the planned tool commands; both work on a converted package and leave the world model alone.
+
+- `rebuild` generates a proxy from the world model as it is now and compares the entry in the manifest:
+  - no entry, or an entry with `origin` `"generated"` whose proxy still has `proxySha256`: the generated proxy and a
+    new entry are written;
+  - an edited proxy (`origin` `"edited"`, or a proxy that no longer has `proxySha256`) whose `casterDigest` still
+    matches: only `worldModel` is written again, the proxy is kept;
+  - an edited proxy whose casters moved: the new proxy goes to `<resource>.shadow.generated.glb` with the report, and
+    the manifest is left as it is; the renderer finds the edited proxy stale until a person merges the two and adopts
+    the result.
+- `adopt` checks an edited proxy (`<resource>.shadow.edited.glb`) against "The proxy document" and the world model,
+  and writes an entry with `origin` `"edited"`, its `proxySha256`, the world model's digests and `casterDigest`.
+- A conversion writes the manifest again. The command-line tool reads the previous entry first, and applies the
+  `rebuild` rules to an edited proxy afterwards, so that converting a map again does not drop a correction made by
+  hand.
