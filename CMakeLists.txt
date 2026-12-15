@@ -18,6 +18,13 @@ else()
   option(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS "Build the converter tests" OFF)
 endif()
 
+# On 32-bit x86, GCC and Clang compute doubles in x87 registers, whose extended precision gives results x64 and MSVC do
+# not: the shadow proxy and its casterDigest, which hashes doubles, would differ between builds of one map. SSE2 math,
+# as the HLND2T-DiligentGraphics build uses (tools/x86-sse2.cmake); MSVC uses SSE2 on x86 already.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86|x86_64|AMD64)$")
+  add_compile_options(-msse2 -mfpmath=sse)
+endif()
+
 option(UTILGOLDSRCASSETCONVERTER_BUILD_CLI "Build the GoldSrcAssetConverterCLI command line tool" ON)
 
 option(UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS "Run the Khronos glTF-Validator (node + npm package gltf-validator) on the test outputs" OFF)

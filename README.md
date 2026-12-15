@@ -69,7 +69,9 @@ last.
 ## Building
 
 Requires CMake 3.20, Git and MSVC (Windows x86 or x64) or GCC (Linux x86 or x64, x86 with `g++-multilib` and
-`-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32`); continuous integration builds all four. The first configuration
+`-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32`); continuous integration builds all four. On 32-bit x86 the
+project compiles with SSE2 math (`-msse2 -mfpmath=sse`) rather than x87, so that every build gives the same shadow
+proxy and `casterDigest` for a map. The first configuration
 downloads the dependencies (see below) unless their source trees are given:
 
 ```bash
