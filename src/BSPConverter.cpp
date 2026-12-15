@@ -1480,13 +1480,13 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
         const ShadowProxyParameters parameters{request.options.shadowProxyThickness, request.options.shadowProxyChunkSize};
 
         tinygltf::Model world;
-        const bool      bLoaded = LoadShadowProxyWorldModel(file, request.options.format, world, error);
+        const bool      bLoaded = LoadShadowProxyWorldModel(file, world, error);
         const bool      bBuilt  = bLoaded && BuildShadowProxy(world, parameters, shadowProxy, error);
 
         if (!bBuilt)
             return Fail(result, ConversionError::InternalError, "the shadow proxy could not be generated: " + error);
 
-        shadowProxyEntry = MakeShadowProxyManifestEntry(shadowProxyPath, modelDigest, shadowProxy, parameters);
+        shadowProxyEntry = MakeShadowProxyManifestEntry(shadowProxyPath, {modelDigest, {}}, shadowProxy, parameters);
     }
 
     const auto manifestText = MakeRenderManifest(request.options, assetPath, lightProbeDirectory, environmentMapPath, sourceDigest, shadowProxyEntry).dump(2);

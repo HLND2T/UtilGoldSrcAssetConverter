@@ -16,14 +16,9 @@
 namespace GoldSrcAssetConverter
 {
 //Names of the proxy document (docs/ShadowProxy.md, "The proxy document").
-constexpr char s_RootNodeName[]     = "BSP_Root";
-constexpr char s_StaticGroupName[]  = "ShadowProxy_Static";
-constexpr char s_BrushGroupPrefix[] = "ShadowProxy_Model_";
-constexpr char s_ChunkSeparator     = '_';
-constexpr char s_MaskAlphaMode[]    = "MASK";
-constexpr char s_GeneratedOrigin[]  = "generated";
-constexpr char s_GeneratorTool[]    = "shadowproxy";
-constexpr char s_NameSeparator      = ' ';
+constexpr char s_ChunkSeparator  = '_';
+constexpr char s_GeneratorTool[] = "shadowproxy";
+constexpr char s_NameSeparator   = ' ';
 
 //The rays that measure the solid behind a face start on it and pass what they meet closer than this, in GoldSrc units:
 //they would otherwise stop at the face's neighbours, which touch it.
@@ -737,7 +732,7 @@ bool CShadowProxyBuilder::AddMaterials(const ShadowCasterSet& casters, tinygltf:
 
         tinygltf::Material copy;
         copy.name        = source.name;
-        copy.alphaMode   = s_MaskAlphaMode;
+        copy.alphaMode   = MaskAlphaMode;
         copy.alphaCutoff = source.alphaCutoff;
         copy.doubleSided = true;
 
@@ -871,7 +866,7 @@ bool CShadowProxyBuilder::Build(const ShadowCasterSet& casters, ShadowProxyBuild
     //The root has the world model's root transform, so that the two line up.
     const auto&    worldRoot = m_World.nodes[casters.rootNode];
     tinygltf::Node root;
-    root.name        = s_RootNodeName;
+    root.name        = ShadowProxyRootNodeName;
     root.matrix      = worldRoot.matrix;
     root.translation = worldRoot.translation;
     root.rotation    = worldRoot.rotation;
@@ -879,7 +874,7 @@ bool CShadowProxyBuilder::Build(const ShadowCasterSet& casters, ShadowProxyBuild
     proxy.nodes.push_back(std::move(root));
 
     tinygltf::Node staticGroup;
-    staticGroup.name = s_StaticGroupName;
+    staticGroup.name = ShadowProxyStaticGroupName;
     proxy.nodes.push_back(std::move(staticGroup));
 
     proxy.nodes[s_RootNode].children.push_back(s_StaticGroupNode);
@@ -899,7 +894,7 @@ bool CShadowProxyBuilder::Build(const ShadowCasterSet& casters, ShadowProxyBuild
 
         if (group.group != ShadowProxyStaticGroup)
         {
-            const auto node = chunks.empty() ? -1 : AddMeshNode(s_BrushGroupPrefix + std::to_string(group.group), chunks.begin()->second, document);
+            const auto node = chunks.empty() ? -1 : AddMeshNode(ShadowProxyBrushGroupPrefix + std::to_string(group.group), chunks.begin()->second, document);
 
             if (node >= 0)
             {
@@ -912,7 +907,7 @@ bool CShadowProxyBuilder::Build(const ShadowCasterSet& casters, ShadowProxyBuild
 
         for (const auto& [cell, triangles] : chunks)
         {
-            auto name = std::string(s_StaticGroupName);
+            auto name = std::string(ShadowProxyStaticGroupName);
 
             for (const auto component : cell)
                 name += s_ChunkSeparator + std::to_string(component);
@@ -928,7 +923,7 @@ bool CShadowProxyBuilder::Build(const ShadowCasterSet& casters, ShadowProxyBuild
     }
 
     tinygltf::Scene scene;
-    scene.name  = s_StaticGroupName;
+    scene.name  = ShadowProxyStaticGroupName;
     scene.nodes = {s_RootNode};
     proxy.scenes.push_back(std::move(scene));
     proxy.defaultScene    = 0;
@@ -958,17 +953,27 @@ bool BuildShadowProxy(const tinygltf::Model& world, const ShadowProxyParameters&
     return builder.Build(casters, build, error);
 }
 
-nlohmann::json MakeShadowProxyManifestEntry(const std::string& proxyPath, const std::string& worldModelDigest, const ShadowProxyBuild& build, const ShadowProxyParameters& parameters)
+nlohmann::json MakeShadowProxyWorldModelJSON(const ShadowProxyWorldModelDigests& digests)
 {
-    nlohmann::json worldModel;
-    worldModel["sha256"]  = worldModelDigest;
-    worldModel["buffers"] = nlohmann::json::array();
+    auto buffers = nlohmann::json::array();
 
+    for (const auto& buffer : digests.buffers)
+        buffers.push_back({{"uri", buffer.uri}, {"sha256", buffer.sha256}});
+
+    nlohmann::json worldModel;
+    worldModel["sha256"]  = digests.sha256;
+    worldModel["buffers"] = std::move(buffers);
+
+    return worldModel;
+}
+
+nlohmann::json MakeShadowProxyManifestEntry(const std::string& proxyPath, const ShadowProxyWorldModelDigests& worldModel, const ShadowProxyBuild& build, const ShadowProxyParameters& parameters)
+{
     nlohmann::json entry;
     entry["schemaVersion"] = ShadowProxySchemaVersion;
     entry["model"]         = proxyPath;
-    entry["origin"]        = s_GeneratedOrigin;
-    entry["worldModel"]    = std::move(worldModel);
+    entry["origin"]        = ShadowProxyGeneratedOrigin;
+    entry["worldModel"]    = MakeShadowProxyWorldModelJSON(worldModel);
     entry["proxySha256"]   = HashBytes(build.proxy.data(), build.proxy.size());
     entry["casterDigest"]  = {{"version", ShadowProxyCasterDigestVersion}, {"sha256", build.casterDigest}};
     entry["generator"]     = MakeGeneratorName();

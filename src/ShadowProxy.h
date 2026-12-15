@@ -12,7 +12,11 @@
 #    include <nlohmann/json.hpp>
 
 #    include <cstdint>
+#    include <map>
+#    include <set>
 #    include <string>
+#    include <tuple>
+#    include <utility>
 #    include <vector>
 
 //The shadow proxy of a converted map (docs/ShadowProxy.md): geometry that only casts shadows, generated from the
@@ -28,15 +32,30 @@ constexpr std::uint32_t ShadowProxySchemaVersion = 1;
 //The rules of casterDigest (docs/ShadowProxy.md, "Staleness").
 constexpr std::uint32_t ShadowProxyCasterDigestVersion = 1;
 
+//The glTF alpha mode of masked casters, in the world model and in the proxy.
+constexpr char MaskAlphaMode[] = "MASK";
+
 //Changes whenever the same world model and parameters give another proxy or report; the manifest entry's generator.
 constexpr std::uint32_t ShadowProxyGeneratorVersion = 1;
 
 //The schema of the report <resource>.shadow.report.json.
 constexpr std::uint32_t ShadowProxyReportSchemaVersion = 1;
 
-//The files of a proxy, after the resource name, in the asset directory.
-constexpr char ShadowProxyExtension[]       = ".shadow.glb";
-constexpr char ShadowProxyReportExtension[] = ".shadow.report.json";
+//The files of a proxy, after the resource name, in the asset directory: the generated proxy and its report, a proxy
+//edited by hand that adopt names, and the proxy rebuild writes beside an edited one whose casters moved.
+constexpr char ShadowProxyExtension[]          = ".shadow.glb";
+constexpr char ShadowProxyReportExtension[]    = ".shadow.report.json";
+constexpr char ShadowProxyEditedExtension[]    = ".shadow.edited.glb";
+constexpr char ShadowProxyGeneratedExtension[] = ".shadow.generated.glb";
+
+//The manifest entry's origin of a proxy (docs/ShadowProxy.md, "Manifest entry").
+constexpr char ShadowProxyGeneratedOrigin[] = "generated";
+constexpr char ShadowProxyEditedOrigin[]    = "edited";
+
+//The names of the proxy document (docs/ShadowProxy.md, "The proxy document").
+constexpr char ShadowProxyRootNodeName[]     = "BSP_Root";
+constexpr char ShadowProxyStaticGroupName[]  = "ShadowProxy_Static";
+constexpr char ShadowProxyBrushGroupPrefix[] = "ShadowProxy_Model_";
 
 //The group of the static set; a runtime brush model's group is its model index, from 1.
 constexpr std::uint32_t ShadowProxyStaticGroup = 0;
@@ -86,12 +105,14 @@ struct ShadowCasterGroup
 };
 
 //The casters of a world model (docs/ShadowProxy.md, "What casts shadows"). groups holds the static set first, then
-//every runtime brush model with a caster, by model index. rootNode is the scene's root node, BSP_Root, whose transform
-//the proxy's root copies; casterDigest is casterDigest version 1, in lowercase hexadecimal.
+//every runtime brush model with a caster, by model index. runtimeModels lists the runtime brush models, with a caster
+//or not, in increasing order: the models a proxy may have a group for. rootNode is the scene's root node, BSP_Root,
+//whose transform the proxy's root copies; casterDigest is casterDigest version 1, in lowercase hexadecimal.
 struct ShadowCasterSet
 {
     int                            rootNode{-1};
     std::vector<ShadowCasterGroup> groups;
+    std::vector<std::uint32_t>     runtimeModels;
     std::string                    casterDigest;
 };
 
@@ -105,7 +126,7 @@ struct ShadowProxyBuild
 
 //Reads a world model from its file without its images: a GLB, or a .gltf whose buffers are data URIs (as the converter
 //writes it). False with a reason when tinygltf cannot read it.
-bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, OutputFormat format, tinygltf::Model& model, std::string& error);
+bool LoadShadowProxyWorldModel(const std::vector<std::uint8_t>& file, tinygltf::Model& model, std::string& error);
 
 //Selects and digests the casters of a converted map's world model. False with a reason when the model is not one: no
 //extras.goldsrc models table, a scene without a single root, or a caster that cannot be read.
@@ -116,9 +137,65 @@ bool ReadShadowCasters(const tinygltf::Model& world, ShadowCasterSet& casters, s
 //material.
 bool BuildShadowProxy(const tinygltf::Model& world, const ShadowProxyParameters& parameters, ShadowProxyBuild& build, std::string& error);
 
-//The manifest's shadowProxy entry for a proxy generated at proxyPath from the world model whose file has the digest
-//worldModelDigest and keeps its buffer in itself.
-nlohmann::json MakeShadowProxyManifestEntry(const std::string& proxyPath, const std::string& worldModelDigest, const ShadowProxyBuild& build, const ShadowProxyParameters& parameters);
+//A buffer of the world model in another file: its uri as the glTF writes it and the digest of the file it names.
+struct ShadowProxyBufferDigest
+{
+    std::string uri;
+    std::string sha256;
+};
+
+//The digests of the world model's files, the manifest entry's worldModel: its own file, and every buffer it keeps in
+//another file, in buffer order.
+struct ShadowProxyWorldModelDigests
+{
+    std::string                          sha256;
+    std::vector<ShadowProxyBufferDigest> buffers;
+};
+
+nlohmann::json MakeShadowProxyWorldModelJSON(const ShadowProxyWorldModelDigests& digests);
+
+//The manifest's shadowProxy entry for a proxy generated at proxyPath from the world model of digests worldModel.
+nlohmann::json MakeShadowProxyManifestEntry(const std::string& proxyPath, const ShadowProxyWorldModelDigests& worldModel, const ShadowProxyBuild& build, const ShadowProxyParameters& parameters);
+
+//Finds the open edges of triangles: a directed edge between two positions, each position once by its coordinates,
+//that some triangle bounds and none bounds the other way. How often each direction occurs does not matter, so faces
+//that coincide, as where the generator's solids of a thin brush overlap, close the same edges whether they are kept
+//or merged into one, as Blender does on import.
+class CShadowProxyEdgeCounter
+{
+public:
+    void AddTriangle(const Vector3d& a, const Vector3d& b, const Vector3d& c);
+
+    //The number of open edges, and the first of them in vertex order.
+    std::size_t CountOpenEdges(Vector3d& first) const;
+
+private:
+    std::uint32_t GetVertex(const Vector3d& position);
+
+    std::map<std::tuple<double, double, double>, std::uint32_t> m_Vertices;
+    std::vector<Vector3d>                                       m_Positions;
+    std::set<std::pair<std::uint32_t, std::uint32_t>>           m_Edges;
+};
+
+//The open edges of a group's opaque casters: how many, and where the first is in the group's coordinates.
+struct ShadowProxyOpenEdges
+{
+    std::string group;
+    std::size_t count{};
+    Vector3d    first;
+};
+
+//What adopt finds in a proxy edited by hand (docs/ShadowProxy.md, "The proxy document"): problems make it invalid;
+//openEdges, by group, are for a person to check, as the faces the generator keeps one-sided have them too.
+struct ShadowProxyCheck
+{
+    std::vector<std::string>          problems;
+    std::vector<ShadowProxyOpenEdges> openEdges;
+};
+
+//Checks the proxy document proxy against world, the world model whose casters are casters, for a manifest whose
+//unitScale is unitScale.
+void CheckShadowProxyDocument(const tinygltf::Model& proxy, const tinygltf::Model& world, const ShadowCasterSet& casters, double unitScale, ShadowProxyCheck& check);
 } // namespace GoldSrcAssetConverter
 
 #endif

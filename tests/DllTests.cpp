@@ -6,6 +6,7 @@
 #include "GoldSrcRenderMDLTestFile.h"
 #include "IUtilGoldSrcAssetConverter.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <future>
@@ -107,6 +108,60 @@ public:
     bool m_bRequested{};
 };
 
+//Reads the files a conversion gave a collecting sink, by their paths.
+class CCollectedPackageReader final : public IConversionFileReader
+{
+public:
+    explicit CCollectedPackageReader(const CCollectingOutputSink& package) :
+        m_Package(package)
+    {
+    }
+
+    bool ReadFile(const char* szPath, const std::uint8_t** ppData, std::uint64_t* pBytes) noexcept override
+    {
+        const auto file = std::find(m_Package.m_Names.begin(), m_Package.m_Names.end(), szPath);
+
+        if (file == m_Package.m_Names.end())
+            return false;
+
+        const auto& bytes = m_Package.m_Files[static_cast<std::size_t>(file - m_Package.m_Names.begin())];
+        *ppData           = bytes.data();
+        *pBytes           = bytes.size();
+
+        return true;
+    }
+
+private:
+    const CCollectingOutputSink& m_Package;
+};
+
+//Rebuilds the shadow proxy of a converted package through the interface: the same world model gives the conversion's
+//proxy again.
+static void TestShadowProxyRebuild(IUtilGoldSrcAssetConverter* pConverter, const CCollectingOutputSink& package)
+{
+    static constexpr char s_ManifestPath[] = "converter_test.manifest.json";
+    static constexpr char s_ProxyPath[]    = "converter_test/converter_test.shadow.glb";
+
+    CCollectedPackageReader reader(package);
+    CCollectingOutputSink   rebuilt(true);
+
+    ShadowProxyRequestView request;
+    request.command        = ShadowProxyCommand::Rebuild;
+    request.szManifestPath = s_ManifestPath;
+    request.pFileReader    = &reader;
+    request.pOutputSink    = &rebuilt;
+
+    const auto summary = pConverter->UpdateShadowProxy(request);
+    Require(summary.error == ConversionError::None && summary.outcome == ShadowProxyOutcome::Generated && std::strlen(summary.szCasterDigest) == s_SHA256HexLength, "the DLL rebuilds the shadow proxy");
+
+    const auto converted = std::find(package.m_Names.begin(), package.m_Names.end(), s_ProxyPath);
+    Require(converted != package.m_Names.end() && !rebuilt.m_Names.empty() && rebuilt.m_Names.front() == s_ProxyPath, "the rebuilt proxy replaces the converted one");
+    Require(rebuilt.m_Files.front() == package.m_Files[static_cast<std::size_t>(converted - package.m_Names.begin())], "rebuild gives the conversion's proxy");
+
+    request.pFileReader = nullptr;
+    Require(pConverter->UpdateShadowProxy(request).error == ConversionError::InvalidRequest, "a shadow proxy request without a reader is rejected");
+}
+
 static void TestStudioCallbacks(IUtilGoldSrcAssetConverter* pConverter, const MDLConversionRequestView& model)
 {
     static constexpr char s_Material[] = R"({ "classname" "studio_texture" "basetexture" "skin_a" "replacetexture" "models/test/missing.tga" })";
@@ -157,6 +212,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_009", nullptr), "the model request layout without material file is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_010", nullptr), "the interface without the studio cache key is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_011", nullptr), "the request layout without shadow proxy options is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_012", nullptr), "the interface without UpdateShadowProxy is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -201,6 +257,8 @@ int main(int argc, char** argv)
     Require(std::strlen(summary.szSourceHash) == s_SHA256HexLength && std::strlen(summary.szTextureHash) == s_SHA256HexLength, "the summary carries both digests");
     Require(std::strstr(summary.szCacheKey, summary.szSourceHash) != nullptr, "the cache key holds the source digest");
     Require(summary.statistics.modelCount == ConverterTestModelCount, "the summary carries the statistics");
+
+    TestShadowProxyRebuild(pConverter, outputSink);
 
     const std::string defaultAsset(outputSink.m_Files.front().begin(), outputSink.m_Files.front().end());
     Require(defaultAsset.find("KHR_lights_punctual") != std::string::npos, "the real DLL exports a punctual light by default");

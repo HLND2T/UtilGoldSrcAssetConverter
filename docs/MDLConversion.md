@@ -28,6 +28,9 @@ record the offsets of `Packed_` columns. The manifest schema version stays 1: it
 `UtilGoldSrcAssetConverterAPI_012` adds the shadow proxy options of `BSPConversionOptions` (see "Shadow proxy" in
 [BSPConversion.md](BSPConversion.md)). Studio output, its versions and its cache keys are unchanged.
 
+`UtilGoldSrcAssetConverterAPI_013` adds `UpdateShadowProxy`, which rebuilds or adopts a converted map's shadow proxy
+(see [ShadowProxy.md](ShadowProxy.md)). Studio output, its versions and its cache keys are unchanged.
+
 `StudioConverterVersion` 4 and `StudioExtrasSchemaVersion` 3 require a baked tangent and smooth normal on every
 primitive. Discard old generated Studio packages and convert their source models again. The manifest stays at v1.
 

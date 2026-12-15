@@ -146,10 +146,15 @@ std::string MakeFloatBitsKey(float value)
 }
 bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension)
 {
-    const auto IsSameLetter = [](char a, char b) {
-        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    return path.size() > extension.size() && EqualsIgnoringASCIICase(path.substr(path.size() - extension.size()), extension);
+}
+
+bool EqualsIgnoringASCIICase(std::string_view a, std::string_view b)
+{
+    const auto IsSameLetter = [](char x, char y) {
+        return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
     };
 
-    return path.size() > extension.size() && std::equal(extension.begin(), extension.end(), path.end() - static_cast<std::ptrdiff_t>(extension.size()), IsSameLetter);
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), IsSameLetter);
 }
 } // namespace GoldSrcAssetConverter
