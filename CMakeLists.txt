@@ -245,6 +245,10 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gltf_validator.py"
         --cache "${CMAKE_CURRENT_BINARY_DIR}/gltf-validator" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
     set_tests_properties(UtilGoldSrcAssetConverter.GLTFValidator PROPERTIES FIXTURES_REQUIRED UtilGoldSrcAssetConverterOutputs)
+    # casterDigest computed again from docs/ShadowProxy.md, on the world models the shadow proxy tests write.
+    add_test(NAME UtilGoldSrcAssetConverter.ShadowProxyDigest
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/shadow_proxy_digest.py" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}/shadow_digest")
+    set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxyDigest PROPERTIES FIXTURES_REQUIRED UtilGoldSrcAssetConverterOutputs)
   endif()
 
   # DiligentTools GLTF loader compatibility: needs the prebuilt DiligentEngine of the main build (DILIGENT_* cache

@@ -22,7 +22,8 @@ constexpr char s_BrushGroupPrefix[] = "ShadowProxy_Model_";
 constexpr char s_ChunkSeparator     = '_';
 constexpr char s_MaskAlphaMode[]    = "MASK";
 constexpr char s_GeneratedOrigin[]  = "generated";
-constexpr char s_GeneratorKind[]    = " shadowproxy ";
+constexpr char s_GeneratorTool[]    = "shadowproxy";
+constexpr char s_NameSeparator      = ' ';
 
 //The rays that measure the solid behind a face start on it and pass what they meet closer than this, in GoldSrc units:
 //they would otherwise stop at the face's neighbours, which touch it.
@@ -228,7 +229,7 @@ static nlohmann::json MakeVectorJSON(const Vector3d& vector)
 //The generator named by the manifest entry and the proxy document.
 static std::string MakeGeneratorName()
 {
-    return std::string(GeneratorName) + s_GeneratorKind + std::to_string(ShadowProxyGeneratorVersion);
+    return std::string(GeneratorName) + s_NameSeparator + s_GeneratorTool + s_NameSeparator + std::to_string(ShadowProxyGeneratorVersion);
 }
 
 static nlohmann::json MakeParametersJSON(const ShadowProxyParameters& parameters)
@@ -409,8 +410,8 @@ void CShadowProxyBuilder::MeasurePolygons(GroupGeometry& geometry)
             maskedEdges.insert(MakeEdgeKey(masked.corners[corner], masked.corners[(corner + 1) % s_TriangleCorners]));
     }
 
-    const auto rayPolygons = geometry.rayPolygons;
-    const auto rayOriented = geometry.rayOriented;
+    const auto& rayPolygons = geometry.rayPolygons;
+    const auto& rayOriented = geometry.rayOriented;
 
     CShadowProxyTriangleTree tree;
     tree.Build(std::move(geometry.rayTriangles));
@@ -517,17 +518,21 @@ void CShadowProxyBuilder::JoinPolygons(GroupGeometry& geometry)
         }
     }
 
+    //Every pair of polygons on an edge may join, as more than two faces in one plane may share it.
     for (const auto& [edge, sharing] : edgePolygons)
     {
-        for (std::size_t other = 1; other < sharing.size(); ++other)
+        for (std::size_t first = 0; first < sharing.size(); ++first)
         {
-            if (!CanJoin(sharing.front(), sharing[other]))
-                continue;
+            for (auto second = first + 1; second < sharing.size(); ++second)
+            {
+                if (!CanJoin(sharing[first], sharing[second]))
+                    continue;
 
-            const auto rootA = Find(sharing.front());
-            const auto rootB = Find(sharing[other]);
+                const auto rootA = Find(sharing[first]);
+                const auto rootB = Find(sharing[second]);
 
-            parents[std::max(rootA, rootB)] = std::min(rootA, rootB);
+                parents[std::max(rootA, rootB)] = std::min(rootA, rootB);
+            }
         }
     }
 
@@ -561,8 +566,11 @@ void CShadowProxyBuilder::EmitGroup(const GroupGeometry& geometry, std::map<Chun
 
     const auto& polygons = geometry.polygons;
 
-    //The directed edges of every patch: an edge whose reverse the patch does not have is on its boundary and gets a wall.
-    std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> patchEdges;
+    //How many walls every directed edge of a patch gets: its occurrences beyond those of its reverse, which close it. An
+    //edge two faces of the patch share gets none; one on the patch's boundary gets one each time it occurs there.
+    using PatchEdge = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>;
+
+    std::map<PatchEdge, std::uint32_t> edgeCounts;
 
     for (const auto& polygon : polygons)
     {
@@ -572,8 +580,20 @@ void CShadowProxyBuilder::EmitGroup(const GroupGeometry& geometry, std::map<Chun
         for (const auto& triangle : polygon.triangles)
         {
             for (std::size_t corner = 0; corner < s_TriangleCorners; ++corner)
-                patchEdges.emplace(polygon.patch, triangle[corner], triangle[(corner + 1) % s_TriangleCorners]);
+                ++edgeCounts[{polygon.patch, triangle[corner], triangle[(corner + 1) % s_TriangleCorners]}];
         }
+    }
+
+    std::map<PatchEdge, std::uint32_t> walls;
+
+    for (const auto& [edge, count] : edgeCounts)
+    {
+        const auto& [patch, a, b] = edge;
+        const auto reverse        = edgeCounts.find({patch, b, a});
+        const auto closed         = reverse == edgeCounts.end() ? 0 : std::min(count, reverse->second);
+
+        if (count > closed)
+            walls[edge] = count - closed;
     }
 
     for (const auto& polygon : polygons)
@@ -605,8 +625,12 @@ void CShadowProxyBuilder::EmitGroup(const GroupGeometry& geometry, std::map<Chun
                 const auto a = triangle[corner];
                 const auto b = triangle[(corner + 1) % s_TriangleCorners];
 
-                if (patchEdges.count({polygon.patch, b, a}))
+                const auto wall = walls.find({polygon.patch, a, b});
+
+                if (wall == walls.end() || !wall->second)
                     continue;
+
+                --wall->second;
 
                 //The wall of the edge a -> b, counterclockwise about the face's normal, faces away from the face.
                 const auto& front0 = vertices.Get(a);

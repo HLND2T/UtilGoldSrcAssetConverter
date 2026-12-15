@@ -77,7 +77,8 @@ public:
     //The nearest triangle that IsCandidate accepts and that origin + distance * direction meets for a distance in
     //(minDistance, maxDistance]; direction has unit length. False when there is none. A ray in the plane of a triangle
     //does not meet it. Triangles met within a millionth of a unit of each other are met together, and of those the
-    //ray meets a front before a back, so that of two faces in one plane back to back the one facing the ray wins.
+    //ray meets a front before a back, so that of two faces in one plane back to back the one facing the ray wins; the
+    //hit's distance is then the nearest of theirs.
     bool Intersect(const Vector3d& origin, const Vector3d& direction, double minDistance, double maxDistance, const TriangleFilter& IsCandidate, Hit& hit) const;
 
 private:

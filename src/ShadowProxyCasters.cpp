@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -40,6 +41,25 @@ constexpr std::size_t s_Vector3Components = 3;
 constexpr std::size_t s_Vector2Components = 2;
 constexpr std::size_t s_QuaternionSize    = 4;
 constexpr std::size_t s_TriangleCorners   = 3;
+
+//The components of a glTF rotation quaternion, x, y, z, w.
+constexpr std::size_t s_QuaternionX = 0;
+constexpr std::size_t s_QuaternionY = 1;
+constexpr std::size_t s_QuaternionZ = 2;
+constexpr std::size_t s_QuaternionW = 3;
+
+//The axes x, y and z: the components of a vector, and the rows of a column of a node matrix.
+constexpr std::size_t s_AxisX = 0;
+constexpr std::size_t s_AxisY = 1;
+constexpr std::size_t s_AxisZ = 2;
+
+//The corners of a triangle a mirroring transform swaps to turn it back.
+constexpr std::size_t s_SecondCorner = 1;
+constexpr std::size_t s_ThirdCorner  = 2;
+
+//The deepest scene a world model may have, so that its traversal stays well within the stack; a converted map's is a
+//few nodes deep.
+constexpr std::size_t s_MaxSceneDepth = 256;
 
 //The digest's kinds of caster.
 constexpr std::uint32_t s_OpaqueDigestKind = 0;
@@ -163,14 +183,28 @@ static bool ReadExtrasInteger(const tinygltf::Value& value, std::int64_t& intege
     return false;
 }
 
+//What a lookup in extras gives when the object or the array has no such member: tinygltf's Value::Get asserts that the
+//value is an object or an array, which extras need not be (a node without extras has a null value).
+static const tinygltf::Value s_NullValue;
+
+static const tinygltf::Value& GetMember(const tinygltf::Value& object, const char* szKey)
+{
+    return object.IsObject() ? object.Get(szKey) : s_NullValue;
+}
+
+static const tinygltf::Value& GetElement(const tinygltf::Value& array, std::size_t index)
+{
+    return array.IsArray() ? array.Get(index) : s_NullValue;
+}
+
 static const tinygltf::Value& GetGoldSrcExtras(const tinygltf::Value& extras)
 {
-    return extras.Get("goldsrc");
+    return GetMember(extras, "goldsrc");
 }
 
 static std::string GetExtrasString(const tinygltf::Value& object, const char* szKey)
 {
-    const auto& value = object.Get(szKey);
+    const auto& value = GetMember(object, szKey);
 
     return value.IsString() ? value.Get<std::string>() : std::string{};
 }
@@ -187,7 +221,7 @@ static bool EqualsIgnoringCase(std::string_view a, std::string_view b)
 static bool IsTriggerMaterial(const tinygltf::Material& material)
 {
     const std::string_view triggerName(s_TriggerTextureName);
-    const auto&            textureName = GetGoldSrcExtras(material.extras).Get("originalTextureName");
+    const auto&            textureName = GetMember(GetGoldSrcExtras(material.extras), "originalTextureName");
 
     if (textureName.IsString())
         return EqualsIgnoringCase(textureName.Get<std::string>(), triggerName);
@@ -347,14 +381,16 @@ static Matrix4d GetLocalMatrix(const tinygltf::Node& node)
 
     if (node.rotation.size() == s_QuaternionSize)
     {
-        x = node.rotation[0];
-        y = node.rotation[1];
-        z = node.rotation[2];
-        w = node.rotation[3];
+        x = node.rotation[s_QuaternionX];
+        y = node.rotation[s_QuaternionY];
+        z = node.rotation[s_QuaternionZ];
+        w = node.rotation[s_QuaternionW];
     }
 
-    const double scale[] = {node.scale.size() == s_Vector3Components ? node.scale[0] : 1, node.scale.size() == s_Vector3Components ? node.scale[1] : 1,
-                            node.scale.size() == s_Vector3Components ? node.scale[2] : 1};
+    double scale[s_Vector3Components] = {1, 1, 1};
+
+    if (node.scale.size() == s_Vector3Components)
+        std::copy(node.scale.begin(), node.scale.end(), scale);
 
     //The rotation matrix of the unit quaternion, by columns.
     const double rotation[s_Vector3Components][s_Vector3Components] = {
@@ -398,13 +434,35 @@ static Matrix4d MultiplyMatrices(const Matrix4d& a, const Matrix4d& b)
     return product;
 }
 
+//The element of the matrix at column and row.
+static double GetMatrixElement(const Matrix4d& matrix, std::size_t column, std::size_t row)
+{
+    return matrix[column * s_MatrixColumn + row];
+}
+
 static Vector3d TransformPoint(const Matrix4d& matrix, float x, float y, float z)
 {
-    const auto column = s_MatrixColumn;
+    const auto Row = [&](std::size_t row) {
+        return GetMatrixElement(matrix, s_AxisX, row) * x + GetMatrixElement(matrix, s_AxisY, row) * y + GetMatrixElement(matrix, s_AxisZ, row) * z + matrix[s_TranslationColumn + row];
+    };
 
-    return {matrix[0] * x + matrix[column] * y + matrix[2 * column] * z + matrix[3 * column],
-            matrix[1] * x + matrix[column + 1] * y + matrix[2 * column + 1] * z + matrix[3 * column + 1],
-            matrix[2] * x + matrix[column + 2] * y + matrix[2 * column + 2] * z + matrix[3 * column + 2]};
+    return {Row(s_AxisX), Row(s_AxisY), Row(s_AxisZ)};
+}
+
+//Whether the transform mirrors, turning counterclockwise triangles clockwise: its 3x3 part has a negative determinant.
+static bool IsMirroring(const Matrix4d& matrix)
+{
+    const Vector3d x{GetMatrixElement(matrix, s_AxisX, s_AxisX), GetMatrixElement(matrix, s_AxisX, s_AxisY), GetMatrixElement(matrix, s_AxisX, s_AxisZ)};
+    const Vector3d y{GetMatrixElement(matrix, s_AxisY, s_AxisX), GetMatrixElement(matrix, s_AxisY, s_AxisY), GetMatrixElement(matrix, s_AxisY, s_AxisZ)};
+    const Vector3d z{GetMatrixElement(matrix, s_AxisZ, s_AxisX), GetMatrixElement(matrix, s_AxisZ, s_AxisY), GetMatrixElement(matrix, s_AxisZ, s_AxisZ)};
+
+    return Dot(Cross(x, y), z) < 0;
+}
+
+//Whether a coordinate can be written to the proxy's float accessors.
+static bool IsFloatCoordinate(double value)
+{
+    return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
 }
 
 //The column named szName of the face records, among the asset's faceRecordFields; false when there is none.
@@ -412,7 +470,7 @@ static bool FindFaceRecordColumn(const tinygltf::Value& fields, const char* szNa
 {
     for (std::size_t i = 0; i < fields.ArrayLen(); ++i)
     {
-        const auto& field = fields.Get(i);
+        const auto& field = GetElement(fields, i);
 
         if (field.IsString() && field.Get<std::string>() == szName)
         {
@@ -427,19 +485,21 @@ static bool FindFaceRecordColumn(const tinygltf::Value& fields, const char* szNa
 //The columns of the face records that place a face's triangles; false when one is missing.
 static bool FindFaceRecordColumns(const tinygltf::Value& goldsrc, FaceRecordColumns& columns)
 {
-    const auto& fields = goldsrc.Get("faceRecordFields");
+    const auto& fields = GetMember(goldsrc, "faceRecordFields");
 
     return fields.IsArray() && FindFaceRecordColumn(fields, s_FaceColumn, columns[s_FaceValue]) && FindFaceRecordColumn(fields, s_FirstIndexColumn, columns[s_FirstIndexValue]) &&
         FindFaceRecordColumn(fields, s_IndexCountColumn, columns[s_IndexCountValue]);
 }
 
-//The face records of an opaque caster whose triangles they place: each range whole triangles within the indices.
-//Empty when the primitive has none or one does not hold, so that its triangles are taken one by one.
+//The face records of an opaque caster whose triangles they place: each range whole triangles within the indices, no
+//triangle in two ranges. Empty when the primitive has none or one does not hold, so that its triangles are taken one
+//by one.
 static std::vector<ShadowFaceRange> ReadFaceRanges(const tinygltf::Primitive& primitive, const FaceRecordColumns& columns, std::size_t indexCount)
 {
     std::vector<ShadowFaceRange> ranges;
+    std::vector<bool>            placed(indexCount / s_TriangleCorners);
 
-    const auto& records = GetGoldSrcExtras(primitive.extras).Get("faces");
+    const auto& records = GetMember(GetGoldSrcExtras(primitive.extras), "faces");
 
     if (!records.IsArray())
         return ranges;
@@ -448,12 +508,12 @@ static std::vector<ShadowFaceRange> ReadFaceRanges(const tinygltf::Primitive& pr
 
     for (std::size_t i = 0; i < records.ArrayLen(); ++i)
     {
-        const auto&  record = records.Get(i);
+        const auto&  record = GetElement(records, i);
         std::int64_t values[s_FaceRecordValues]{};
         bool         bValid = record.IsArray();
 
         for (std::size_t value = 0; value < s_FaceRecordValues && bValid; ++value)
-            bValid = columns[value] < record.ArrayLen() && ReadExtrasInteger(record.Get(columns[value]), values[value]) && values[value] >= 0;
+            bValid = columns[value] < record.ArrayLen() && ReadExtrasInteger(GetElement(record, columns[value]), values[value]) && values[value] >= 0;
 
         const auto first           = values[s_FirstIndexValue];
         const auto count           = values[s_IndexCountValue];
@@ -462,6 +522,13 @@ static std::vector<ShadowFaceRange> ReadFaceRanges(const tinygltf::Primitive& pr
         if (!bWholeTriangles || static_cast<std::uint64_t>(first + count) > indexCount)
             return {};
 
+        const auto begin = placed.begin() + first / s_Corners;
+        const auto end   = begin + count / s_Corners;
+
+        if (std::find(begin, end, true) != end)
+            return {};
+
+        std::fill(begin, end, true);
         ranges.push_back({static_cast<std::uint32_t>(values[s_FaceValue]), static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(count)});
     }
 
@@ -472,7 +539,7 @@ static std::vector<ShadowFaceRange> ReadFaceRanges(const tinygltf::Primitive& pr
 //does not have.
 static bool ReadModelMeshes(const tinygltf::Model& world, const tinygltf::Value& goldsrc, std::vector<BSPModelMeshes>& models, std::string& error)
 {
-    const auto& table = goldsrc.Get("models");
+    const auto& table = GetMember(goldsrc, "models");
 
     if (!table.IsArray() || !table.ArrayLen())
     {
@@ -484,11 +551,11 @@ static bool ReadModelMeshes(const tinygltf::Model& world, const tinygltf::Value&
 
     for (std::size_t model = 0; model < models.size(); ++model)
     {
-        const auto& meshes = table.Get(model).Get("meshes");
+        const auto& meshes = GetMember(GetElement(table, model), "meshes");
 
         for (std::uint32_t kind = 0; kind < BSPGeometryKindCount; ++kind)
         {
-            const auto&  value = meshes.Get(GetGeometryKindName(static_cast<BSPGeometryKind>(kind)));
+            const auto&  value = GetMember(meshes, GetGeometryKindName(static_cast<BSPGeometryKind>(kind)));
             std::int64_t mesh  = -1;
             const bool   bMesh = ReadExtrasInteger(value, mesh) || value.Type() == tinygltf::NULL_TYPE;
 
@@ -523,7 +590,7 @@ static std::vector<BSPModelOwnership> ReadModelOwnership(const tinygltf::Model& 
         const auto&  extras = GetGoldSrcExtras(node.extras);
         std::int64_t model{};
 
-        if (!ReadExtrasInteger(extras.Get("bspModelIndex"), model))
+        if (!ReadExtrasInteger(GetMember(extras, "bspModelIndex"), model))
             continue;
 
         //Not a model of the table, such as -1 for a point entity: an entity node all the same.
@@ -535,7 +602,7 @@ static std::vector<BSPModelOwnership> ReadModelOwnership(const tinygltf::Model& 
             continue;
 
         std::int64_t flags{};
-        const bool   bFlags        = ReadExtrasInteger(extras.Get("renderFlags"), flags) && flags >= 0;
+        const bool   bFlags        = ReadExtrasInteger(GetMember(extras, "renderFlags"), flags) && flags >= 0;
         const bool   bStaticProp   = bFlags && (static_cast<std::uint64_t>(flags) & BSPRenderFlagStaticProp) != 0;
         const bool   bPackageOwned = bStaticProp && !node.name.empty() && nameCounts[node.name] == 1;
         auto&        owner         = ownership[static_cast<std::size_t>(model)];
@@ -647,9 +714,21 @@ bool CShadowCasterReader::VisitNode(int node, ShadowNodeVisit visit, std::string
         return false;
     }
 
+    if (visit.path.size() >= s_MaxSceneDepth)
+    {
+        error = "the world model's scene is deeper than " + std::to_string(s_MaxSceneDepth) + " nodes";
+        return false;
+    }
+
     m_Visited[node] = true;
 
     const auto& gltfNode = m_World.nodes[node];
+
+    if (gltfNode.mesh >= static_cast<int>(m_World.meshes.size()))
+    {
+        error = "node " + std::to_string(node) + " names a mesh the world model does not have";
+        return false;
+    }
 
     //The root's transform turns GoldSrc coordinates into the scene's; the static set is in GoldSrc coordinates.
     if (node != m_Casters.rootNode)
@@ -664,7 +743,7 @@ bool CShadowCasterReader::VisitNode(int node, ShadowNodeVisit visit, std::string
     else if (entityModel > 0)
         visit.scope = static_cast<std::size_t>(entityModel) < m_Models.size() && m_Ownership[entityModel] == BSPModelOwnership::Package ? ShadowNodeScope::Package : ShadowNodeScope::Runtime;
 
-    if (gltfNode.mesh >= 0 && static_cast<std::size_t>(gltfNode.mesh) < m_World.meshes.size())
+    if (gltfNode.mesh >= 0)
     {
         const auto& world        = m_Models.front();
         const bool  bWorldMesh   = gltfNode.mesh == world.Get(BSPGeometryKind::Surface);
@@ -694,6 +773,12 @@ bool CShadowCasterReader::AddMesh(std::uint32_t group, int mesh, const ShadowNod
 
     for (std::uint32_t i = 0; i < primitives.size(); ++i)
     {
+        if (primitives[i].material >= static_cast<int>(m_World.materials.size()))
+        {
+            error = "mesh " + m_World.meshes[mesh].name + " primitive " + std::to_string(i) + " names a material the world model does not have";
+            return false;
+        }
+
         ShadowPrimitiveRole role{};
 
         if (!ClassifyPrimitive(m_World, primitives[i], role))
@@ -760,6 +845,16 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
             error = description + " is masked without float TEXCOORD_0 for every vertex";
             return false;
         }
+
+        const bool bFiniteTexcoords = std::all_of(texcoords.begin(), texcoords.end(), [](float component) {
+            return std::isfinite(component);
+        });
+
+        if (!bFiniteTexcoords)
+        {
+            error = description + " has a texture coordinate that is not finite";
+            return false;
+        }
     }
 
     const auto& transform = pVisit ? pVisit->transform : s_IdentityMatrix;
@@ -773,7 +868,22 @@ bool CShadowCasterReader::AddPrimitive(std::uint32_t group, int mesh, std::uint3
     for (std::size_t vertex = 0; vertex < vertexCount; ++vertex)
     {
         const auto* pPosition = &positions[vertex * s_Vector3Components];
-        output.positions.push_back(TransformPoint(transform, pPosition[0], pPosition[1], pPosition[2]));
+        const auto  position  = TransformPoint(transform, pPosition[s_AxisX], pPosition[s_AxisY], pPosition[s_AxisZ]);
+
+        if (!IsFloatCoordinate(position.x) || !IsFloatCoordinate(position.y) || !IsFloatCoordinate(position.z))
+        {
+            error = description + " has a position its node's transform takes outside the float range";
+            return false;
+        }
+
+        output.positions.push_back(position);
+    }
+
+    //A mirroring transform turns the triangles' fronts around: their corners are reordered to keep them facing out.
+    if (IsMirroring(transform))
+    {
+        for (std::size_t corner = 0; corner < output.indices.size(); corner += s_TriangleCorners)
+            std::swap(output.indices[corner + s_SecondCorner], output.indices[corner + s_ThirdCorner]);
     }
 
     for (std::size_t vertex = 0; vertex < texcoords.size() / s_Vector2Components; ++vertex)

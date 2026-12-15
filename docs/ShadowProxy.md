@@ -134,11 +134,13 @@ own coordinates:
 
 1. The group's triangles: its casters (see "What casts shadows"), and the faces that bound its solid without casting,
    the primitives of sky, sky box and water (for the static set, those of the world's sky and water meshes and those
-   among its casters' meshes; for a brush model, those of its own meshes). Zero-area triangles are dropped.
+   among its casters' meshes; for a brush model, those of its own meshes). Zero-area triangles are dropped. A
+   triangle under a mirroring transform (one whose 3x3 part has a negative determinant) has its last two corners
+   swapped, so that it still faces where it did.
 2. Polygons: an opaque caster's triangles are cut into BSP faces by the primitive's face records (`face`,
    `firstIndex`, `indexCount`, see `faceRecordFields` in [GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)); a
-   primitive whose records do not all place whole triangles inside its indices, or a triangle no record places, gives
-   one polygon per triangle. A polygon's normal is the sum of its triangles' normals, and its centroid is weighted by
+   primitive whose records do not all place whole triangles inside its indices, or place a triangle twice, and a
+   triangle no record places, give one polygon per triangle. A polygon's normal is the sum of its triangles' normals, and its centroid is weighted by
    area.
 3. Depth: a ray from the centroid of each of the polygon's triangles goes backward along the normal, starting 1/64
    unit away, and meets the group's other triangles (casters, masked or opaque, and bounding faces alike); the
@@ -149,8 +151,9 @@ own coordinates:
 5. Solids: thickened polygons that share an edge, lie in one plane (their normals' dot product at least 1 − 1e-6)
    and have depths within 1/64 unit of each other form one patch, whose depth is the smallest of theirs. Each polygon
    gives its front, its back (the front moved back along the patch's normal by the patch's depth, wound the other
-   way) and a wall on each edge the patch does not share with itself, so that a patch is one closed solid and a hole
-   in it stays open.
+   way) and a wall on each of its edges that the patch has more often in that direction than in the other (an edge two
+   of its faces share has none; one that three faces share has the one the third needs), so that a patch is one
+   closed solid and a hole in it stays open.
 6. Masked casters are copied as they are, with their `TEXCOORD_0`; their material is the world material's name,
    `MASK`, its `alphaCutoff`, and `doubleSided`, whatever the world material says, as both sides of a fence cast.
 7. Chunks: every polygon and masked triangle of the static set goes to the cell `floor(centroid / chunkSize)` of its
@@ -162,9 +165,14 @@ A polygon is reported as flipped when, from its centroid, its front first meets 
 opaque polygon, or a bounding face whose material is not double-sided) and its back first meets the front of one: it
 faces into solid with the space it should face behind it, so its winding is wrong for its side. A polygon covered by
 an entity's brush meets that brush's back in front of it too, but has solid behind it, and is not reported. Faces a
-ray meets within a millionth of a unit of each other are met together, and of those it meets a front first, so that
-of two faces back to back in one plane the one facing the ray counts. A flipped polygon is thickened all the same,
-as its depth was measured.
+ray meets within a millionth of a unit of each other are met together, at the nearest of their distances, and of
+those it meets a front first, so that of two faces back to back in one plane the one facing the ray counts. A
+flipped polygon is thickened all the same, as its depth was measured.
+
+The generator rejects a world model whose casters it cannot read whole: a scene that is not a tree of at most 256
+levels, a node or primitive naming a mesh or material the document does not have, a caster's position or texture
+coordinate that is not finite, or a transform that takes a position beyond the float range. During a conversion
+this is `InternalError`, as the converter never writes such a world model.
 
 ## Report
 

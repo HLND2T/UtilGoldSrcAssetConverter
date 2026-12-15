@@ -614,7 +614,9 @@ ctest --test-dir build -C Debug --output-on-failure
 - `UtilGoldSrcAssetConverter.DLL` loads the built DLL, resolves the interface through `CreateInterface` and converts
   through caller-implemented sinks only.
 - `UtilGoldSrcAssetConverter.GLTFValidator` (`UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`, needs node and npm) runs
-  the Khronos glTF-Validator on every output and fails on any error.
+  the Khronos glTF-Validator on every output and fails on any error. `UtilGoldSrcAssetConverter.ShadowProxyDigest`
+  (same option, needs Python) computes `casterDigest` again from [ShadowProxy.md](ShadowProxy.md) alone on the world
+  models the shadow proxy tests write, and fails when it differs from the converter's.
 - `UtilGoldSrcAssetConverter.DiligentLoader` (when `DILIGENT_INCLUDE_DIRS`, `DILIGENT_LIBRARY_DIRS` and
   `DILIGENT_LIBRARIES` name the prebuilt DiligentEngine) loads every output with `GLTF::Model` without a device.
 

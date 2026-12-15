@@ -52,6 +52,23 @@ constexpr double s_MinThickness    = 1.0 / 8;
 
 constexpr std::size_t s_SHA256HexLength = 64;
 
+//The grate's material: its cutoff, which the proxy copies, and a color, which it does not.
+constexpr double s_GrateAlphaCutoff = 0.25;
+const json       s_GrateBaseColor   = json::array({1, 0, 0, 1});
+
+//The normal of a face looking down.
+const json s_DownNormal = json::array({0.0, 0.0, -1.0});
+
+//An index no test world has a mesh or a material at.
+constexpr int s_MissingIndex = 99;
+
+//Deeper than the deepest scene a world model may have, and a scale that takes a quad beyond the float range.
+constexpr int    s_TooDeepScene     = 300;
+constexpr double s_BeyondFloatScale = 1e39;
+
+//Where the world models are written with their digests, for tests/shadow_proxy_digest.py.
+constexpr char s_DigestDirectory[] = "shadow_digest/";
+
 //The relative error SignedVolume's sum of products may have.
 constexpr double s_VolumeTolerance = 1e-9;
 
@@ -615,7 +632,7 @@ static void TestCoplanarMerge()
 static void TestMaskAdjacency()
 {
     CTestWorld world;
-    const auto grate = world.AddMaterial(s_GrateName, {{"alphaMode", s_MaskAlphaMode}, {"alphaCutoff", 0.25}, {"pbrMetallicRoughness", {{"baseColorFactor", {1, 0, 0, 1}}}}});
+    const auto grate = world.AddMaterial(s_GrateName, {{"alphaMode", s_MaskAlphaMode}, {"alphaCutoff", s_GrateAlphaCutoff}, {"pbrMetallicRoughness", {{"baseColorFactor", s_GrateBaseColor}}}});
 
     auto masked      = MakeFloor(s_QuadSize, 0, 0, s_QuadSize, 1, grate);
     masked.texcoords = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
@@ -626,7 +643,7 @@ static void TestMaskAdjacency()
     const auto  name      = ChunkName(0, 0, 0);
     const auto& materials = proxy.proxy.gltf["materials"];
     Require(NodeTriangles(proxy.proxy, name).size() == s_QuadTriangles && NodeTriangles(proxy.proxy, name, true).size() == s_QuadTriangles, "the opaque face is kept beside the masked one");
-    Require(materials.size() == 1 && materials[0]["name"] == s_GrateName && materials[0]["alphaMode"] == s_MaskAlphaMode && materials[0]["alphaCutoff"] == 0.25, "the masked material is named as the world's");
+    Require(materials.size() == 1 && materials[0]["name"] == s_GrateName && materials[0]["alphaMode"] == s_MaskAlphaMode && materials[0]["alphaCutoff"] == s_GrateAlphaCutoff, "the masked material is named as the world's");
 
     const auto& entries = proxy.report["maskAdjacentFaces"];
     Require(entries.size() == 1 && entries[0]["face"] == 0 && entries[0]["group"] == 0 && !entries[0].contains("material"), "the kept face is reported");
@@ -749,7 +766,7 @@ static void TestFlippedNormal()
     const auto  proxy   = Generate(world);
     const auto& flipped = proxy.report["flippedNormals"];
     Require(Statistic(proxy, "flippedPolygons") == 1 && flipped.size() == 1 && flipped[0]["face"] == s_TopFace, "the face looking into the solid is reported");
-    Require(flipped[0]["normal"] == json::array({0.0, 0.0, -1.0}) && flipped[0]["position"] == json::array({s_QuadSize / 2, s_QuadSize / 2, s_QuadSize}), "the report places the flipped face");
+    Require(flipped[0]["normal"] == s_DownNormal && flipped[0]["position"] == json::array({s_QuadSize / 2, s_QuadSize / 2, s_QuadSize}), "the report places the flipped face");
 
     //A package-owned block standing on the floor, sunk into it: the floor's front meets the block's inside.
     CTestWorld covered;
@@ -830,8 +847,57 @@ static CTestWorld MakeDigestWorld(const DigestWorld& parameters)
     return world;
 }
 
+//Writes a world model and the digest the converter gives it, which tests/shadow_proxy_digest.py computes again from
+//docs/ShadowProxy.md alone.
+static void WriteDigestCase(const std::string& name, const CTestWorld& world)
+{
+    const auto digest = CasterDigest(world);
+
+    WriteOutput(s_DigestDirectory + name + ".world.json", world.Write());
+    WriteOutput(s_DigestDirectory + name + ".sha256", std::vector<std::uint8_t>(digest.begin(), digest.end()));
+}
+
+//A world with every kind of caster record: masked and opaque casters, a package-owned entity that is rotated and
+//mirrored, a runtime brush model, and the world's mesh shown twice more by nodes of one name, which document order
+//sorts.
+static CTestWorld MakeGroupsWorld()
+{
+    constexpr char s_CopyName[] = "world_copy";
+
+    CTestWorld world;
+    const auto grate = world.AddMaterial(s_GrateName, {{"alphaMode", s_MaskAlphaMode}, {"alphaCutoff", s_GrateAlphaCutoff}, {"doubleSided", true}});
+
+    auto masked      = MakeFloor(s_QuadSize, 0, 0, s_QuadSize, 1, grate);
+    masked.texcoords = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+
+    const auto worldMesh = world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0), masked});
+
+    for (const auto offset : {s_DoorOffset, s_PropOffset})
+        world.AddNode({{"name", s_CopyName}, {"translation", {0, offset, 0}}, {"mesh", worldMesh}}, s_WorldNode);
+
+    const auto prop = world.AddMesh("model_1", {MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    world.SetModelMesh(1, s_DefaultGeometry, prop);
+
+    const auto entity                         = world.AddBrushEntity(s_PropName, 1, BSPRenderFlagStaticProp, s_PropOffset, prop);
+    world.Gltf()["nodes"][entity]["rotation"] = {0, 0, s_HalfSqrt2, s_HalfSqrt2};
+    world.Gltf()["nodes"][entity]["scale"]    = {-1, 1, 1};
+
+    const auto door = world.AddMesh("model_2", {MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    world.SetModelMesh(2, s_DefaultGeometry, door);
+    world.AddBrushEntity("func_door", 2, 0, s_DoorOffset, door);
+
+    return world;
+}
+
 static void TestCasterDigest()
 {
+    DigestWorld maskedFloor;
+    maskedFloor.szFloorAlphaMode = s_MaskAlphaMode;
+
+    WriteDigestCase("default", MakeDigestWorld({}));
+    WriteDigestCase("masked", MakeDigestWorld(maskedFloor));
+    WriteDigestCase("groups", MakeGroupsWorld());
+
     const auto digest = CasterDigest(MakeDigestWorld({}));
     Require(digest.size() == s_SHA256HexLength && digest == CasterDigest(MakeDigestWorld({})), "the digest is deterministic");
 
@@ -882,6 +948,82 @@ static void TestInvalidWorlds()
     untextured.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0, grate)});
     error.clear();
     Require(!TryGenerate(untextured, s_DefaultParameters, build, error) && error.find("TEXCOORD_0") != std::string::npos, "a masked caster without texture coordinates is rejected");
+
+    CTestWorld nanTexcoords;
+    const auto nanGrate = nanTexcoords.AddMaterial(s_GrateName, {{"alphaMode", s_MaskAlphaMode}});
+    auto       nanFloor = MakeFloor(0, 0, 0, s_QuadSize, 0, nanGrate);
+    nanFloor.texcoords  = {{0, 0}, {1, 0}, {std::numeric_limits<float>::quiet_NaN(), 1}, {0, 1}};
+    nanTexcoords.AddWorldMesh({nanFloor});
+    error.clear();
+    Require(!TryGenerate(nanTexcoords, s_DefaultParameters, build, error) && error.find("texture coordinate") != std::string::npos, "a texture coordinate that is not finite is rejected");
+
+    CTestWorld missingMaterial;
+    missingMaterial.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0, s_MissingIndex)});
+    error.clear();
+    Require(!TryGenerate(missingMaterial, s_DefaultParameters, build, error) && error.find("material") != std::string::npos, "a primitive naming a missing material is rejected");
+
+    CTestWorld missingMesh;
+    missingMesh.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    missingMesh.AddNode({{"name", "missing"}, {"mesh", s_MissingIndex}});
+    error.clear();
+    Require(!TryGenerate(missingMesh, s_DefaultParameters, build, error) && error.find("mesh") != std::string::npos, "a node naming a missing mesh is rejected");
+
+    CTestWorld deep;
+    deep.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    for (int parent = s_WorldNode, depth = 0; depth < s_TooDeepScene; ++depth)
+        parent = deep.AddNode({{"name", "nested"}}, parent);
+
+    error.clear();
+    Require(!TryGenerate(deep, s_DefaultParameters, build, error) && error.find("deeper") != std::string::npos, "a scene deeper than the limit is rejected");
+
+    CTestWorld huge;
+    const auto prop = huge.AddMesh("model_1", {MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    huge.SetModelMesh(1, s_DefaultGeometry, prop);
+
+    const auto entity                     = huge.AddBrushEntity(s_PropName, 1, BSPRenderFlagStaticProp, 0, prop);
+    huge.Gltf()["nodes"][entity]["scale"] = {s_BeyondFloatScale, 1, 1};
+    error.clear();
+    Require(!TryGenerate(huge, s_DefaultParameters, build, error) && error.find("float range") != std::string::npos, "a transform taking a caster beyond the float range is rejected");
+}
+
+//Face records that place a triangle twice are not used: the triangles are taken one by one.
+static void TestOverlappingFaceRecords()
+{
+    CTestWorld world;
+    const auto mesh = world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0)});
+
+    world.Gltf()["meshes"][mesh]["primitives"][0]["extras"]["goldsrc"]["faces"] = json::array({json::array({0, 0, 0, 6}), json::array({0, 1, 0, 6})});
+
+    const auto proxy     = Generate(world);
+    const auto triangles = StaticTriangles(proxy.proxy);
+    Require(Statistic(proxy, "polygons") == s_QuadTriangles && triangles.size() == s_BoxTriangles && IsClosed(triangles), "overlapping face records fall back to the triangles");
+}
+
+//A mirrored entity's faces still face where they did: its floor is thickened downward, behind its face.
+static void TestMirroredEntity()
+{
+    CTestWorld world;
+    const auto prop = world.AddMesh("model_1", {MakeFloor(0, 0, 0, s_QuadSize, 0)});
+    world.SetModelMesh(1, s_DefaultGeometry, prop);
+
+    const auto entity                      = world.AddBrushEntity(s_PropName, 1, BSPRenderFlagStaticProp, s_QuadSize, prop);
+    world.Gltf()["nodes"][entity]["scale"] = {-1, 1, 1};
+
+    const auto triangles = StaticTriangles(Generate(world).proxy);
+    const auto bounds    = GetBounds(triangles);
+    Require(SameVec3(bounds.min, {0, 0, -s_Thickness}) && SameVec3(bounds.max, {s_QuadSize, s_QuadSize, 0}), "a mirrored floor is thickened behind its face");
+    Require(IsClosed(triangles) && IsVolume(triangles, s_QuadSize * s_QuadSize * s_Thickness), "the mirrored floor's solid faces out");
+}
+
+//Three faces in one plane on one edge, two of them the same face twice: the solid stays closed.
+static void TestSharedEdge()
+{
+    CTestWorld world;
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0), MakeFloor(s_QuadSize, 0, 0, s_QuadSize, 1), MakeFloor(s_QuadSize, 0, 0, s_QuadSize, 2)});
+
+    const auto triangles = StaticTriangles(Generate(world).proxy);
+    Require(IsClosed(triangles), "an edge three faces share gets the wall the third needs");
 }
 
 //The same world and parameters give the same bytes.
@@ -913,6 +1055,9 @@ int main(int argc, char** argv)
     TestChunks();
     TestCasterDigest();
     TestInvalidWorlds();
+    TestOverlappingFaceRecords();
+    TestMirroredEntity();
+    TestSharedEdge();
     TestDeterminism();
 
     std::cout << "UtilGoldSrcAssetConverter shadow proxy tests passed\n";

@@ -14,8 +14,8 @@ constexpr std::uint32_t s_LeafTriangles = 4;
 //for any 32-bit count, and the stack holds at most one node more than the levels.
 constexpr std::size_t s_TraversalStackCapacity = 64;
 
-//A ray in the plane of a triangle meets none of it: the determinant of the ray and the triangle's edges is then at
-//most this fraction of the product of the edges' lengths.
+//A ray in the plane of a triangle meets none of it: the determinant of the ray and the triangle's edges, the cosine
+//between the ray and the triangle's normal times twice its area, is then at most this fraction of twice its area.
 constexpr double s_ParallelTolerance = 1e-9;
 
 //A ray through an edge two triangles share meets both: their barycentric coordinates may each round to just outside
@@ -183,7 +183,7 @@ bool CShadowProxyTriangleTree::IntersectTriangle(std::uint32_t triangle, const V
     const auto  side        = Cross(direction, edge2);
     const auto  determinant = Dot(edge1, side);
 
-    if (std::abs(determinant) <= s_ParallelTolerance * Length(edge1) * Length(edge2))
+    if (std::abs(determinant) <= s_ParallelTolerance * Length(Cross(edge1, edge2)))
         return false;
 
     const auto inverse = 1 / determinant;
@@ -252,16 +252,22 @@ bool CShadowProxyTriangleTree::Intersect(const Vector3d& origin, const Vector3d&
             if (!bHit || candidate.distance > maxDistance)
                 continue;
 
-            //Of triangles met together, a front wins over a back, then the nearer one, then the lower index.
+            //Of triangles met together, a front wins over a back, then the nearer one, then the lower index; the distance
+            //is the nearest of theirs, whichever wins.
             const bool bTie    = bFound && std::abs(candidate.distance - hit.distance) <= s_TieDistance;
             const bool bBefore = bTie ? std::make_tuple(candidate.bBackFace, candidate.distance, candidate.triangle) < std::make_tuple(hit.bBackFace, hit.distance, hit.triangle) : !bFound || candidate.distance < hit.distance;
 
+            if (!bBefore && !bTie)
+                continue;
+
+            const auto distance = bTie ? std::min(candidate.distance, hit.distance) : candidate.distance;
+
             if (bBefore)
-            {
-                hit     = candidate;
-                nearest = std::min(nearest, candidate.distance);
-                bFound  = true;
-            }
+                hit = candidate;
+
+            hit.distance = distance;
+            nearest      = std::min(nearest, distance);
+            bFound       = true;
         }
     }
 
