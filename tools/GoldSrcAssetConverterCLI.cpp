@@ -9,6 +9,8 @@
 //                           [--environment-light-angular-size <degrees>]
 //                           [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]
 //                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
+//                           [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]
+//                           [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>]
 //  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
@@ -123,7 +125,8 @@ static const char s_AdoptCommand[]   = "adopt";
 static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--blueshift", "--svengine", "--external-textures", "--visibility", "--collision", "--no-area-lights", "--no-sky-environment-map",
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
                                            "--sky-radiance-scale", "--environment-light-angular-size", "--no-shadow-proxy", "--shadow-proxy-thickness",
-                                           "--shadow-proxy-chunk-size"};
+                                           "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
+                                           "--water-attenuation-distance", "--no-water-volumes"};
 
 struct FileCloser
 {
@@ -375,6 +378,8 @@ static void PrintUsage(std::ostream& stream)
               "                                [--environment-light-angular-size <degrees>]\n"
               "                                [--no-sky-environment-map] [--sky-box-geometry] [--sky-radiance-scale <factor>]\n"
               "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
+              "                                [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]\n"
+              "                                [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
@@ -395,6 +400,12 @@ static void PrintUsage(std::ostream& stream)
               "  --shadow-proxy-thickness <units>: depth of the proxy's solids behind one-sided casters, above 0 (default 8 for a\n"
               "      conversion)\n"
               "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024 for a conversion)\n"
+              "  --water-transmission <0..1>: transmission of water, slime and lava surfaces (default 1; 0 keeps them opaque)\n"
+              "  --water-ior <ior>: index of refraction of water, at least 1 (default 1.333)\n"
+              "  --water-roughness <0..1>: roughness of water, slime and lava surfaces (default 0.02)\n"
+              "  --water-attenuation-color <r,g,b>: attenuation color of the water volume (default 0.65,0.85,0.90)\n"
+              "  --water-attenuation-distance <units>: distance in GoldSrc units over which water absorbs light (default 128)\n"
+              "  --no-water-volumes: do not export closed water volumes (see the water volume generator)\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
               "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
               "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
@@ -440,6 +451,34 @@ static bool ParseNonnegativeFloat(const char* szValue, float& value)
     errno = 0;
     value = std::strtof(szValue, &pEnd);
     return pEnd != szValue && !*pEnd && errno != ERANGE && std::isfinite(value) && value >= 0;
+}
+
+//Parses three comma-separated finite floats, as --water-attenuation-color takes them.
+static bool ParseColor(const char* szValue, float components[3])
+{
+    const char* pCurrent = szValue;
+
+    for (std::size_t component = 0; component < 3; ++component)
+    {
+        char* pEnd{};
+        errno             = 0;
+        const float value = std::strtof(pCurrent, &pEnd);
+
+        if (pEnd == pCurrent || errno == ERANGE || !std::isfinite(value))
+            return false;
+
+        components[component] = value;
+
+        if (component == 2)
+            return *pEnd == '\0';
+
+        if (*pEnd != ',')
+            return false;
+
+        pCurrent = pEnd + 1;
+    }
+
+    return false;
 }
 
 static const char* GetSeverityName(DiagnosticSeverity severity)
@@ -1621,6 +1660,65 @@ int main(int argc, char** argv)
 
             request.options.environmentLightAngularSizeDegrees = degrees;
         }
+        else if ((argument == "--water-transmission" || argument == "--water-roughness") && bValue)
+        {
+            float      value{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], value);
+
+            if (!bParsed || value > 1)
+            {
+                std::cerr << argument << " must be a finite float in [0, 1]\n";
+                return EXIT_FAILURE;
+            }
+
+            if (argument == "--water-transmission")
+                request.options.waterTransmissionFactor = value;
+            else
+                request.options.waterRoughness = value;
+        }
+        else if (argument == "--water-ior" && bValue)
+        {
+            float      ior{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], ior);
+
+            if (!bParsed || ior < 1)
+            {
+                std::cerr << argument << " must be a finite float of at least 1\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.waterIOR = ior;
+        }
+        else if (argument == "--water-attenuation-color" && bValue)
+        {
+            float      components[3]{};
+            const bool bParsed = ParseColor(argv[++i], components);
+
+            if (!bParsed)
+            {
+                std::cerr << argument << " must be three finite floats separated by commas, as r,g,b\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.waterAttenuationColor[0] = components[0];
+            request.options.waterAttenuationColor[1] = components[1];
+            request.options.waterAttenuationColor[2] = components[2];
+        }
+        else if (argument == "--water-attenuation-distance" && bValue)
+        {
+            float      distance{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], distance);
+
+            if (!bParsed)
+            {
+                std::cerr << argument << " must be a finite nonnegative float\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.waterAttenuationDistance = distance;
+        }
+        else if (argument == "--no-water-volumes")
+            request.options.bExportWaterVolumes = false;
         else if (input.empty() && argument[0] != '-')
             input = argument;
         else

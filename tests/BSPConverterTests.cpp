@@ -624,6 +624,41 @@ static void TestSkyGeometry()
     Require(ModelMesh(noSky, 0, "sky") < 0 && noSky.Goldsrc()["models"][0]["omittedSkyFaces"] == json::array({TestBSPSkyFace}), "omitted sky faces are listed");
 }
 
+//Water surfaces are rebuilt from the face's edges as a fan (see ExtractBSPFace), not from BuildBSPWorld's 64-unit
+//subdivision: their vertices are the face's own corners, and their texture coordinates come from the texinfo.
+static void TestWaterFaceGeometry()
+{
+    ConversionRun run;
+    const auto    document = ConvertAndParse(MakeConverterTestBSP(), {}, run);
+
+    Require(run.result.statistics.waterFaceCount == 2, "the water face of the world and of submodel 3 are exported");
+
+    for (const std::uint32_t model : {0u, ConverterTestWaterModel})
+    {
+        const auto mesh = ModelMesh(document, model, "water");
+        Require(mesh >= 0, "the model has a water mesh");
+
+        const auto faces = MeshFaces(document, mesh);
+        Require(faces.size() == 1 && faces.count(TestBSPWaterFace) == 1, "the water face keeps its face index");
+
+        const auto& primitive = document.gltf["meshes"][mesh]["primitives"][0];
+        const auto  positions = ReadFloats(document, primitive["attributes"]["POSITION"].get<int>(), 3);
+        const auto  normals   = ReadFloats(document, primitive["attributes"]["NORMAL"].get<int>(), 3);
+        const auto  texcoords = ReadFloats(document, primitive["attributes"]["TEXCOORD_0"].get<int>(), 2);
+        const auto  indices   = ReadIndices(document, primitive["indices"].get<int>());
+
+        Require(positions.size() == 12 && indices.size() == 6 && !primitive["attributes"].contains("TEXCOORD_1"), "a quad of two triangles without lightmap coordinates");
+        Require(normals[2] == 1, "the water keeps its plane normal");
+
+        //The fan keeps the file's winding: (0,0) (64,0) (64,64) is counterclockwise seen from +z.
+        Require(positions[3] == TestBSPQuadSize && positions[4] == 0 && positions[6] == TestBSPQuadSize && positions[7] == TestBSPQuadSize, "the water keeps the corners in the file's order");
+
+        //The texinfo coordinates divided by the 16x16 water miptex, as the 64-unit subdivision wrote them for this quad.
+        for (std::size_t i = 0; i < positions.size(); i += 3)
+            Require(texcoords[(i / 3) * 2] == positions[i] / TestBSPTextureSize && texcoords[(i / 3) * 2 + 1] == positions[i + 1] / TestBSPTextureSize, "the water texture coordinates follow the texinfo");
+    }
+}
+
 //Sky box images: every texel of the six faces has its own color, red and green from its column and row, blue from its
 //face, so that a sampled texel tells where it comes from.
 constexpr std::uint32_t s_SkyImageSize   = 4;
@@ -3196,6 +3231,7 @@ int main(int argc, char** argv)
     TestTriangleWinding();
     TestZeroAreaTriangles();
     TestSkyGeometry();
+    TestWaterFaceGeometry();
     TestSkyBox();
     TestEntityNodes();
     TestEntityKeyValues();
