@@ -400,12 +400,15 @@ static void PrintUsage(std::ostream& stream)
               "  --shadow-proxy-thickness <units>: depth of the proxy's solids behind one-sided casters, above 0 (default 8 for a\n"
               "      conversion)\n"
               "  --shadow-proxy-chunk-size <units>: edge of the static set's chunk cells, at least 1 (default 1024 for a conversion)\n"
-              "  --water-transmission <0..1>: transmission of water, slime and lava surfaces (default 1; 0 keeps them opaque)\n"
+              "  --water-transmission <0..1>: transmission of water surfaces; slime and lava are fully transmissive, and 0 keeps\n"
+              "      every liquid opaque and textured (default 1)\n"
               "  --water-ior <ior>: index of refraction of water, at least 1 (default 1.333)\n"
-              "  --water-roughness <0..1>: roughness of water, slime and lava surfaces (default 0.02)\n"
-              "  --water-attenuation-color <r,g,b>: attenuation color of the water volume (default 0.65,0.85,0.90)\n"
-              "  --water-attenuation-distance <units>: distance in GoldSrc units over which water absorbs light (default 128)\n"
-              "  --no-water-volumes: do not export closed water volumes (see the water volume generator)\n"
+              "  --water-roughness <0..1>: roughness of water surfaces (default 0.02; slime and lava use 0.02)\n"
+              "  --water-attenuation-color <r,g,b>: attenuation color of the water volume, each component in (0, 1], 1,1,1 for no\n"
+              "      absorption (default 0.65,0.85,0.90); no effect until water volumes are generated\n"
+              "  --water-attenuation-distance <units>: distance in GoldSrc units over which water absorbs light, above 0 (default\n"
+              "      128); no effect until water volumes are generated\n"
+              "  --no-water-volumes: do not export closed water volumes; no effect until water volumes are generated\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
               "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
               "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
@@ -453,12 +456,15 @@ static bool ParseNonnegativeFloat(const char* szValue, float& value)
     return pEnd != szValue && !*pEnd && errno != ERANGE && std::isfinite(value) && value >= 0;
 }
 
+//The r, g and b of --water-attenuation-color (BSPConversionOptions::waterAttenuationColor).
+constexpr std::size_t s_ColorComponents = 3;
+
 //Parses three comma-separated finite floats, as --water-attenuation-color takes them.
-static bool ParseColor(const char* szValue, float components[3])
+static bool ParseColor(const char* szValue, float components[s_ColorComponents])
 {
     const char* pCurrent = szValue;
 
-    for (std::size_t component = 0; component < 3; ++component)
+    for (std::size_t component = 0; component < s_ColorComponents; ++component)
     {
         char* pEnd{};
         errno             = 0;
@@ -469,7 +475,7 @@ static bool ParseColor(const char* szValue, float components[3])
 
         components[component] = value;
 
-        if (component == 2)
+        if (component == s_ColorComponents - 1)
             return *pEnd == '\0';
 
         if (*pEnd != ',')
@@ -479,6 +485,18 @@ static bool ParseColor(const char* szValue, float components[3])
     }
 
     return false;
+}
+
+//Whether every component is in (0, 1], as BSPConversionOptions::waterAttenuationColor requires.
+static bool IsAttenuationColor(const float components[s_ColorComponents])
+{
+    for (std::size_t component = 0; component < s_ColorComponents; ++component)
+    {
+        if (!(components[component] > 0) || components[component] > 1)
+            return false;
+    }
+
+    return true;
 }
 
 static const char* GetSeverityName(DiagnosticSeverity severity)
@@ -1691,27 +1709,25 @@ int main(int argc, char** argv)
         }
         else if (argument == "--water-attenuation-color" && bValue)
         {
-            float      components[3]{};
+            float      components[s_ColorComponents]{};
             const bool bParsed = ParseColor(argv[++i], components);
 
-            if (!bParsed)
+            if (!bParsed || !IsAttenuationColor(components))
             {
-                std::cerr << argument << " must be three finite floats separated by commas, as r,g,b\n";
+                std::cerr << argument << " must be three floats in (0, 1] separated by commas, as r,g,b\n";
                 return EXIT_FAILURE;
             }
 
-            request.options.waterAttenuationColor[0] = components[0];
-            request.options.waterAttenuationColor[1] = components[1];
-            request.options.waterAttenuationColor[2] = components[2];
+            std::copy(std::begin(components), std::end(components), std::begin(request.options.waterAttenuationColor));
         }
         else if (argument == "--water-attenuation-distance" && bValue)
         {
             float      distance{};
             const bool bParsed = ParseNonnegativeFloat(argv[++i], distance);
 
-            if (!bParsed)
+            if (!bParsed || !(distance > 0))
             {
-                std::cerr << argument << " must be a finite nonnegative float\n";
+                std::cerr << argument << " must be a finite float above 0\n";
                 return EXIT_FAILURE;
             }
 

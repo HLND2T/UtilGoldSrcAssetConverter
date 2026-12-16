@@ -172,8 +172,8 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 24 and the
-extras schema is 5. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 26 and the
+extras schema is 6. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
 leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
@@ -181,6 +181,11 @@ gives every material a name no other material has; its interface is `UtilGoldSrc
 options add the shadow proxy's. `UtilGoldSrcAssetConverterAPI_013` adds `UpdateShadowProxy` (see "Shadow proxy") and
 leaves the conversion's output and versions as they are. ConverterVersion 24 checks the shadow proxy's solids against
 the map's hull 0 in its report (generator 2, report schema 2; see "hullCheck" in [ShadowProxy.md](ShadowProxy.md)).
+ConverterVersion 25 (`UtilGoldSrcAssetConverterAPI_014`) exports water, slime and lava as thin dielectric
+boundaries, with the water options, and rebuilds water faces as fans instead of subdividing them. ConverterVersion 26
+and extras schema 6 give transmissive liquids a white base color, their texture named by the material extras'
+`liquidTexture`, keep every liquid opaque at a zero `waterTransmissionFactor`, and require the water attenuation color
+in (0, 1] and its distance above 0 (see "Materials and textures").
 
 ## Environment light
 
@@ -392,7 +397,13 @@ Sky materials are a sky-blue placeholder (`isGoldSrcSky: true`); the sky box its
 "Sky box"). Water materials are double sided and name their liquid, with `KHR_materials_transmission` and
 `KHR_materials_ior` so path tracers refract through them: water uses the `water*` options (transmission 1, IOR 1.333,
 roughness 0.02 by default), slime and lava use built-in defaults (slime IOR 1.333, lava IOR 1.5, both roughness 0.02).
-A zero `waterTransmissionFactor` writes no transmission, IOR or volume extensions and keeps the opaque output.
+Transmission is tinted by the base color and GoldSrc liquid textures are dark, so a transmissive liquid keeps the
+default white base color; its texture stays in the asset, as the material extras' `liquidTexture`, and a missing one
+still gives the magenta placeholder. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
+transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
+(`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes, which
+the converter does not generate yet: they are validated (color components in (0, 1], white meaning no absorption;
+distance finite and above 0) and keyed, and change no output.
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.

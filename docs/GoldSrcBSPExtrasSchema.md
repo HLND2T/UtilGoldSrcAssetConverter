@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 5 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 6 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 6 added `liquidTexture` to the materials of transmissive liquids, whose base colour is white (see "Material
+extras").
 
 Version 5 added optional `forwardPlus.cutoffLux` to point-light child nodes, an automatic range policy independent
 of standard glTF light definitions and node scale. Missing values inherit the renderer's global setting.
@@ -30,7 +33,7 @@ General rules:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `5` |
+| `schemaVersion` | integer | `6` |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
 | `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
@@ -146,7 +149,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `5` |
+| `schemaVersion` | integer | `6` |
 | `entityIndex` | integer | the entity's index in the lump: its stable identity (node names are not) |
 | `renderFlags` | integer | rendering ownership bits; `STATIC_PROP = 0x1` makes this inline entity subtree package-owned, independent of runtime entities; zero or absent keeps runtime ownership |
 | `classname` | string | the `classname` value (last occurrence), `""` when absent |
@@ -183,7 +186,7 @@ converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `5` |
+| `schemaVersion` | integer | `6` |
 | `lightStyle` | integer | the entity's `style` as `atoi` reads it, 0 to 255; `0` when absent or out of range |
 | `targetname` | string | the entity's `targetname`, when it has a non-empty one |
 | `angularSize` | number | directional light children only: full sun angular diameter in degrees, finite in `[0, 180]`; default `2`, configurable through `environmentLightAngularSizeDegrees` / `--environment-light-angular-size`. Zero requests the hard-shadow limit |
@@ -203,7 +206,7 @@ Assets converted before schema 4 have no value; consumers retain their previous 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `5` |
+| `schemaVersion` | integer | `6` |
 | `bspModelIndex` | integer | the model the primitive belongs to |
 | `geometryKind` | string | `"surface"`, `"sky"` or `"water"` |
 | `faceCount` | integer | number of faces in the primitive |
@@ -227,7 +230,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `5` |
+| `schemaVersion` | integer | `6` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -238,6 +241,7 @@ Face record columns:
 | `placeholder` | boolean | the base colour is a placeholder, not the texture (sky) |
 | `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the compilers' name convention (`!lava`, `*slime`, …) |
 | `turbulent` | boolean | water: GoldSrc warps the texture |
+| `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
 | `lightmapped` | boolean | the faces have a lightmap (`TEXCOORD_1`) |
 | `alphaTest` | boolean | `{` texture: palette index 255 is transparent (`alphaMode: MASK`) |
 | `missingTexture` | boolean | no image was resolved: the base colour is a magenta placeholder |

@@ -145,6 +145,9 @@ static void TestWaterMaterial(const std::filesystem::path& path)
     constexpr float s_TransmissionFactor = 1.0f;
     constexpr float s_WaterIOR           = 1.333f;
 
+    const auto baseColorAttribute = model.GetTextureAttributeIndex(GLTF::BaseColorTextureName);
+    Require(baseColorAttribute >= 0, "the loader knows the base color texture attribute");
+
     bool bWater{};
 
     for (const auto& material : model.Materials)
@@ -154,6 +157,11 @@ static void TestWaterMaterial(const std::filesystem::path& path)
 
         Require(std::fabs(material.Transmission->Factor - s_TransmissionFactor) < s_Tolerance && std::fabs(material.Transmission->IOR - s_WaterIOR) < s_Tolerance,
                 "the water material loads its transmission factor and IOR");
+
+        //Transmission is tinted by the base color, which the converter keeps white for a transmissive liquid.
+        const float4 white{1, 1, 1, 1};
+        Require(material.Attribs.BaseColorFactor == white && material.GetTextureId(static_cast<Uint32>(baseColorAttribute)) < 0,
+                "the water material loads a white base color without texture");
         bWater = true;
     }
 
