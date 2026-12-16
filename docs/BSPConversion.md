@@ -403,7 +403,8 @@ still gives the magenta placeholder. A zero `waterTransmissionFactor` keeps ever
 transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes, which
 the converter does not generate yet: they are validated (color components in (0, 1], white meaning no absorption;
-distance finite and above 0) and keyed, and change no output.
+distance finite and above 0) and part of the cache key, which `area-lights.json` records, and change no geometry,
+material or light.
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.
