@@ -65,7 +65,14 @@ constexpr float s_MinNormalLength = 1e-6f;
 constexpr char s_DefaultResourceName[]    = "map";
 constexpr char s_ExternalImageDirectory[] = "textures/";
 constexpr char s_UnlitExtension[]         = "KHR_materials_unlit";
-constexpr int  s_NodeNameIndexDigits      = 4;
+constexpr char s_TransmissionExtension[]  = "KHR_materials_transmission";
+constexpr char s_IorExtension[]           = "KHR_materials_ior";
+
+//Initial dielectric defaults of slime and lava; the water* options cover water only. Phase 4 calibrates these.
+constexpr float s_SlimeIOR            = 1.333f;
+constexpr float s_LavaIOR             = 1.5f;
+constexpr float s_LiquidRoughness     = 0.02f;
+constexpr int   s_NodeNameIndexDigits = 4;
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -283,6 +290,39 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
     if (!std::isfinite(options.shadowProxyChunkSize) || options.shadowProxyChunkSize < MinShadowProxyChunkSize)
     {
         error = "the shadow proxy chunk size must be finite and at least " + std::to_string(static_cast<int>(MinShadowProxyChunkSize));
+        return false;
+    }
+
+    if (!std::isfinite(options.waterTransmissionFactor) || options.waterTransmissionFactor < 0 || options.waterTransmissionFactor > 1)
+    {
+        error = "the water transmission factor must be finite and in [0, 1]";
+        return false;
+    }
+
+    if (!std::isfinite(options.waterIOR) || options.waterIOR < 1)
+    {
+        error = "the water IOR must be finite and at least 1";
+        return false;
+    }
+
+    if (!std::isfinite(options.waterRoughness) || options.waterRoughness < 0 || options.waterRoughness > 1)
+    {
+        error = "the water roughness must be finite and in [0, 1]";
+        return false;
+    }
+
+    for (const auto component : options.waterAttenuationColor)
+    {
+        if (!std::isfinite(component))
+        {
+            error = "the water attenuation color must be finite";
+            return false;
+        }
+    }
+
+    if (!std::isfinite(options.waterAttenuationDistance) || options.waterAttenuationDistance < 0)
+    {
+        error = "the water attenuation distance must be finite and nonnegative";
         return false;
     }
 
@@ -523,11 +563,29 @@ static std::string MakeUniqueMaterialName(const std::string& name, std::set<std:
     return unique;
 }
 
+//Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava keep the
+//initial defaults above until Phase 4 calibrates them (lava refracts more as the denser liquid).
+static void GetLiquidDielectric(const BSPConversionOptions& options, const char* szLiquid, float& transmission, float& ior, float& roughness)
+{
+    if (std::strcmp(szLiquid, "water") == 0)
+    {
+        transmission = options.waterTransmissionFactor;
+        ior          = options.waterIOR;
+        roughness    = options.waterRoughness;
+        return;
+    }
+
+    transmission = 1.0f;
+    ior          = std::strcmp(szLiquid, "lava") == 0 ? s_LavaIOR : s_SlimeIOR;
+    roughness    = s_LiquidRoughness;
+}
+
 static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, CBSPTextureConverter& textures, CGLTFDocumentBuilder& document)
 {
     auto& model = document.GetModel();
     bool  bSkyMaterial{};
     bool  bEmissiveMaterial{};
+    bool  bWaterDielectric{};
 
     std::set<std::string> usedNames;
 
@@ -571,6 +629,36 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
                 SetPlaceholderColor(material, s_MissingPlaceholderColor);
         }
 
+        //Water, slime and lava are thin dielectric boundaries; Phase 1b gives the water shells volume. The water*
+        //options cover water only, and a zero transmission factor keeps the current opaque output (the roughness
+        //below still applies).
+        if (key.kind == BSPGeometryKind::Water)
+        {
+            const auto& miptexes = source.reader.GetMiptexes();
+            const auto* pMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent ? &miptexes[key.miptex] : nullptr;
+            const char* szLiquid = pMiptex ? GetLiquidType(pMiptex->name) : "water";
+
+            float transmission{};
+            float ior{};
+            float roughness{};
+            GetLiquidDielectric(source.pRequest->options, szLiquid, transmission, ior, roughness);
+
+            material.pbrMetallicRoughness.roughnessFactor = roughness;
+
+            if (transmission > 0)
+            {
+                tinygltf::Value::Object transmissionExt;
+                transmissionExt["transmissionFactor"]        = tinygltf::Value(static_cast<double>(transmission));
+                material.extensions[s_TransmissionExtension] = tinygltf::Value(std::move(transmissionExt));
+
+                tinygltf::Value::Object iorExt;
+                iorExt["ior"]                       = tinygltf::Value(static_cast<double>(ior));
+                material.extensions[s_IorExtension] = tinygltf::Value(std::move(iorExt));
+
+                bWaterDielectric = true;
+            }
+        }
+
         //GoldSrc draws water from both sides (EmitWaterPolys reverses the pieces seen from behind).
         material.doubleSided = key.kind == BSPGeometryKind::Water;
 
@@ -586,6 +674,12 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
     if (bEmissiveMaterial)
         model.extensionsUsed.push_back(EmissiveStrengthExtension);
+
+    if (bWaterDielectric)
+    {
+        model.extensionsUsed.push_back(s_TransmissionExtension);
+        model.extensionsUsed.push_back(s_IorExtension);
+    }
 }
 
 //Lightmap atlases of the exported lightstyle layers: every layer a surface uses, or only layer 0 without
@@ -1188,7 +1282,13 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";areaBudget=" + std::to_string(options.maxAreaLightsPerGroup) +
         ";shadowProxy=" + (options.bExportShadowProxy ? "1" : "0") +
         ";shadowThickness=" + MakeFloatBitsKey(options.shadowProxyThickness) +
-        ";shadowChunk=" + MakeFloatBitsKey(options.shadowProxyChunkSize);
+        ";shadowChunk=" + MakeFloatBitsKey(options.shadowProxyChunkSize) +
+        ";waterTransmission=" + MakeFloatBitsKey(options.waterTransmissionFactor) +
+        ";waterIOR=" + MakeFloatBitsKey(options.waterIOR) +
+        ";waterRoughness=" + MakeFloatBitsKey(options.waterRoughness) +
+        ";waterVolumes=" + (options.bExportWaterVolumes ? "1" : "0") +
+        ";waterAttenuationColor=" + MakeFloatBitsKey(options.waterAttenuationColor[0]) + "," + MakeFloatBitsKey(options.waterAttenuationColor[1]) + "," + MakeFloatBitsKey(options.waterAttenuationColor[2]) +
+        ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance);
 }
 
 //Face counts of the statistics, and diagnostics for the faces that are not exported.

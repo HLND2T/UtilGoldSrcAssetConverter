@@ -115,6 +115,24 @@ struct BSPConversionOptions
     bool  bExportShadowProxy{true};
     float shadowProxyThickness{8.0f};
     float shadowProxyChunkSize{1024.0f};
+
+    //Water surfaces are exported as thin dielectric boundaries (KHR_materials_transmission + KHR_materials_ior): a
+    //transmission strength, an index of refraction and a roughness. waterTransmissionFactor is finite and in [0, 1]; 0
+    //writes no transmission, IOR or volume extension (the current output, the roughness below still applies) and, once
+    //volume export lands, no artificial shell either. waterIOR is finite and at least 1. waterRoughness is finite and
+    //in [0, 1]; RTXPT takes values below 0.04 as delta transmission and loses thin-transmission samples above it, so
+    //the default stays low.
+    float waterTransmissionFactor{1.0f};
+    float waterIOR{1.333f};
+    float waterRoughness{0.02f};
+
+    //Volume attributes for the closed water shells that Phase 1b generates from the BSP contents; stored now so the
+    //interface is bumped once. bExportWaterVolumes enables those shells. waterAttenuationColor is the Beer-Lambert
+    //attenuation color, every component finite; waterAttenuationDistance is its distance in GoldSrc units, finite and
+    //nonnegative.
+    bool  bExportWaterVolumes{true};
+    float waterAttenuationColor[3]{0.65f, 0.85f, 0.90f};
+    float waterAttenuationDistance{128.0f};
 };
 
 enum class ConversionError : std::uint32_t
@@ -324,7 +342,7 @@ struct ConversionStatistics
 //Capacities of the strings of a summary, terminator included: a lowercase hex SHA-256 digest, the cache key and the
 //error message.
 constexpr std::uint32_t SHA256HexCapacity    = 65;
-constexpr std::uint32_t CacheKeyCapacity     = 512;
+constexpr std::uint32_t CacheKeyCapacity     = 768;
 constexpr std::uint32_t ErrorMessageCapacity = 1024;
 
 //error is ConversionError::None on success, when every file has been written to the output sink. szErrorMessage is
@@ -559,6 +577,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_013"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_014"
 
 #endif

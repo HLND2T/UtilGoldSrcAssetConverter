@@ -132,7 +132,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPLightmapConverter.cpp
   src/BSPMetadataWriter.cpp
   src/BSPSkyBoxConverter.cpp
-  src/BSPSkyGeometryExtractor.cpp
+  src/BSPFaceGeometryExtractor.cpp
   src/BSPSpatialDataWriter.cpp
   src/BSPTextureConverter.cpp
   src/ConversionCommon.cpp

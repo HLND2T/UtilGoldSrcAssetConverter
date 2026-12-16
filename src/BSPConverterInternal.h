@@ -171,16 +171,16 @@ constexpr double BSPZeroAreaEpsilon = 1e-12;
 //Whether the triangle (a, b, c) has no area by BSPZeroAreaEpsilon, in double precision (BSPGeometryConverter.cpp).
 bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 
-//Builds the geometry of every model (BSPGeometryConverter.cpp): drawn surfaces and water from the BSPWorld, sky faces
-//from the file (see ExtractBSPSkyFace), each face in exactly one primitive of its model. Triangles without area are
-//left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left without faces is
-//removed.
+//Builds the geometry of every model (BSPGeometryConverter.cpp): drawn surfaces from the BSPWorld, sky faces and water
+//surfaces rebuilt from the file (see ExtractBSPFace), each face in exactly one primitive of its model. Triangles
+//without area are left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left
+//without faces is removed.
 void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
-//Appends the triangles of a sky face, which BuildBSPWorld leaves out, to primitive (BSPSkyGeometryExtractor.cpp): its
-//polygon as a fan in the file's winding, without the triangles that have no area, with the plane normal and the
-//texture coordinates of its texinfo.
-void ExtractBSPSkyFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive);
+//Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
+//(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
+//with the plane normal and the texture coordinates of its texinfo.
+void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
 //GL_Upload8 converts it: palette index 255 of '{' textures is transparent black. False with a reason when the record
@@ -283,6 +283,10 @@ nlohmann::json MakeEntityExtras(const BSPConversionSource& source, std::uint32_t
 nlohmann::json MakeLightExtras(const BSPConversionSource& source, std::uint32_t entity, CConversionDiagnostics& diagnostics);
 nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint32_t model, BSPGeometryKind kind, const BSPPrimitive& primitive);
 nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMaterialKey& key, CBSPTextureConverter& textures);
+
+//Liquid of a water texture by the compilers' naming convention (see BSPMetadataWriter.cpp): "lava" for lava,
+//"slime" for slime, "water" for other turbulent textures.
+const char* GetLiquidType(const std::string& name);
 
 //Display name of a miptex slot, or "missing" without one.
 std::string GetMiptexName(const BSPConversionSource& source, std::uint32_t miptex);

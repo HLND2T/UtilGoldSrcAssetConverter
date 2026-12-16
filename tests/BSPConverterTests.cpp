@@ -1269,12 +1269,19 @@ static void TestPBRMaterials()
 
     for (const auto& material : document.gltf["materials"])
     {
-        if (material["extras"]["goldsrc"]["surfaceType"] == "sky")
+        const auto& surfaceType = material["extras"]["goldsrc"]["surfaceType"];
+
+        if (surfaceType == "sky")
             continue;
 
         Require(!material.value("extensions", json::object()).contains("KHR_materials_unlit"), "ordinary surfaces use lit PBR materials");
         const auto& pbr = material["pbrMetallicRoughness"];
-        Require(pbr.value("metallicFactor", 1.0) == 0 && pbr.value("roughnessFactor", 1.0) == 1, "ordinary surfaces are rough dielectrics");
+        Require(pbr.value("metallicFactor", 1.0) == 0, "ordinary surfaces are dielectrics");
+
+        //Water is a smooth dielectric boundary whose roughness comes from the water options (see TestSpecialSurfaces).
+        if (surfaceType != "water")
+            Require(pbr.value("roughnessFactor", 1.0) == 1, "ordinary surfaces are rough dielectrics");
+
         Require(!material.contains("emissiveTexture") && material.value("emissiveFactor", std::vector<double>(s_EmissiveComponents, 0)) == std::vector<double>(s_EmissiveComponents, 0), "unlisted textures do not emit light");
     }
 
@@ -1285,7 +1292,8 @@ static void TestPBRMaterials()
     options.bPreserveSkyGeometry = false;
     options.bPreserveLightmaps   = false;
     const auto noSky             = ConvertAndParse(MakeConverterTestBSP(), options, run);
-    Require(noSky.gltf.value("extensionsUsed", std::vector<std::string>{}) == std::vector<std::string>{"KHR_lights_punctual"}, "a map with no sky or texture lights needs only the punctual light extension");
+    Require(noSky.gltf.value("extensionsUsed", std::vector<std::string>{}) == std::vector<std::string>{"KHR_materials_transmission", "KHR_materials_ior", "KHR_lights_punctual"},
+            "a map with water but no sky or texture lights needs only the water dielectric and punctual light extensions");
 }
 
 static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
@@ -2167,6 +2175,12 @@ static void TestSpecialSurfaces()
     const auto& waterMaterial = FaceMaterial(document, water, TestBSPWaterFace);
     Require(waterMaterial["extras"]["goldsrc"]["surfaceType"] == "water" && waterMaterial["extras"]["goldsrc"]["liquidType"] == "water" && waterMaterial["doubleSided"] == true, "water material");
     Require(waterMaterial["pbrMetallicRoughness"].contains("baseColorTexture"), "the water texture is resolved from the WAD");
+
+    //Water is a thin dielectric boundary: water-smooth, fully transmissive, refracting by the default IOR.
+    const BSPConversionOptions defaults;
+    Require(std::fabs(waterMaterial["pbrMetallicRoughness"]["roughnessFactor"].get<double>() - defaults.waterRoughness) < s_UnitTolerance, "water is smooth by default");
+    Require(std::fabs(waterMaterial["extensions"]["KHR_materials_transmission"]["transmissionFactor"].get<double>() - defaults.waterTransmissionFactor) < s_UnitTolerance, "water is fully transmissive by default");
+    Require(std::fabs(waterMaterial["extensions"]["KHR_materials_ior"]["ior"].get<double>() - defaults.waterIOR) < s_UnitTolerance, "water refracts by its default IOR");
 
     const auto& grate = FaceMaterial(document, surface, TestBSPGrateSlot);
     Require(grate["alphaMode"] == "MASK" && grate["extras"]["goldsrc"]["alphaTest"] == true && grate["extras"]["goldsrc"]["embedded"] == true, "masked textures are alpha tested");
@@ -3119,6 +3133,57 @@ static void TestShadowProxy()
     }
 }
 
+//Water options: invalid values are rejected before publishing, and a zero transmission factor keeps the current
+//opaque output (no transmission or IOR extension).
+static void TestWaterOptions()
+{
+    const auto file = MakeConverterTestBSP();
+
+    constexpr float s_InvalidTransmissions[] = {-0.01f, 1.01f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    for (const auto value : s_InvalidTransmissions)
+    {
+        BSPConversionOptions options;
+        options.waterTransmissionFactor = value;
+        const auto run                  = Convert(file, options);
+        Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water transmission factors outside [0, 1] are rejected");
+    }
+
+    constexpr float s_InvalidIORs[] = {0.5f, 1.0f - 0.0001f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    for (const auto value : s_InvalidIORs)
+    {
+        BSPConversionOptions options;
+        options.waterIOR = value;
+        const auto run   = Convert(file, options);
+        Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water IOR below 1 or nonfinite is rejected");
+    }
+
+    constexpr float s_InvalidRoughness[] = {-0.01f, 1.01f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    for (const auto value : s_InvalidRoughness)
+    {
+        BSPConversionOptions options;
+        options.waterRoughness = value;
+        const auto run         = Convert(file, options);
+        Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water roughness outside [0, 1] is rejected");
+    }
+
+    constexpr float s_InvalidAttenuationDistances[] = {-1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    for (const auto value : s_InvalidAttenuationDistances)
+    {
+        BSPConversionOptions options;
+        options.waterAttenuationDistance = value;
+        const auto run                   = Convert(file, options);
+        Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water attenuation distances below 0 or nonfinite are rejected");
+    }
+
+    BSPConversionOptions opaque;
+    opaque.waterTransmissionFactor = 0;
+    ConversionRun opaqueRun;
+    const auto    document = ConvertAndParse(file, opaque, opaqueRun);
+    const auto    water    = ModelMesh(document, 0, "water");
+    const auto&   material = FaceMaterial(document, water, TestBSPWaterFace);
+    Require(!material.contains("extensions") || material["extensions"].empty(), "a zero water transmission factor writes no material extensions");
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -3148,6 +3213,7 @@ int main(int argc, char** argv)
     TestAreaLightExport();
     TestAreaLightFitting();
     TestSpecialSurfaces();
+    TestWaterOptions();
     TestSpecialFaceExtents();
     TestTildeTextureName();
     TestDefaultSpatialDataOff();
