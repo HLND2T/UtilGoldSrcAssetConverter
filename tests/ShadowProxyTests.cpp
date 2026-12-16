@@ -2096,10 +2096,10 @@ static void TestHullContents()
     const auto   hull = MakeTestHull();
     std::int32_t contents{};
 
-    Require(GetShadowProxyHullContents(hull, 0, {0, 0, 0}, contents) && contents == s_EmptyContents, "a point on a plane is in front of it");
-    Require(GetShadowProxyHullContents(hull, 0, {s_PropOffset, 0, s_HullLedgeZ - s_BelowFloatSpacing}, contents) && contents == BSPContentsSolid, "a point is classified in float");
-    Require(GetShadowProxyHullContents(hull, s_DoorModel, {0, 0, 1}, contents) && contents == BSPContentsSolid, "each model has its own tree");
-    Require(!GetShadowProxyHullContents(hull, static_cast<std::uint32_t>(s_HullWorldModels), {0, 0, 0}, contents), "a model the hull does not have has no contents");
+    Require(GetPointHullContents(hull, 0, {0, 0, 0}, contents) && contents == s_EmptyContents, "a point on a plane is in front of it");
+    Require(GetPointHullContents(hull, 0, {s_PropOffset, 0, s_HullLedgeZ - s_BelowFloatSpacing}, contents) && contents == BSPContentsSolid, "a point is classified in float");
+    Require(GetPointHullContents(hull, s_DoorModel, {0, 0, 1}, contents) && contents == BSPContentsSolid, "each model has its own tree");
+    Require(!GetPointHullContents(hull, static_cast<std::uint32_t>(s_HullWorldModels), {0, 0, 0}, contents), "a model the hull does not have has no contents");
 }
 
 //The hull a conversion passes checks the thickened solids in each model's coordinates; without one none is checked.
@@ -2114,7 +2114,7 @@ static void TestHullCheck()
     const auto hull = MakeTestHull();
     RequireHullWorldReport(Generate(world, s_DefaultParameters, &hull).report, s_HullSourceBSP);
 
-    const auto noDoorRoot = MakeTestHull({s_FloorNode, s_FloorNode, ShadowProxyUnknownHeadNode});
+    const auto noDoorRoot = MakeTestHull({s_FloorNode, s_FloorNode, BSPUnknownHeadNode});
     const auto doorReport = Generate(world, s_DefaultParameters, &noDoorRoot).report;
     Require(HullCount(doorReport, "checkedPolygons") == s_HullWorldSolids - 1 && HullCount(doorReport, "uncheckedPolygons") == 1, "a model without a root is not checked");
 
@@ -2157,7 +2157,7 @@ static void TestHullEditedWorld()
 static void TestHullFromWorldModel()
 {
     const auto hull    = MakeTestHull();
-    const auto noRoots = MakeTestHull({ShadowProxyUnknownHeadNode, ShadowProxyUnknownHeadNode, ShadowProxyUnknownHeadNode});
+    const auto noRoots = MakeTestHull({BSPUnknownHeadNode, BSPUnknownHeadNode, BSPUnknownHeadNode});
 
     auto embedded = MakeHullWorld();
     EmbedHull(embedded, hull, s_CollisionData);
