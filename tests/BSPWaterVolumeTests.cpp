@@ -42,6 +42,10 @@ constexpr std::int32_t s_WaterLeaf = 1;
 constexpr std::int32_t s_SlimeLeaf = 2;
 constexpr std::int32_t s_LavaLeaf  = 3;
 
+//The leaves of the brush water fixture: the brush's solid interior and its empty exterior.
+constexpr std::int32_t s_BrushLeaf        = 0;
+constexpr std::int32_t s_BrushOutsideLeaf = 1;
+
 //The hull's models: the world's tree, a model whose tree is not known, and a model the hull does not have.
 constexpr std::uint32_t s_WorldModel    = 0;
 constexpr std::uint32_t s_RootlessModel = 1;
@@ -166,6 +170,25 @@ static void TestFindWaterSharedSubtree()
     Require(water.cells.empty(), "a tree that shares a node has no cells");
 }
 
+static void TestFindBrushWater()
+{
+    BSPPointHull hull;
+
+    hull.planes = {{{0, 0, 1}, s_FloorHeight, s_PlaneZ}};
+
+    hull.nodes        = {{s_FloorPlane, {GetBSPLeafChild(s_BrushLeaf), GetBSPLeafChild(s_BrushOutsideLeaf)}}};
+    hull.leafContents = {BSPContentsSolid, BSPContentsEmpty};
+    hull.headNodes    = {s_FloorNode};
+
+    const auto water = FindBrushWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs(), BSPContentsSlime);
+
+    Require(water.cells.size() == 1, "the solid leaf becomes the brush's water cell");
+
+    const auto* pCell = FindCell(water, s_BrushLeaf);
+    Require(pCell && pCell->contents == BSPContentsSlime, "the brush's cell takes the skin contents");
+    RequireHalfSpaces(*pCell, {{s_FloorPlane, true}}, "the brush's cell keeps its path's half-spaces");
+}
+
 static void TestFindWaterWithoutRoot()
 {
     const auto hull = MakeTestHull();
@@ -198,6 +221,7 @@ int main()
     TestFindWaterCells();
     TestFindWaterCurrent();
     TestFindWaterSharedSubtree();
+    TestFindBrushWater();
     TestFindWaterWithoutRoot();
     TestLiquidContentsType();
 

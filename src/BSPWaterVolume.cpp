@@ -27,7 +27,16 @@ const char* GetLiquidContentsType(std::int32_t contents)
     }
 }
 
-BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs)
+//Whether a leaf's contents is the non-empty region of a brush: PM_LinkContents returns the entity's skin for a point
+//there, so the brush's non-empty leaves are its water.
+static bool IsNonEmptyContents(std::int32_t contents)
+{
+    return contents != BSPContentsEmpty;
+}
+
+//Collects the leaves of model whose contents the predicate accepts, as cells with the half-spaces of their BSP paths,
+//and the model's bounds. The records and the roots must be usable, as FindModelWater requires.
+static BSPModelWater FindModelCells(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, bool (*predicate)(std::int32_t))
 {
     BSPModelWater water;
     water.mins = mins;
@@ -57,7 +66,7 @@ BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, cons
             const auto leaf     = GetBSPChildLeaf(node);
             const auto contents = hull.leafContents[static_cast<std::size_t>(leaf)];
 
-            if (IsLiquidContents(contents))
+            if (predicate(contents))
                 water.cells.push_back({static_cast<std::uint32_t>(leaf), contents, path});
 
             stack.pop_back();
@@ -99,6 +108,21 @@ BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, cons
         path.push_back({bspNode.plane, bFront});
         stack.push_back({child, 0});
     }
+
+    return water;
+}
+
+BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs)
+{
+    return FindModelCells(hull, model, mins, maxs, IsLiquidContents);
+}
+
+BSPModelWater FindBrushWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, std::int32_t contents)
+{
+    auto water = FindModelCells(hull, model, mins, maxs, IsNonEmptyContents);
+
+    for (auto& cell : water.cells)
+        cell.contents = contents;
 
     return water;
 }

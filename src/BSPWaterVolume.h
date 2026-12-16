@@ -59,6 +59,11 @@ struct BSPModelWater
 //usable tree or no liquid leaves. The records and the roots must already be usable: read the hull with
 //ReadPointHullFromBSP, or accept it from ArePointHullRecordsValid and KeepUsablePointHullRoots, before calling.
 BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs);
+
+//Finds the water cells of a brush entity: every leaf of model that is not empty, each with contents, as PM_LinkContents
+//returns the entity's skin for a point in a SOLID_NOT brush's non-empty region. The records and the roots must already
+//be usable, as FindModelWater requires.
+BSPModelWater FindBrushWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, std::int32_t contents);
 } // namespace GoldSrcAssetConverter
 
 #endif
