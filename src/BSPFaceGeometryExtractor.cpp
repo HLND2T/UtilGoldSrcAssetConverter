@@ -2,11 +2,11 @@
 
 namespace GoldSrcAssetConverter
 {
-//GoldSrcRender::BuildBSPWorld skips sky faces (GoldSrcRender::BSPSkippedFaces::sky): the bridge draws the sky box
-//instead of them. Their triangles are rebuilt here from the face, edge, surfedge, vertex, plane and texinfo lumps, so
-//that the asset keeps every sky surface of every model; the caller checks that the face has no surface and no water
-//surface, so nothing is exported twice.
-void ExtractBSPSkyFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive)
+//Rebuilds a convex BSP face as a fan of triangles from the face, edge, surfedge, vertex, plane and texinfo lumps,
+//with the texture coordinates of its texinfo. Sky faces and water surfaces are exported this way: BuildBSPWorld skips
+//the former and subdivides the latter into 64-unit pieces, neither of which the asset wants. Each caller checks the
+//face's surface and water surface so nothing is exported twice.
+void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive)
 {
     const auto  data    = reader.ReadFace(face);
     const auto  texInfo = reader.ReadTexInfo(data.texInfo);

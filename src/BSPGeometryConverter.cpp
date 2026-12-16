@@ -133,9 +133,9 @@ static std::vector<std::uint32_t> MapWaterGroups(const GoldSrcRender::BSPWorld& 
 BuildBSPModelGeometry
 
 Every face of every model ends in exactly one place: a drawn surface of the BSPWorld (lit or unlit), a water surface
-(its pieces in their own winding; the reversed fans the bridge draws from behind are left out, materials are double
-sided instead), a sky face rebuilt from the file, or the model's list of degenerate faces, which have no area. A face
-that is none of these is reported as not exported. Primitives keep the faces in file order, each with its face record.
+or a sky face rebuilt from the file as a fan (water materials are double sided, so the reversed fans the bridge draws
+from behind are covered), or the model's list of degenerate faces, which have no area. A face that is none of these is
+reported as not exported. Primitives keep the faces in file order, each with its face record.
 ====================
 */
 void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
@@ -217,7 +217,6 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
             }
             else if (entry.waterSurface != BSPNoSurface)
             {
-                const auto& water = world.waterSurfaces[entry.waterSurface];
                 const auto& group = world.waterGroups[waterGroups[entry.waterSurface]];
 
                 key.kind    = BSPGeometryKind::Water;
@@ -229,19 +228,7 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 record.firstIndex    = static_cast<std::uint32_t>(pPrimitive->indices.size());
                 firstVertex          = pPrimitive->positions.size();
 
-                AppendWorldTriangles(world, water.firstIndex, water.indexCount, nullptr, 0, *pPrimitive);
-
-                //The BSPWorld keeps the warp's raw coordinates; the asset has the texture coordinates of the texinfo.
-                const auto  texInfo = reader.ReadTexInfo(data.texInfo);
-                const auto* pMiptex = reader.FindFaceMiptex(data);
-
-                for (auto vertex = firstVertex; vertex < pPrimitive->positions.size(); ++vertex)
-                {
-                    const auto& position = pPrimitive->positions[vertex];
-
-                    pPrimitive->texcoords[vertex] = {static_cast<float>(ComputeTextureCoordinate(texInfo, 0, position) / pMiptex->width),
-                                                     static_cast<float>(ComputeTextureCoordinate(texInfo, 1, position) / pMiptex->height)};
-                }
+                ExtractBSPFace(reader, face, *pPrimitive);
             }
             else if (data.edgeCount < BSPMinFaceEdges)
             {
@@ -270,7 +257,7 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 
                 record.firstIndex = static_cast<std::uint32_t>(pPrimitive->indices.size());
                 firstVertex       = pPrimitive->positions.size();
-                ExtractBSPSkyFace(reader, face, *pPrimitive);
+                ExtractBSPFace(reader, face, *pPrimitive);
             }
 
             record.indexCount = static_cast<std::uint32_t>(pPrimitive->indices.size()) - record.firstIndex;
