@@ -69,10 +69,10 @@ constexpr char s_TransmissionExtension[]  = "KHR_materials_transmission";
 constexpr char s_IorExtension[]           = "KHR_materials_ior";
 
 //Initial dielectric defaults of slime and lava; the water* options cover water only. Phase 4 calibrates these.
-constexpr float s_SlimeIOR        = 1.333f;
-constexpr float s_LavaIOR         = 1.5f;
-constexpr float s_LiquidRoughness = 0.02f;
-constexpr int  s_NodeNameIndexDigits      = 4;
+constexpr float s_SlimeIOR            = 1.333f;
+constexpr float s_LavaIOR             = 1.5f;
+constexpr float s_LiquidRoughness     = 0.02f;
+constexpr int   s_NodeNameIndexDigits = 4;
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -648,11 +648,11 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             if (transmission > 0)
             {
                 tinygltf::Value::Object transmissionExt;
-                transmissionExt["transmissionFactor"] = tinygltf::Value(static_cast<double>(transmission));
+                transmissionExt["transmissionFactor"]        = tinygltf::Value(static_cast<double>(transmission));
                 material.extensions[s_TransmissionExtension] = tinygltf::Value(std::move(transmissionExt));
 
                 tinygltf::Value::Object iorExt;
-                iorExt["ior"] = tinygltf::Value(static_cast<double>(ior));
+                iorExt["ior"]                       = tinygltf::Value(static_cast<double>(ior));
                 material.extensions[s_IorExtension] = tinygltf::Value(std::move(iorExt));
 
                 bWaterDielectric = true;

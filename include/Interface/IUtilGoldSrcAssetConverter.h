@@ -342,7 +342,7 @@ struct ConversionStatistics
 //Capacities of the strings of a summary, terminator included: a lowercase hex SHA-256 digest, the cache key and the
 //error message.
 constexpr std::uint32_t SHA256HexCapacity    = 65;
-constexpr std::uint32_t CacheKeyCapacity     = 512;
+constexpr std::uint32_t CacheKeyCapacity     = 768;
 constexpr std::uint32_t ErrorMessageCapacity = 1024;
 
 //error is ConversionError::None on success, when every file has been written to the output sink. szErrorMessage is

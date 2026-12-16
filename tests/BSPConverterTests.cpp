@@ -1269,12 +1269,19 @@ static void TestPBRMaterials()
 
     for (const auto& material : document.gltf["materials"])
     {
-        if (material["extras"]["goldsrc"]["surfaceType"] == "sky")
+        const auto& surfaceType = material["extras"]["goldsrc"]["surfaceType"];
+
+        if (surfaceType == "sky")
             continue;
 
         Require(!material.value("extensions", json::object()).contains("KHR_materials_unlit"), "ordinary surfaces use lit PBR materials");
         const auto& pbr = material["pbrMetallicRoughness"];
-        Require(pbr.value("metallicFactor", 1.0) == 0 && pbr.value("roughnessFactor", 1.0) == 1, "ordinary surfaces are rough dielectrics");
+        Require(pbr.value("metallicFactor", 1.0) == 0, "ordinary surfaces are dielectrics");
+
+        //Water is a smooth dielectric boundary whose roughness comes from the water options (see TestSpecialSurfaces).
+        if (surfaceType != "water")
+            Require(pbr.value("roughnessFactor", 1.0) == 1, "ordinary surfaces are rough dielectrics");
+
         Require(!material.contains("emissiveTexture") && material.value("emissiveFactor", std::vector<double>(s_EmissiveComponents, 0)) == std::vector<double>(s_EmissiveComponents, 0), "unlisted textures do not emit light");
     }
 
@@ -1285,7 +1292,8 @@ static void TestPBRMaterials()
     options.bPreserveSkyGeometry = false;
     options.bPreserveLightmaps   = false;
     const auto noSky             = ConvertAndParse(MakeConverterTestBSP(), options, run);
-    Require(noSky.gltf.value("extensionsUsed", std::vector<std::string>{}) == std::vector<std::string>{"KHR_lights_punctual"}, "a map with no sky or texture lights needs only the punctual light extension");
+    Require(noSky.gltf.value("extensionsUsed", std::vector<std::string>{}) == std::vector<std::string>{"KHR_materials_transmission", "KHR_materials_ior", "KHR_lights_punctual"},
+            "a map with water but no sky or texture lights needs only the water dielectric and punctual light extensions");
 }
 
 static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
@@ -3169,10 +3177,10 @@ static void TestWaterOptions()
 
     BSPConversionOptions opaque;
     opaque.waterTransmissionFactor = 0;
-    ConversionRun    opaqueRun;
-    const auto       document = ConvertAndParse(file, opaque, opaqueRun);
-    const auto       water    = ModelMesh(document, 0, "water");
-    const auto&      material = FaceMaterial(document, water, TestBSPWaterFace);
+    ConversionRun opaqueRun;
+    const auto    document = ConvertAndParse(file, opaque, opaqueRun);
+    const auto    water    = ModelMesh(document, 0, "water");
+    const auto&   material = FaceMaterial(document, water, TestBSPWaterFace);
     Require(!material.contains("extensions") || material["extensions"].empty(), "a zero water transmission factor writes no material extensions");
 }
 
