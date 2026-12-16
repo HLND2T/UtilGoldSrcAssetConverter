@@ -23,9 +23,12 @@ constexpr std::uint32_t s_ModelCount = 8;
 
 //The plane types, world model and bounds of the water body fixtures.
 constexpr std::int32_t  s_PlaneX      = 0;
+constexpr std::int32_t  s_PlaneY      = 1;
 constexpr std::int32_t  s_PlaneZ      = 2;
+constexpr std::int32_t  s_PlaneAnyY   = 4;
 constexpr std::uint32_t s_WorldModel  = 0;
 constexpr double        s_ModelExtent = 64.0;
+constexpr double        s_TranslatedX = 1000.0;
 
 static Vector3d MakeModelMins()
 {
@@ -157,7 +160,7 @@ static void TestFindWaterBodiesSeparate()
     const BSPPointHull hull = {
         {
             {{0, 0, 1}, 0.0f, s_PlaneZ},
-            {{0, 0, 1}, -32.0f, s_PlaneZ},
+            {{0, 0, 1}, static_cast<float>(-s_ModelExtent / 2.0), s_PlaneZ},
         },
         {
             {0, {GetBSPLeafChild(0), 1}},
@@ -173,10 +176,10 @@ static void TestFindWaterBodiesSeparate()
     Require(bodies.size() == 2, "two pools separated by a solid slab are two bodies");
 }
 
-static void TestFindWaterBodiesVertexTouch()
+static void TestFindWaterBodiesEdgeTouch()
 {
     //The two water cells part on the z = 0 plane, but their lower halves are on opposite sides of x = 0: they meet only
-    //at the origin, so they stay two bodies.
+    //along the y axis, so they stay two bodies.
     const BSPPointHull hull = {
         {
             {{0, 0, 1}, 0.0f, s_PlaneZ},
@@ -188,6 +191,33 @@ static void TestFindWaterBodiesVertexTouch()
             {1, {GetBSPLeafChild(2), GetBSPLeafChild(3)}},
         },
         {BSPContentsWater, BSPContentsSolid, BSPContentsSolid, BSPContentsWater},
+        {0},
+    };
+
+    const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    const auto bodies = FindWaterBodies(water, hull);
+
+    Require(bodies.size() == 2, "water cells that meet only along an edge are two bodies");
+}
+
+static void TestFindWaterBodiesVertexTouch()
+{
+    //The two water cells are opposite corners of the three axis splits: they meet only at the origin, so they stay two
+    //bodies.
+    const BSPPointHull hull = {
+        {
+            {{0, 0, 1}, 0.0f, s_PlaneZ},
+            {{1, 0, 0}, 0.0f, s_PlaneX},
+            {{0, 1, 0}, 0.0f, s_PlaneY},
+        },
+        {
+            {0, {1, 2}},
+            {1, {3, GetBSPLeafChild(1)}},
+            {1, {GetBSPLeafChild(2), 4}},
+            {2, {GetBSPLeafChild(0), GetBSPLeafChild(3)}},
+            {2, {GetBSPLeafChild(4), GetBSPLeafChild(5)}},
+        },
+        {BSPContentsWater, BSPContentsSolid, BSPContentsSolid, BSPContentsSolid, BSPContentsSolid, BSPContentsWater},
         {0},
     };
 
@@ -211,6 +241,73 @@ static void TestFindWaterBodiesMixedLiquids()
 
     Require(bodies.size() == 2, "adjacent water and lava are two bodies");
     Require(bodies[0].contents == BSPContentsWater && bodies[1].contents == BSPContentsLava, "each body keeps its liquid");
+}
+
+static void TestFindWaterBodiesTranslated()
+{
+    //The model lies far from the world origin, so the portal square must be centered on the model, not the origin.
+    const BSPPointHull hull = {
+        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
+        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
+        {BSPContentsWater, BSPContentsWater},
+        {0},
+    };
+
+    const Vector3d mins{s_TranslatedX, -s_ModelExtent, -s_ModelExtent};
+    const Vector3d maxs{s_TranslatedX + 2.0 * s_ModelExtent, s_ModelExtent, s_ModelExtent};
+
+    const auto water  = FindModelWater(hull, s_WorldModel, mins, maxs);
+    const auto bodies = FindWaterBodies(water, hull);
+
+    Require(bodies.size() == 1, "water across a plane far from the origin is one body");
+}
+
+static void TestFindWaterBodiesObliqueEdgeTouch()
+{
+    //The two water cells meet along the line z = 0, 0.6x + 0.8y = 0, whose portal has no area; the clipping's noise must
+    //not connect them.
+    const BSPPointHull hull = {
+        {
+            {{0, 0, 1}, 0.0f, s_PlaneZ},
+            {{0.6f, 0.8f, 0.0f}, 0.0f, s_PlaneAnyY},
+        },
+        {
+            {0, {1, 2}},
+            {1, {GetBSPLeafChild(0), GetBSPLeafChild(1)}},
+            {1, {GetBSPLeafChild(2), GetBSPLeafChild(3)}},
+        },
+        {BSPContentsWater, BSPContentsSolid, BSPContentsSolid, BSPContentsWater},
+        {0},
+    };
+
+    const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    const auto bodies = FindWaterBodies(water, hull);
+
+    Require(bodies.size() == 2, "water cells meeting along an oblique edge are two bodies");
+}
+
+static void TestFindWaterBodiesTransitive()
+{
+    const BSPPointHull hull = {
+        {
+            {{0, 0, 1}, 0.0f, s_PlaneZ},
+            {{0, 0, 1}, static_cast<float>(-s_ModelExtent / 2.0), s_PlaneZ},
+            {{0, 0, 1}, static_cast<float>(-s_ModelExtent), s_PlaneZ},
+        },
+        {
+            {0, {GetBSPLeafChild(0), 1}},
+            {1, {GetBSPLeafChild(1), 2}},
+            {2, {GetBSPLeafChild(2), GetBSPLeafChild(3)}},
+        },
+        {BSPContentsWater, BSPContentsWater, BSPContentsWater, BSPContentsSolid},
+        {0},
+    };
+
+    const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    const auto bodies = FindWaterBodies(water, hull);
+
+    Require(bodies.size() == 1, "three cells connected through a middle cell are one body");
+    Require(bodies[0].cells.size() == 3, "the body holds all three cells");
 }
 
 static void TestFindWaterBodiesLimit()
@@ -242,8 +339,12 @@ int main()
     TestFindBrushWaterEntities();
     TestFindWaterBodiesAdjacent();
     TestFindWaterBodiesSeparate();
+    TestFindWaterBodiesEdgeTouch();
     TestFindWaterBodiesVertexTouch();
     TestFindWaterBodiesMixedLiquids();
+    TestFindWaterBodiesTranslated();
+    TestFindWaterBodiesObliqueEdgeTouch();
+    TestFindWaterBodiesTransitive();
     TestFindWaterBodiesLimit();
 
     std::cout << "UtilGoldSrcAssetConverter water body tests passed\n";

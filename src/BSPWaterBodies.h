@@ -29,8 +29,8 @@ struct BSPBrushWaterEntity
 //keeps a liquid skin but stays solid is also listed.
 std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEntity>& entities, const std::vector<BSPEntityInfo>& infos);
 
-//The most water cells one model's hull can contribute before FindWaterBodies declines to connect them: the portal search
-//is quadratic, so a pathological hull is abandoned instead.
+//The most water cells one model's hull can contribute before FindWaterBodies declines to connect them: the search
+//considers every pair and walks and clips each pair's paths, so a deep pathological hull is abandoned instead.
 constexpr std::size_t BSPMaxWaterCells = 1024;
 
 //A connected water body: the cells of one model's water that reach each other through boundaries of positive area, all

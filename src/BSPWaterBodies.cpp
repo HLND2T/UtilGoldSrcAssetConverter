@@ -50,6 +50,14 @@ std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEnt
     return water;
 }
 
+//The coordinate of the plane normal at or above which the basis is chosen from the Y axis instead of the X axis, so the
+//cross product never degenerates.
+constexpr double s_BasisAxisThreshold = 0.9;
+
+//The portal area below which a shared boundary is treated as having no area, as a fraction of the box's diagonal
+//squared: scale aware, so the clipping's double-precision noise cannot merge cells that only touch at a vertex or edge.
+constexpr double s_WaterPortalAreaEpsilon = 1e-12;
+
 //Keeps the points of the convex polygon on the kept side of the half-space (dot(normal, point) - dist >= 0 for bFront,
 //< 0 for the back), clipping it in place; the polygon may become empty.
 static void ClipPolygonByHalfSpace(std::vector<Vector3d>& polygon, const Vector3d& normal, double dist, bool bFront)
@@ -86,10 +94,13 @@ static double PolygonArea(const std::vector<Vector3d>& polygon, const Vector3d& 
     if (polygon.size() < 3)
         return 0;
 
-    Vector3d sum{};
+    //A fan from the first vertex keeps the cross products small, so their sum does not cancel for polygons far from the
+    //origin.
+    const auto& first = polygon.front();
+    Vector3d    sum{};
 
-    for (std::size_t i = 0; i < polygon.size(); ++i)
-        sum = sum + Cross(polygon[i], polygon[(i + 1) % polygon.size()]);
+    for (std::size_t i = 1; i + 1 < polygon.size(); ++i)
+        sum = sum + Cross(polygon[i] - first, polygon[i + 1] - first);
 
     return std::fabs(Dot(n, sum)) * 0.5;
 }
@@ -109,15 +120,17 @@ static double PortalArea(const BSPPointHull& hull, std::uint32_t planeIndex, con
     const Vector3d n = normal * (1.0 / length);
     const double   d = static_cast<double>(raw.dist) / length;
 
-    //A point on the plane and an orthonormal basis in it, for a square large enough to contain the plane's box
-    //cross-section.
-    const Vector3d origin = n * d;
+    //The box's center projected onto the plane, and an orthonormal basis in it. The square below is centered on that
+    //projection: every box point is within half the box diagonal of the center, and projecting onto the plane does not
+    //increase that distance, so a square of the full diagonal contains the plane's box cross-section.
+    const Vector3d center = (mins + maxs) * 0.5;
+    const Vector3d origin = center + n * (d - Dot(n, center));
 
-    Vector3d u       = std::fabs(n.x) < 0.9 ? Cross(n, {1, 0, 0}) : Cross(n, {0, 1, 0});
+    Vector3d u       = std::fabs(n.x) < s_BasisAxisThreshold ? Cross(n, {1, 0, 0}) : Cross(n, {0, 1, 0});
     u                = u * (1.0 / Length(u));
     const Vector3d v = Cross(n, u);
 
-    const double radius = 2.0 * Length(maxs - mins);
+    const double radius = Length(maxs - mins);
 
     std::vector<Vector3d> polygon = {
         origin + u * radius + v * radius,
@@ -137,6 +150,9 @@ static double PortalArea(const BSPPointHull& hull, std::uint32_t planeIndex, con
     {
         const auto& clipPlane = hull.planes[halfSpace.plane];
         ClipPolygonByHalfSpace(polygon, {clipPlane.normal.x, clipPlane.normal.y, clipPlane.normal.z}, static_cast<double>(clipPlane.dist), halfSpace.bFront);
+
+        if (polygon.size() < 3)
+            return 0;
     }
 
     return PolygonArea(polygon, n);
@@ -171,7 +187,10 @@ static bool AreCellsAdjacent(const BSPModelWater& water, const BSPPointHull& hul
     for (std::size_t i = common + 1; i < pathB.size(); ++i)
         clip.push_back(pathB[i]);
 
-    return PortalArea(hull, pathA[common].plane, clip, water.mins, water.maxs) > 0;
+    const double area     = PortalArea(hull, pathA[common].plane, clip, water.mins, water.maxs);
+    const double diagonal = Length(water.maxs - water.mins);
+
+    return area > s_WaterPortalAreaEpsilon * diagonal * diagonal;
 }
 
 //The representative of a cell's group (path halving).
