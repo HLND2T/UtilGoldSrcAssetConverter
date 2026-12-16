@@ -33,6 +33,23 @@ constexpr float s_Tolerance = 1e-3f;
 constexpr size_t s_TestSceneMeshCount = 8;
 constexpr size_t s_TestNodeCount      = 23;
 
+//The converter calibrates a point light of peak channel P against the default sun as GoldSrc's light compiler weighs
+//it, P * P^2 / 10 times 0.2 lux (see BSPConverterTests.cpp, CalibratedPointLightIntensity).
+constexpr float s_QRADPointLightPeakDivisor  = 10;
+constexpr float s_DefaultSunLuxPerBrightness = 0.2f;
+
+static float CalibratedPointLightIntensity(float peak)
+{
+    return peak * peak * peak / s_QRADPointLightPeakDivisor * s_DefaultSunLuxPerBrightness;
+}
+
+//Whether a calibrated intensity is expected within s_Tolerance relative to it: the intensities are too large for an
+//absolute float tolerance.
+static bool IsNearIntensity(float expected, float actual)
+{
+    return std::fabs(expected - actual) <= s_Tolerance * expected;
+}
+
 static const GLTF::Node* FindNode(const GLTF::Model& model, const char* szName)
 {
     for (const auto& node : model.Nodes)
@@ -106,9 +123,9 @@ static void TestDocument(const std::filesystem::path& path)
     Require(model.Lights.size() == 1 && pLightEntity && !pLightEntity->pLight && pLightEntity->Children.size() == 1 && pLightEntity->Children[0] == pLightNode,
             "the original light entity remains empty with one light child");
     Require(pLightNode && pLightNode->pLight == &model.Lights[0] && pLightNode->pLight->Type == GLTF::Light::TYPE::POINT, "the light child loads its punctual point light");
-    constexpr float s_TestLightIntensity = 200;
-    const auto&     light                = *pLightNode->pLight;
-    Require(std::fabs(s_TestLightIntensity - light.Intensity) < s_Tolerance && std::fabs(1 - light.Color.x) < s_Tolerance && std::fabs(1 - light.Color.y) < s_Tolerance && std::fabs(1 - light.Color.z) < s_Tolerance,
+    constexpr float s_TestLightBrightness = 200;
+    const auto&     light                 = *pLightNode->pLight;
+    Require(IsNearIntensity(CalibratedPointLightIntensity(s_TestLightBrightness), light.Intensity) && std::fabs(1 - light.Color.x) < s_Tolerance && std::fabs(1 - light.Color.y) < s_Tolerance && std::fabs(1 - light.Color.z) < s_Tolerance,
             "the loader preserves point light color and intensity");
     const auto&     lightGlobal       = transforms.NodeGlobalMatrices[pLightNode->Index];
     constexpr float s_TestLightHeight = 64;
@@ -151,9 +168,9 @@ static void TestColoredPointLight(const std::filesystem::path& path)
     GLTF::Model model{nullptr, nullptr, createInfo};
     const auto* pNode = FindNode(model, "ent_0010_light_PointLight");
     Require(model.Lights.size() == 2 && pNode && pNode->pLight == &model.Lights[1], "multiple light children load their independent definitions");
-    constexpr float s_GreenLightIntensity = 100;
-    const auto&     light                 = *pNode->pLight;
-    Require(light.Type == GLTF::Light::TYPE::POINT && std::fabs(s_GreenLightIntensity - light.Intensity) < s_Tolerance &&
+    constexpr float s_GreenLightBrightness = 100;
+    const auto&     light                  = *pNode->pLight;
+    Require(light.Type == GLTF::Light::TYPE::POINT && IsNearIntensity(CalibratedPointLightIntensity(s_GreenLightBrightness), light.Intensity) &&
                 std::fabs(light.Color.x) < s_Tolerance && std::fabs(1 - light.Color.y) < s_Tolerance && std::fabs(light.Color.z) < s_Tolerance,
             "the loader preserves a colored point light");
 }
