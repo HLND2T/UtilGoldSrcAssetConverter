@@ -18,7 +18,7 @@ static void Require(bool bCondition, const char* pMessage)
     }
 }
 
-//The file's model count: inline submodels "*1" through "*7" are valid, "*9" is not.
+//The file's model count: inline submodels "*1" through "*7" are valid, "*8" and "*9" are not.
 constexpr std::uint32_t s_ModelCount = 8;
 
 //An entity with the given classname, model and skin keys (null leaves a key out).
@@ -53,29 +53,70 @@ static std::vector<BSPEntityInfo> InterpretEntities(const std::vector<BSPEntity>
     return infos;
 }
 
+//One entity of the identification fixture, and the water it should produce.
+struct BrushWaterCase
+{
+    const char*   szClassname;
+    const char*   szModel;
+    const char*   szSkin;
+    bool          bWater;
+    std::int32_t  contents;
+    std::uint32_t model;
+};
+
 static void TestFindBrushWaterEntities()
 {
+    const std::vector<BrushWaterCase> cases = {
+        {"func_water", "*1", "-3", true, BSPContentsWater, 1},
+        {"func_water", "*2", "-4", true, BSPContentsSlime, 2},
+        {"func_water", "*3", "-5", true, BSPContentsLava, 3},
+        {"func_water", "*4", "0", false, 0, 0},
+        {"func_water", "*5", "", false, 0, 0},
+        {"func_water", "*6", nullptr, false, 0, 0},
+        {"func_water", "models/water.mdl", "-3", false, 0, 0},
+        {"func_water", nullptr, "-3", false, 0, 0},
+        {"func_water", "*8", "-3", false, 0, 0},
+        {"func_water", "*9", "-3", false, 0, 0},
+        {"func_water", "*1", "-9", true, BSPContentsCurrent0, 1},
+        {"func_water", "*1", "-14", true, BSPContentsCurrentDown, 1},
+        {"func_water", "*1", "-15", false, 0, 0},
+        {"func_water", "*1", "-3.9", true, BSPContentsWater, 1},
+        {"func_water", "*1", "-3e1", true, BSPContentsWater, 1},
+        {"func_water", "*1", "-0x3", false, 0, 0},
+        {"func_water", "*1", "abc", false, 0, 0},
+        {"func_water", "*1", "-2147483649", false, 0, 0},
+        {"func_door", "*1", "-3", true, BSPContentsWater, 1},
+    };
+
     std::vector<BSPEntity> entities;
-    entities.push_back(MakeEntity(0, "func_water", "*1", "-3"));
-    entities.push_back(MakeEntity(1, "func_water", "*2", "-4"));
-    entities.push_back(MakeEntity(2, "func_water", "*3", "-5"));
-    entities.push_back(MakeEntity(3, "func_water", "*4", "0"));
-    entities.push_back(MakeEntity(4, "func_water", "*5", nullptr));
-    entities.push_back(MakeEntity(5, "func_water", "models/water.mdl", "-3"));
-    entities.push_back(MakeEntity(6, "func_water", nullptr, "-3"));
-    entities.push_back(MakeEntity(7, "func_water", "*9", "-3"));
-    entities.push_back(MakeEntity(8, "func_water", "*6", "-9"));
-    entities.push_back(MakeEntity(9, "func_water", "*7", "abc"));
+    entities.reserve(cases.size());
+
+    for (std::size_t i = 0; i < cases.size(); ++i)
+        entities.push_back(MakeEntity(static_cast<std::uint32_t>(i), cases[i].szClassname, cases[i].szModel, cases[i].szSkin));
 
     const auto infos = InterpretEntities(entities);
     const auto water = FindBrushWaterEntities(entities, infos);
 
-    Require(water.size() == 4, "the four liquid-skin inline models are found");
+    std::size_t expected = 0;
 
-    Require(water[0].entity == 0 && water[0].model == 1 && water[0].contents == BSPContentsWater, "a water skin names water");
-    Require(water[1].entity == 1 && water[1].model == 2 && water[1].contents == BSPContentsSlime, "a slime skin names slime");
-    Require(water[2].entity == 2 && water[2].model == 3 && water[2].contents == BSPContentsLava, "a lava skin names lava");
-    Require(water[3].entity == 8 && water[3].model == 6 && water[3].contents == BSPContentsCurrent0, "a current skin names water");
+    for (const auto& entry : cases)
+    {
+        if (entry.bWater)
+            ++expected;
+    }
+
+    Require(water.size() == expected, "the liquid-skin inline models are found");
+
+    std::size_t waterIndex = 0;
+
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        if (!cases[i].bWater)
+            continue;
+
+        const auto& found = water[waterIndex++];
+        Require(found.entity == i && found.model == cases[i].model && found.contents == cases[i].contents, "a water entity keeps its index, model and contents");
+    }
 }
 
 int main()

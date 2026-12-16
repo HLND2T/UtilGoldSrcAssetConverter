@@ -24,7 +24,9 @@ struct BSPBrushWaterEntity
 };
 
 //Finds the brush water entities of the lump: entities whose skin key is liquid contents and whose model is an inline
-//submodel. infos[i] is InterpretBSPEntity of entities[i].
+//submodel. infos[i] is InterpretBSPEntity of entities[i]. A liquid skin is the signal for water (PM_LinkContents returns
+//a SOLID_NOT entity's skin); the converter cannot run the game DLL's spawn to know the runtime solid, so a class that
+//keeps a liquid skin but stays solid is also listed.
 std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEntity>& entities, const std::vector<BSPEntityInfo>& infos);
 } // namespace GoldSrcAssetConverter
 
