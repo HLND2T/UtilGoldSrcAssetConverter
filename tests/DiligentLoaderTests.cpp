@@ -115,6 +115,34 @@ static void TestDocument(const std::filesystem::path& path)
     Require(std::fabs(lightGlobal._41) < s_Tolerance && std::fabs(s_TestLightHeight - lightGlobal._42) < s_Tolerance && std::fabs(lightGlobal._43) < s_Tolerance, "the light inherits the converted entity position");
 }
 
+//The water material loads as a thin transmissive dielectric with the default transmission factor and IOR.
+static void TestWaterMaterial(const std::filesystem::path& path)
+{
+    const auto fileName = path.string();
+
+    GLTF::ModelCreateInfo createInfo;
+    createInfo.FileName = fileName.c_str();
+
+    GLTF::Model model{nullptr, nullptr, createInfo};
+
+    constexpr float s_TransmissionFactor = 1.0f;
+    constexpr float s_WaterIOR           = 1.333f;
+
+    bool bWater{};
+
+    for (const auto& material : model.Materials)
+    {
+        if (!material.Transmission)
+            continue;
+
+        Require(std::fabs(material.Transmission->Factor - s_TransmissionFactor) < s_Tolerance && std::fabs(material.Transmission->IOR - s_WaterIOR) < s_Tolerance,
+                "the water material loads its transmission factor and IOR");
+        bWater = true;
+    }
+
+    Require(bWater, "the loader finds the transmissive water material");
+}
+
 static void TestColoredPointLight(const std::filesystem::path& path)
 {
     const auto            fileName = path.string();
@@ -264,6 +292,7 @@ int main(int argc, char** argv)
 
     TestDocument(directory / "converter_emissive.glb");
     TestTextureLight(directory / "converter_emissive.glb");
+    TestWaterMaterial(directory / "converter_default.glb");
     TestColoredPointLight(directory / "converter_point_lights.glb");
     TestDirectionalLight(directory / "converter_environment_light.glb");
     TestSkyBox(directory / "converter_skybox.glb");

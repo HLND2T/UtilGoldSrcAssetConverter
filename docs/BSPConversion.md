@@ -276,7 +276,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | Face | Where it goes |
 | --- | --- |
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
-| Turbulent (`!`/`*` texture) | the model's `Water` mesh, the forward fans only; materials are double sided instead of the bridge's reversed fans |
+| Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
 | Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |
 | Sky faces with `bPreserveSkyGeometry` off | the model's `omittedSkyFaces` list |
@@ -289,8 +289,10 @@ into such a triangle; a path tracer sampling an emissive one as a light divides 
 HLND2T-DiligentGraphics, three such triangles on c1a0). A face left without triangles goes to `degenerateFaces`, and a
 primitive left without faces is not exported.
 
-`BuildBSPWorld` skips sky faces because the renderer draws the sky box in their place. The converter rebuilds them
-inside the model that lists them: sky faces of submodels stay with that submodel and move with its entity.
+`BuildBSPWorld` skips sky faces because the renderer draws the sky box in their place, and subdivides water surfaces
+into 64-unit pieces the asset does not want. The converter rebuilds both from the file's edges, inside the model that
+lists them: sky and water faces of submodels stay with that submodel and move with its entity. `BuildBSPWorld`'s water
+subdivision still runs and validates the map, as the engine's load does.
 
 Primitives group faces of one material and keep them in file order. Each primitive has `POSITION`, `NORMAL` (unit
 length; a zero normal, which a valid file does not have, is replaced by +z and reported as `ZeroLengthNormal`), `TEXCOORD_0` (texture coordinates divided by
@@ -387,8 +389,11 @@ No two materials share a name: since ConverterVersion 23 a name an earlier mater
 of `_2`, `_3` and so on, as the shadow proxy names the world material its masked casters take their texture from.
 
 Sky materials are a sky-blue placeholder (`isGoldSrcSky: true`); the sky box itself is converted separately (see
-"Sky box"). Water materials are
-double sided and name their liquid. Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
+"Sky box"). Water materials are double sided and name their liquid, with `KHR_materials_transmission` and
+`KHR_materials_ior` so path tracers refract through them: water uses the `water*` options (transmission 1, IOR 1.333,
+roughness 0.02 by default), slime and lava use built-in defaults (slime IOR 1.333, lava IOR 1.5, both roughness 0.02).
+A zero `waterTransmissionFactor` writes no transmission, IOR or volume extensions and keeps the opaque output.
+Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.
 
@@ -646,6 +651,8 @@ ctest --test-dir build -C Debug --output-on-failure
   origin, not the view; renderers draw the sky from the cube map instead.
 - The tool does not decode `.dds` sky images, which the engine tries before `.tga`; such a sky converts only when a
   TGA or BMP image of the same name exists.
-- Water is static geometry; the warp, the wave height and the leaf contents are runtime behavior and only described.
+- Water is static geometry without the engine's per-vertex wave; the warp, the wave height and the leaf contents are
+  runtime behavior and only described. Consumers that reproduce the wave can subdivide a water face's polygon with
+  GoldSrcRenderCore's `SubdivideBSPWaterPolygon`.
 - Brush entities are placed by their key values at load time; movement, render modes and triggers are not simulated.
 - Detail textures and sky box images are only converted when the resolver provides them.
