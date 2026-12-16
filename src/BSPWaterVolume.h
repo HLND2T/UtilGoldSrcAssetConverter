@@ -56,7 +56,8 @@ struct BSPModelWater
 
 //Finds the liquid cells of model: every leaf whose contents is liquid, walked from the model's hull 0 root, with the
 //half-spaces of its path in root-to-leaf order (the model's bounds close the cell). Empty cells when the model has no
-//usable tree or no liquid leaves.
+//usable tree or no liquid leaves. The records and the roots must already be usable: read the hull with
+//ReadPointHullFromBSP, or accept it from ArePointHullRecordsValid and KeepUsablePointHullRoots, before calling.
 BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs);
 } // namespace GoldSrcAssetConverter
 

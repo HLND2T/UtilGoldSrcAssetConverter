@@ -41,7 +41,12 @@ BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, cons
     std::vector<std::pair<std::int32_t, std::size_t>> stack;
     std::vector<BSPCellHalfSpace>                     path;
 
+    //A usable tree walks each of its nodes once; a node walked again means the tree shares or cycles, so the model's
+    //water is abandoned.
+    std::vector<bool> walked(hull.nodes.size(), false);
+
     stack.push_back({hull.headNodes[model], 0});
+    walked[static_cast<std::size_t>(hull.headNodes[model])] = true;
 
     while (!stack.empty())
     {
@@ -79,6 +84,17 @@ BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, cons
         const auto  child   = bspNode.children[frame.second];
         const bool  bFront  = frame.second == BSPFrontChild;
         ++frame.second;
+
+        if (child >= 0)
+        {
+            if (walked[static_cast<std::size_t>(child)])
+            {
+                water.cells.clear();
+                return water;
+            }
+
+            walked[static_cast<std::size_t>(child)] = true;
+        }
 
         path.push_back({bspNode.plane, bFront});
         stack.push_back({child, 0});

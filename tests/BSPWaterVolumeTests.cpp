@@ -22,26 +22,60 @@ static void Require(bool bCondition, const char* pMessage)
 constexpr std::int32_t s_PlaneX = 0;
 constexpr std::int32_t s_PlaneZ = 2;
 
-//A hull 0 with one solid, one water, one slime and one lava leaf: z < 0 is solid, z >= 64 is water, and between them
-//x >= 64 is slime and x < 64 is lava.
-static BSPPointHull MakeTestHull()
+//The hull's planes: the floor at z = 0, the water top at z = 64 and the slime/lava split at x = 64.
+constexpr std::uint32_t s_FloorPlane     = 0;
+constexpr std::uint32_t s_WaterTopPlane  = 1;
+constexpr std::uint32_t s_SplitPlane     = 2;
+constexpr float         s_FloorHeight    = 0.0f;
+constexpr float         s_WaterTopHeight = 64.0f;
+constexpr float         s_SplitDistance  = 64.0f;
+
+//The hull's nodes: the floor splits the space below it from the water, the water top the water from the slime and lava,
+//and the split the slime from the lava.
+constexpr std::int32_t s_FloorNode    = 0;
+constexpr std::int32_t s_WaterTopNode = 1;
+constexpr std::int32_t s_SplitNode    = 2;
+
+//The hull's leaves: the space below the floor, the water, the slime and the lava.
+constexpr std::int32_t s_BackLeaf  = 0;
+constexpr std::int32_t s_WaterLeaf = 1;
+constexpr std::int32_t s_SlimeLeaf = 2;
+constexpr std::int32_t s_LavaLeaf  = 3;
+
+//The hull's models: the world's tree, a model whose tree is not known, and a model the hull does not have.
+constexpr std::uint32_t s_WorldModel    = 0;
+constexpr std::uint32_t s_RootlessModel = 1;
+constexpr std::uint32_t s_UnknownModel  = 2;
+
+//The model's bounds, which close every cell with six axial half-spaces.
+constexpr double s_ModelMin = 0.0;
+constexpr double s_ModelMax = 128.0;
+
+//The non-liquid contents next to the water current range.
+constexpr std::int32_t s_ClipContents        = -8;
+constexpr std::int32_t s_TranslucentContents = -15;
+
+//A hull 0 whose floor's back side holds backContents and whose front holds the water, slime and lava: below z = 0 is
+//backContents, at z >= 64 is water, and between them x >= 64 is slime and x < 64 is lava. The world model's tree, and a
+//model whose tree is not known.
+static BSPPointHull MakeTestHull(std::int32_t backContents = BSPContentsSolid)
 {
     BSPPointHull hull;
 
     hull.planes = {
-        {{0, 0, 1}, 0, s_PlaneZ},
-        {{0, 0, 1}, 64, s_PlaneZ},
-        {{1, 0, 0}, 64, s_PlaneX},
+        {{0, 0, 1}, s_FloorHeight, s_PlaneZ},
+        {{0, 0, 1}, s_WaterTopHeight, s_PlaneZ},
+        {{1, 0, 0}, s_SplitDistance, s_PlaneX},
     };
 
     hull.nodes = {
-        {0, {1, GetBSPLeafChild(0)}},
-        {1, {GetBSPLeafChild(1), 2}},
-        {2, {GetBSPLeafChild(2), GetBSPLeafChild(3)}},
+        {s_FloorPlane, {s_WaterTopNode, GetBSPLeafChild(s_BackLeaf)}},
+        {s_WaterTopPlane, {GetBSPLeafChild(s_WaterLeaf), s_SplitNode}},
+        {s_SplitPlane, {GetBSPLeafChild(s_SlimeLeaf), GetBSPLeafChild(s_LavaLeaf)}},
     };
 
-    hull.leafContents = {BSPContentsSolid, BSPContentsWater, BSPContentsSlime, BSPContentsLava};
-    hull.headNodes    = {0};
+    hull.leafContents = {backContents, BSPContentsWater, BSPContentsSlime, BSPContentsLava};
+    hull.headNodes    = {s_FloorNode, BSPUnknownHeadNode};
 
     return hull;
 }
@@ -65,35 +99,82 @@ static void RequireHalfSpaces(const BSPWaterCell& cell, const std::vector<BSPCel
         Require(cell.halfSpaces[i].plane == expected[i].plane && cell.halfSpaces[i].bFront == expected[i].bFront, pMessage);
 }
 
+static Vector3d MakeModelMins()
+{
+    return {s_ModelMin, s_ModelMin, s_ModelMin};
+}
+
+static Vector3d MakeModelMaxs()
+{
+    return {s_ModelMax, s_ModelMax, s_ModelMax};
+}
+
 static void TestFindWaterCells()
 {
     const auto hull  = MakeTestHull();
-    const auto water = FindModelWater(hull, 0, {0, 0, 0}, {128, 128, 128});
+    const auto water = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
 
     Require(water.cells.size() == 3, "the three liquid leaves become cells");
 
-    const auto* pWater = FindCell(water, 1);
+    const auto* pWater = FindCell(water, s_WaterLeaf);
     Require(pWater && pWater->contents == BSPContentsWater, "the water leaf is found");
-    RequireHalfSpaces(*pWater, {{0, true}, {1, true}}, "the water cell keeps its path's half-spaces");
+    RequireHalfSpaces(*pWater, {{s_FloorPlane, true}, {s_WaterTopPlane, true}}, "the water cell keeps its path's half-spaces");
 
-    const auto* pSlime = FindCell(water, 2);
+    const auto* pSlime = FindCell(water, s_SlimeLeaf);
     Require(pSlime && pSlime->contents == BSPContentsSlime, "the slime leaf is found");
-    RequireHalfSpaces(*pSlime, {{0, true}, {1, false}, {2, true}}, "the slime cell keeps its path's half-spaces");
+    RequireHalfSpaces(*pSlime, {{s_FloorPlane, true}, {s_WaterTopPlane, false}, {s_SplitPlane, true}}, "the slime cell keeps its path's half-spaces");
 
-    const auto* pLava = FindCell(water, 3);
+    const auto* pLava = FindCell(water, s_LavaLeaf);
     Require(pLava && pLava->contents == BSPContentsLava, "the lava leaf is found");
-    RequireHalfSpaces(*pLava, {{0, true}, {1, false}, {2, false}}, "the lava cell keeps its path's half-spaces");
+    RequireHalfSpaces(*pLava, {{s_FloorPlane, true}, {s_WaterTopPlane, false}, {s_SplitPlane, false}}, "the lava cell keeps its path's half-spaces");
+}
+
+static void TestFindWaterCurrent()
+{
+    const auto hull  = MakeTestHull(BSPContentsCurrent0);
+    const auto water = FindModelWater(hull, s_WorldModel, {s_ModelMin, s_ModelMin, -s_ModelMax}, MakeModelMaxs());
+
+    Require(water.cells.size() == 4, "the current leaf becomes a fourth cell");
+
+    //The current leaf is on the floor's back side, so it is visited only after the water, slime and lava subtrees have
+    //unwound; its path is then just the floor's back side, which checks the unwinding.
+    const auto* pCurrent = FindCell(water, s_BackLeaf);
+    Require(pCurrent && pCurrent->contents == BSPContentsCurrent0, "the current keeps its contents");
+    RequireHalfSpaces(*pCurrent, {{s_FloorPlane, false}}, "the current cell's path is unwound to the floor's back side");
+}
+
+static void TestFindWaterSharedSubtree()
+{
+    BSPPointHull hull;
+
+    hull.planes = {
+        {{0, 0, 1}, s_FloorHeight, s_PlaneZ},
+        {{0, 0, 1}, s_WaterTopHeight, s_PlaneZ},
+    };
+
+    //Both children of each node are the same node, so the water top's subtree is shared; a tree that shares a node is
+    //not a usable partition and has no cells.
+    hull.nodes = {
+        {s_FloorPlane, {s_WaterTopNode, s_WaterTopNode}},
+        {s_WaterTopPlane, {GetBSPLeafChild(s_BackLeaf), GetBSPLeafChild(s_BackLeaf)}},
+    };
+
+    hull.leafContents = {BSPContentsWater};
+    hull.headNodes    = {s_FloorNode};
+
+    const auto water = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    Require(water.cells.empty(), "a tree that shares a node has no cells");
 }
 
 static void TestFindWaterWithoutRoot()
 {
     const auto hull = MakeTestHull();
 
-    const auto water = FindModelWater(hull, 1, {0, 0, 0}, {128, 128, 128});
-    Require(water.cells.empty(), "a model without a root has no cells");
+    const auto rootless = FindModelWater(hull, s_RootlessModel, MakeModelMins(), MakeModelMaxs());
+    Require(rootless.cells.empty(), "a model whose tree is not known has no cells");
 
-    const auto outOfRange = FindModelWater(hull, 2, {0, 0, 0}, {128, 128, 128});
-    Require(outOfRange.cells.empty(), "a model the hull does not have has no cells");
+    const auto unknown = FindModelWater(hull, s_UnknownModel, MakeModelMins(), MakeModelMaxs());
+    Require(unknown.cells.empty(), "a model the hull does not have has no cells");
 }
 
 static void TestLiquidContentsType()
@@ -108,11 +189,15 @@ static void TestLiquidContentsType()
     Require(IsLiquidContents(BSPContentsWater) && IsLiquidContents(BSPContentsSlime) && IsLiquidContents(BSPContentsLava) && IsLiquidContents(BSPContentsCurrent0),
             "liquids and currents are liquid");
     Require(!IsLiquidContents(BSPContentsSolid) && !IsLiquidContents(BSPContentsEmpty) && !IsLiquidContents(BSPContentsSky), "solid, empty and sky are not liquid");
+    Require(!IsLiquidContents(s_ClipContents) && !IsLiquidContents(s_TranslucentContents), "the contents next to the current range are not liquid");
+    Require(GetLiquidContentsType(s_ClipContents) == nullptr && GetLiquidContentsType(s_TranslucentContents) == nullptr, "the contents next to the current range name no liquid");
 }
 
 int main()
 {
     TestFindWaterCells();
+    TestFindWaterCurrent();
+    TestFindWaterSharedSubtree();
     TestFindWaterWithoutRoot();
     TestLiquidContentsType();
 
