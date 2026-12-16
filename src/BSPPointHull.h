@@ -6,7 +6,7 @@
 #    endif
 
 #    include "BSPFileReader.h"
-#    include "ShadowProxyTriangleTree.h"
+#    include "Vector3d.h"
 
 #    include <cstdint>
 #    include <vector>
@@ -47,7 +47,7 @@ struct BSPPointHullLump
 void DecodePointHullRecords(const BSPPointHullLump& planes, const BSPPointHullLump& nodes, const BSPPointHullLump& leaves, BSPPointHull& hull);
 
 //Whether every plane is finite and every node names a plane and children the hull has.
-bool IsPointHullRecordsValid(const BSPPointHull& hull);
+bool ArePointHullRecordsValid(const BSPPointHull& hull);
 
 //Replaces each root that is not a node of the hull or whose tree has a cycle by BSPUnknownHeadNode. The hull's records
 //must be valid. False when it replaced one.
@@ -60,7 +60,8 @@ bool ReadPointHullFromBSP(const CBSPFileReader& reader, BSPPointHull& hull);
 
 //The contents of the point in the hull 0 tree of model, in the model's coordinates, as GoldSrc's SV_HullPointContents
 //finds them, in float: a point behind a node's plane goes to its back child, any other to its front child. False when
-//the hull has no tree for the model.
+//the hull has no tree for the model. The records and the roots must already be usable: read the hull with
+//ReadPointHullFromBSP, or accept it from ArePointHullRecordsValid and KeepUsablePointHullRoots, before querying it.
 bool GetPointHullContents(const BSPPointHull& hull, std::uint32_t model, const Vector3d& point, std::int32_t& contents);
 } // namespace GoldSrcAssetConverter
 

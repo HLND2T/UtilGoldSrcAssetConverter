@@ -5,53 +5,15 @@
 #        pragma once
 #    endif
 
+#    include "Vector3d.h"
+
 #    include <array>
-#    include <cmath>
 #    include <cstdint>
 #    include <functional>
 #    include <vector>
 
 namespace GoldSrcAssetConverter
 {
-//A point or a direction of the shadow proxy generator, in double precision: GoldSrc coordinates reach 131072 units on
-//Sven Co-op maps, where a float keeps about a hundredth of a unit.
-struct Vector3d
-{
-    double x{};
-    double y{};
-    double z{};
-};
-
-inline Vector3d operator+(const Vector3d& a, const Vector3d& b)
-{
-    return {a.x + b.x, a.y + b.y, a.z + b.z};
-}
-
-inline Vector3d operator-(const Vector3d& a, const Vector3d& b)
-{
-    return {a.x - b.x, a.y - b.y, a.z - b.z};
-}
-
-inline Vector3d operator*(const Vector3d& a, double scale)
-{
-    return {a.x * scale, a.y * scale, a.z * scale};
-}
-
-inline double Dot(const Vector3d& a, const Vector3d& b)
-{
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-inline Vector3d Cross(const Vector3d& a, const Vector3d& b)
-{
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-
-inline double Length(const Vector3d& a)
-{
-    return std::sqrt(Dot(a, a));
-}
-
 using TriangleCorners = std::array<Vector3d, 3>;
 
 //The triangles of a group of the shadow proxy, for the rays that measure how far the solid behind a face reaches. A

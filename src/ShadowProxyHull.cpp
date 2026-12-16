@@ -156,7 +156,7 @@ static bool ReadSpatialHull(const tinygltf::Model& world, const tinygltf::Value&
 
     DecodePointHullRecords(planes, nodes, leaves, hull);
 
-    if (!IsPointHullRecordsValid(hull) || !KeepUsablePointHullRoots(hull))
+    if (!ArePointHullRecordsValid(hull) || !KeepUsablePointHullRoots(hull))
     {
         error = "has planes that are not finite, or nodes that name records it does not have or are below themselves";
         return false;

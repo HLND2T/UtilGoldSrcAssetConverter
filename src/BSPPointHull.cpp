@@ -29,7 +29,7 @@ void DecodePointHullRecords(const BSPPointHullLump& planes, const BSPPointHullLu
         hull.leafContents[i] = DecodeBSPLeafContents(leaves.pData + i * BSPLeafBytes);
 }
 
-bool IsPointHullRecordsValid(const BSPPointHull& hull)
+bool ArePointHullRecordsValid(const BSPPointHull& hull)
 {
     for (const auto& plane : hull.planes)
     {
@@ -122,7 +122,7 @@ bool ReadPointHullFromBSP(const CBSPFileReader& reader, BSPPointHull& hull)
 
     DecodePointHullRecords(planes, nodes, leaves, hull);
 
-    if (!IsPointHullRecordsValid(hull))
+    if (!ArePointHullRecordsValid(hull))
     {
         hull = {};
         return false;

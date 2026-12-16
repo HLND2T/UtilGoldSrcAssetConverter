@@ -2221,6 +2221,24 @@ static void TestHullFromWorldModel()
     Require(plainReport["hullCheck"]["source"] == s_HullSourceNone && HullCount(plainReport, "uncheckedPolygons") == s_HullWorldSolids, "a rebuild without spatial data checks nothing");
 }
 
+//Reusing a populated hull across reads leaves no stale records or source: a failed read clears the whole hull.
+static void TestHullReuse()
+{
+    auto hull = MakeTestHull();
+    Require(!hull.planes.empty() && hull.source == ShadowProxyHullSource::BSP, "the test hull starts populated");
+
+    auto broken = MakeHullWorld();
+    EmbedHull(broken, hull, s_CollisionData);
+    SpatialData(broken, s_CollisionData)["formatVersion"] = s_SpatialFormatVersion + 1;
+
+    std::string problem;
+    ReadShadowProxyHullFromWorldModel(LoadWorld(broken), hull, problem);
+
+    Require(hull.source == ShadowProxyHullSource::None && hull.planes.empty() && hull.nodes.empty() && hull.leafContents.empty() && hull.headNodes.empty(),
+            "a failed read clears a previously populated hull");
+    Require(!problem.empty(), "and reports the unusable spatial data");
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -2253,6 +2271,7 @@ int main(int argc, char** argv)
     TestHullCheck();
     TestHullEditedWorld();
     TestHullFromWorldModel();
+    TestHullReuse();
 
     std::cout << "UtilGoldSrcAssetConverter shadow proxy tests passed\n";
 
