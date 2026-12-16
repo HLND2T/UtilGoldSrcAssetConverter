@@ -28,6 +28,25 @@ struct BSPBrushWaterEntity
 //a SOLID_NOT entity's skin); the converter cannot run the game DLL's spawn to know the runtime solid, so a class that
 //keeps a liquid skin but stays solid is also listed.
 std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEntity>& entities, const std::vector<BSPEntityInfo>& infos);
+
+//The most water cells one model's hull can contribute before FindWaterBodies declines to connect them: the portal search
+//is quadratic, so a pathological hull is abandoned instead.
+constexpr std::size_t BSPMaxWaterCells = 1024;
+
+//A connected water body: the cells of one model's water that reach each other through boundaries of positive area, all
+//of one liquid.
+struct BSPWaterBody
+{
+    std::uint32_t              id{};       // the body's order by its smallest cell index
+    std::int32_t               contents{}; // the liquid contents its cells share
+    std::vector<std::uint32_t> cells{};    // indices into the BSPModelWater::cells of the body, ascending
+};
+
+//Partitions the water's cells into connected bodies of one liquid: two cells join a body when they share a boundary of
+//positive area (the portal of the BSP node where their paths part on opposite sides). Cells that only touch at a vertex
+//or edge stay apart, as do cells of different liquids. The water must come from FindModelWater or FindBrushWater on a
+//usable hull. Empty when the water has no cells or more cells than the generator connects.
+std::vector<BSPWaterBody> FindWaterBodies(const BSPModelWater& water, const BSPPointHull& hull);
 } // namespace GoldSrcAssetConverter
 
 #endif
