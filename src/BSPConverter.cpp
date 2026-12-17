@@ -917,7 +917,7 @@ bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags)
     //CFuncWall::Spawn and CFuncIllusionary::Spawn both clear angles.
     const bool bStaticProp = renderFlags & BSPRenderFlagStaticProp;
 
-    return info.angleUsage == BSPEntityAngleUsage::Rotation && !bStaticProp && !IsIdentityRotation(MakeGoldSrcAnglesRotation(info.angles));
+    return info.angleUsage == BSPEntityAngleUsage::Rotation && !bStaticProp && !IsNegligibleRotation(MakeGoldSrcAnglesRotation(info.angles));
 }
 
 //Entity transform: the origin, and the rotation of the angles when the entity is drawn rotated by them.
@@ -1202,7 +1202,8 @@ static std::array<double, 3> GetEnvironmentLightDirection(const GoldSrcRender::V
 }
 
 //Rotation of the light child of an entity node: the aim rotation turns +x into the direction above, so it is applied
-//after the rotation that turns glTF's light axis -z into +x; the entity node's rotation is cancelled first.
+//after the rotation that turns glTF's light axis -z into +x; the entity node's rotation is cancelled first. The product
+//is normalized: a light straight down (pitch -90) cancels the axis rotation, which rounding would leave with w over 1.
 static Quaternion MakeEnvironmentLightRotation(const tinygltf::Node& entityNode, const GoldSrcRender::Vector3& lightAngles)
 {
     Quaternion entityRotation;
@@ -1213,7 +1214,7 @@ static Quaternion MakeEnvironmentLightRotation(const tinygltf::Node& entityNode,
     const auto lightAxisToForward = MakeAxisRotation(s_LightAxisToForwardRotationY, 0, 1, 0);
     const auto aim                = MakeGoldSrcAnglesRotation({-lightAngles.x, lightAngles.y, 0});
 
-    return MultiplyQuaternions(InvertRotation(entityRotation), MultiplyQuaternions(aim, lightAxisToForward));
+    return NormalizeRotation(MultiplyQuaternions(InvertRotation(entityRotation), MultiplyQuaternions(aim, lightAxisToForward)));
 }
 
 /*
@@ -1301,7 +1302,7 @@ static bool AddEnvironmentLight(const BSPConversionSource& source, const BSPScen
         child.name   = light.name;
         child.extras = ToGLTFValue(extras);
 
-        if (!IsIdentityRotation(rotation))
+        if (!IsNegligibleRotation(rotation))
             child.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
 
         child.light = static_cast<int>(gltf.lights.size());
