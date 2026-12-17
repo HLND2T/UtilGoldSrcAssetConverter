@@ -44,7 +44,8 @@ enum class BSPWaterMeshResult : std::uint32_t
     Untriangulated,  //a face's polygon cannot be cut into triangles with area
     OpenEdge,        //an edge has a triangle on one side only
     NonManifoldEdge, //an edge's triangles do not pair up: more run along it one way than back, or, where more than two
-                     //share it, they do not alternate around it, or they do but its ends join its sides
+                     //share it, they do not alternate around it, two leave it the same way, or they pair but its ends
+                     //join its sides
     InwardFacing     //the triangles enclose a volume that is not positive: they face into the body
 };
 
@@ -80,29 +81,35 @@ struct BSPWaterMeshes
 //2. Welding: each vertex, the top's first, takes the place of the nearest vertex welded before within the weld
 //   distance, if any, so the top's vertices stay where they are unless two of them are that close. Corners that weld
 //   together are merged, and a face left with fewer than three is dropped.
-//3. T-junctions: a vertex within the weld distance of an edge, which welding leaves farther than it from the edge's
-//   ends, is inserted into it, the top's edges too: where the shell changes kind along the waterline, and where the
-//   compile tools left turbulent faces meeting at a T-junction. A vertex near a sharp corner lies near both its edges,
-//   and goes into each: the spike out to the corner and back is removed, and the faces on either side meet along the
-//   vertex without the corner.
+//3. T-junctions: a vertex within the weld distance along each axis of a point of an edge, and farther than it from the
+//   edge's ends, is inserted into it, the top's edges too: where the shell changes kind along the waterline, and where
+//   the compile tools left turbulent faces meeting at a T-junction. A vertex near a sharp corner lies near both its
+//   edges, and goes into each: the spike out to the corner and back is removed, and the faces on either side meet
+//   along the vertex without the corner.
 //4. Triangulation: each face, wound counterclockwise seen from outside, is cut into triangles along its corners, which
 //   keeps the corners on its edges as corners of triangles: of the cuts, the one whose thinnest triangle is widest by
-//   IsPolygonWiderThan's measure, which must be wider than HasPolygonArea's.
+//   IsPolygonWiderThan's measure, which must be wider than HasPolygonArea's. Each pair of triangles on the same three
+//   vertices wound opposite ways cancels: faces that welded onto each other enclose nothing there. The vertices no
+//   triangle uses are then dropped: a spike's corner, or a vertex only a dropped face or a cancelled triangle had.
 //5. Closure: every edge has as many triangles running along it each way, and each pairs with one running back: the one
 //   across it, or, where more than two share it, the next one around it on the body's inside, which must alternate in
-//   direction around it. The triangles enclose a positive volume. Each fan of triangles around a vertex, joined across
-//   their paired edges, then gets a vertex of its own: where the body touches itself along an edge or at a vertex, each
-//   side has its own copies there, and the mesh is a closed manifold, unless the edge's ends join its sides around
-//   them, which leaves it shared.
-//The work counts measuring each face's coordinates, a vertex each; cutting a face by a covering face's edge, two clips
-//and the measure of the part beyond, each its vertex count; welding a vertex, one and one for each vertex compared;
-//finding the vertices along an edge, one and one for each vertex compared; removing a face's spikes, its corners;
-//cutting a face of n corners into triangles, each three of its corners weighed, n(n - 1)(n - 2) / 6; and checking a
-//triangle's closure, three passes over its corners (pairing its edges, its volume and splitting its corners' fans),
-//one for each triangle around an edge more than two share, and, when there is one, another pass over the corners,
-//checking that splitting the fans split the edges. The held vertices are the faces collected until welded,
-//the welded vertices, the faces' corners until triangulated, the triangles' corners and the vertices the fans split
-//off. shells, surfaces and turbulentFaces must be those MatchWaterSurfaces took and gave.
+//   direction around it, no two leaving it the same way: a part of the body thinner than the weld distance welds flat,
+//   and its sides enclose nothing. The triangles enclose a positive volume. Each fan of triangles around a vertex,
+//   joined across their paired edges, then gets a vertex of its own: where the body touches itself along an edge or at
+//   a vertex, each side has its own copies there, and the mesh is a closed manifold, unless the edge's ends join its
+//   sides around them, which leaves it shared.
+//The work counts measuring each face's coordinates, a vertex each; making the planes of a covering face's edges, once
+//for each face, n * n for n corners; cutting a face by a covering face's edge, two clips and the measure of the part
+//beyond, each its vertex count; welding a vertex, one and one for each vertex compared; finding the vertices along an
+//edge, one and one for each vertex compared; removing a face's spikes, its corners; cutting a face of n corners into
+//triangles, each three of its corners weighed, n(n - 1)(n - 2) / 6; cancelling opposed triangles, one for each
+//triangle; dropping the unused vertices, one for each vertex and each triangle's corner; and checking a triangle's
+//closure, three passes over its corners (pairing its edges, its volume and splitting its corners' fans), one for each
+//triangle around an edge more than two share, and, when there is one, another pass over the corners, checking that
+//splitting the fans split the edges. The held vertices are the planes of the covering faces' edges while the faces are
+//collected, the faces collected until welded, the welded vertices, the faces' corners until triangulated, the
+//triangles' corners and the vertices the fans split off. shells, surfaces and turbulentFaces must be those
+//MatchWaterSurfaces took and gave.
 BSPWaterMeshes WeldWaterBodyMeshes(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 

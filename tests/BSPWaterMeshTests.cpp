@@ -6,6 +6,8 @@
 #include "BSPWaterSurface.h"
 #include "BSPWaterVolume.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -309,6 +311,33 @@ static void TestTopTJunction()
     Require(CountTopSource(mesh, s_SecondFace) == s_QuadTriangles && CountTopSource(mesh, s_ThirdFace) == s_QuadTriangles, "the quarters stay quads");
 }
 
+//Turbulent faces that meet at a T-junction on an oblique edge: the south face's edge from the top's south-west corner
+//to the middle of its east side, and two faces north of it meeting at a vertex off that edge by less than the weld
+//distance along each axis, though the point of the edge nearest it across the axes is farther than that along one.
+//The vertex is inserted into the south face's edge.
+static void TestObliqueTJunction()
+{
+    constexpr double s_OffsetShare = 0.875;
+
+    const double   offset = s_WeldDistance * s_OffsetShare;
+    const Vector3d southWest{-s_HalfWidth, -s_HalfWidth, 0};
+    const Vector3d eastMiddle{s_HalfWidth, 0, 0};
+    const Vector3d split = (southWest + eastMiddle) * 0.5 + Vector3d{offset, -offset, 0};
+
+    const BSPTurbulentFace south{s_FirstFace, s_TopPlane, {0, 0, 1}, {southWest, {s_HalfWidth, -s_HalfWidth, 0}, eastMiddle}};
+    const BSPTurbulentFace west{s_SecondFace, s_TopPlane, {0, 0, 1}, {southWest, split, {-s_HalfWidth, s_HalfWidth, 0}}};
+    const BSPTurbulentFace north{s_ThirdFace, s_TopPlane, {0, 0, 1}, {split, eastMiddle, {s_HalfWidth, s_HalfWidth, 0}, {-s_HalfWidth, s_HalfWidth, 0}}};
+
+    const auto   edge       = eastMiddle - southWest;
+    const auto   projected  = southWest + edge * (Dot(split - southWest, edge) / Dot(edge, edge));
+    const double projection = std::max({std::fabs(split.x - projected.x), std::fabs(split.y - projected.y), std::fabs(split.z - projected.z)});
+    Require(projection > s_WeldDistance, "the point of the edge nearest the vertex across the axes is farther than the weld distance along one");
+
+    const auto mesh = WeldBox(MakeBoxShell(), {south, west, north});
+    Require(mesh.result == BSPWaterMeshResult::Closed, "turbulent faces meeting at a T-junction on an oblique edge close");
+    Require(CountTopSource(mesh, s_FirstFace) == s_QuadTriangles, "the T-junction's vertex is inserted into the south face's oblique edge");
+}
+
 //A turbulent face whose corners are off the shell's along both axes, each within the weld distance though farther than
 //it across them, welds the shell to them; one farther off than the weld distance leaves the mesh open.
 static void TestRoundedTop()
@@ -392,7 +421,7 @@ static void TestSpike()
 }
 
 //A turbulent face over the top whose ring goes back to its first corner and out to a vertex past it before it closes:
-//the spike where the ring closes is removed, and the top is the square left.
+//the spike where the ring closes is removed, and the top is the square left, without the vertex past it.
 static void TestClosingSpike()
 {
     const Vector3d southWest{-s_HalfWidth, -s_HalfWidth, 0};
@@ -402,6 +431,7 @@ static void TestClosingSpike()
 
     const auto mesh = WeldBox(MakeBoxShell(), {top});
     Require(mesh.result == BSPWaterMeshResult::Closed && CountTopSource(mesh, s_FirstFace) == s_QuadTriangles, "the spike where the top's ring closes is removed");
+    Require(mesh.vertices.size() == s_BoxCorners, "the vertex past the spike's corner, which no triangle uses, is dropped");
 }
 
 //A sliver on the bottom whose corners are farther apart than the weld distance, though it is too thin for any cut to
@@ -639,6 +669,7 @@ static void TestCrossingEdges()
 //- for each edge, one and the vertices with its coordinate along the axis across which it is shortest: four on an
 //  outer plane, six on a plane through the shared edge, where both boxes have vertices;
 //- for each quad, removing its spikes, its corners, and each three of its corners weighed;
+//- cancelling opposed triangles, each triangle, and dropping unused vertices, each vertex and each triangle's corner;
 //- checking the triangles' closure, the four triangles around the shared edge, and checking the edges once more.
 static void TestTouchingWork()
 {
@@ -671,6 +702,7 @@ static void TestTouchingWork()
     const std::uint64_t edgeWork  = s_TwoBoxFaces * corners + 2 * (topBottom + xSides + ySides);
 
     const std::uint64_t triangleWork = s_TwoBoxFaces * (corners + s_CornerTriples);
+    const std::uint64_t dropWork     = s_TwoBoxTriangles + 2 * s_BoxCorners - s_SharedCorners + BSPTriangleCorners * s_TwoBoxTriangles;
     const std::uint64_t closureWork  = s_ClosurePasses * BSPTriangleCorners * s_TwoBoxTriangles + s_EdgeFins + BSPTriangleCorners * s_TwoBoxTriangles;
 
     BSPWaterBodyShell shell;
@@ -683,7 +715,104 @@ static void TestTouchingWork()
 
     const auto meshes = WeldWithin(shell, invisible, {}, {});
     Require(meshes.bWithinBudget && meshes.bodies.front().result == BSPWaterMeshResult::Closed, "the boxes sharing an edge close");
-    Require(meshes.work == measureWork + weldWork + edgeWork + triangleWork + closureWork, "welding boxes sharing an edge spends the work counted, pairing the triangles around it among it");
+
+    const std::uint64_t closedWork = measureWork + weldWork + edgeWork + triangleWork + dropWork + closureWork;
+    Require(meshes.work == closedWork, "welding boxes sharing an edge spends the work counted, pairing the triangles around it among it");
+
+    //Without the first box's top, its first face, the mesh is open. Gone are measuring the top twice, its corners'
+    //first uses, each now first used by a face that compared one, its edges, its quad, and its triangles' cancelling,
+    //corners and closure; checking the edges once more is not done. The triangles around the shared edge still count,
+    //wherever the open edges come in the order of the edges.
+    shell.faces.erase(shell.faces.begin());
+
+    const std::uint64_t topEdges   = corners + 2 * s_OuterVertices + 2 * s_SharedVertices;
+    const std::uint64_t topQuad    = corners + s_CornerTriples;
+    const std::uint64_t topClosure = s_QuadTriangles + (s_ClosurePasses + 1) * BSPTriangleCorners * s_QuadTriangles;
+    const std::uint64_t edgesAgain = BSPTriangleCorners * s_TwoBoxTriangles;
+    const std::uint64_t withoutTop = 2 * corners + corners * 2 + topEdges + topQuad + topClosure + edgesAgain;
+    const auto          openMeshes = WeldWithin(shell, invisible, {}, {});
+    Require(openMeshes.bWithinBudget && openMeshes.bodies.front().result == BSPWaterMeshResult::OpenEdge, "the boxes without the first's top are open");
+    Require(openMeshes.work == closedWork - withoutTop, "an open mesh counts the triangles around every edge more than two share");
+}
+
+//How thick a fin off the box is, as a share of the weld distance: its sides weld onto each other.
+constexpr double s_FinShare = 0.5;
+
+//The faces of the box over [-s_HalfWidth, s_HalfWidth] x [-s_HalfWidth, 0], s_Depth deep under z = 0, all air, but
+//for where a fin from x = 0 east to x = fin meets its north side, on planes numbered from plane on.
+static void AddFinnedBoxFaces(double fin, std::uint32_t& plane, std::vector<BSPWaterBoundaryFace>& faces)
+{
+    const double c = s_HalfWidth;
+
+    faces.push_back(MakeFlatFace(plane++, {0, 0, 1}, {-c, -c, 0}, {c, 0, 0}));
+    faces.push_back(MakeFlatFace(plane++, {0, 0, -1}, {-c, -c, -s_Depth}, {c, 0, -s_Depth}));
+    faces.push_back(MakeFlatFace(plane++, {1, 0, 0}, {c, -c, -s_Depth}, {c, 0, 0}));
+    faces.push_back(MakeFlatFace(plane++, {-1, 0, 0}, {-c, -c, -s_Depth}, {-c, 0, 0}));
+    faces.push_back(MakeFlatFace(plane++, {0, -1, 0}, {-c, -c, -s_Depth}, {c, -c, 0}));
+    faces.push_back(MakeFlatFace(plane, {0, 1, 0}, {-c, 0, -s_Depth}, {0, 0, 0}));
+    faces.push_back(MakeFlatFace(plane++, {0, 1, 0}, {fin, 0, -s_Depth}, {c, 0, 0}));
+}
+
+//Welds the invisible body of the shell.
+static BSPWaterBodyMesh WeldInvisible(const BSPWaterBodyShell& shell)
+{
+    BSPWaterBodySurface invisible;
+    invisible.bInvisible = true;
+
+    return Weld(shell, invisible, {});
+}
+
+//A box with a square fin off its north side thinner than the weld distance: the fin's sides weld onto each other, and
+//wound opposite ways are cut along different diagonals, so no two of their triangles share their corners. They leave
+//the edge where the fin meets the box the same way: their order around it is chance, and they enclose nothing. In
+//either order the edge does not pair.
+static void TestCoincidentFins()
+{
+    const double c   = s_HalfWidth;
+    const double fin = s_WeldDistance * s_FinShare;
+
+    for (const bool bEastFirst : {false, true})
+    {
+        BSPWaterBodyShell shell;
+        std::uint32_t     plane = 0;
+        AddFinnedBoxFaces(fin, plane, shell.faces);
+
+        const auto west = MakeFlatFace(plane++, {-1, 0, 0}, {0, 0, -s_Depth}, {0, c, 0});
+        const auto east = MakeFlatFace(plane++, {1, 0, 0}, {fin, 0, -s_Depth}, {fin, c, 0});
+        shell.faces.push_back(bEastFirst ? east : west);
+        shell.faces.push_back(bEastFirst ? west : east);
+
+        shell.faces.push_back(MakeFlatFace(plane++, {0, 1, 0}, {0, c, -s_Depth}, {fin, c, 0}));
+        shell.faces.push_back(MakeFlatFace(plane++, {0, 0, 1}, {0, 0, 0}, {fin, c, 0}));
+        shell.faces.push_back(MakeFlatFace(plane++, {0, 0, -1}, {0, 0, -s_Depth}, {fin, c, -s_Depth}));
+
+        Require(WeldInvisible(shell).result == BSPWaterMeshResult::NonManifoldEdge, "a fin welded flat leaves its edge on the box the same way twice, and does not pair");
+    }
+}
+
+//A box with a wedge off its north side thinner than the weld distance, its sides triangles: they weld onto each other
+//into one triangle wound both ways, which cancels, and the box closes without the wedge.
+static void TestCancelledWedge()
+{
+    const double c   = s_HalfWidth;
+    const double fin = s_WeldDistance * s_FinShare;
+
+    BSPWaterBodyShell shell;
+    std::uint32_t     plane = 0;
+    AddFinnedBoxFaces(fin, plane, shell.faces);
+
+    const Vector3d slope{0, s_Depth, -c};
+
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Air, plane++, {-1, 0, 0}, {{0, 0, 0}, {0, 0, -s_Depth}, {0, c, 0}}));
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Air, plane++, {1, 0, 0}, {{fin, 0, 0}, {fin, 0, -s_Depth}, {fin, c, 0}}));
+    shell.faces.push_back(MakeFlatFace(plane++, {0, 0, 1}, {0, 0, 0}, {fin, c, 0}));
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Air, plane++, slope * (1.0 / Length(slope)), {{0, 0, -s_Depth}, {fin, 0, -s_Depth}, {fin, c, 0}, {0, c, 0}}));
+
+    const auto mesh = WeldInvisible(shell);
+    Require(mesh.result == BSPWaterMeshResult::Closed, "a wedge welded flat cancels, and the box closes");
+
+    for (const auto& vertex : mesh.vertices)
+        Require(vertex.y <= 0, "no vertex of the cancelled wedge is left");
 }
 
 //A shell whose faces all have their outward normals reversed encloses a negative volume.
@@ -722,6 +851,7 @@ static void TestCollapsedSliver()
 //- welding the top's and the bottom's corners, new, then the sides', each with one vertex to compare;
 //- for each edge, the four vertices of the side across which it is shortest;
 //- for each quad, removing its spikes, its corners, and each three of its corners weighed;
+//- cancelling opposed triangles, each triangle, and dropping unused vertices, each vertex and each triangle's corner;
 //- checking the triangles' closure.
 static std::uint64_t GetBoxWork()
 {
@@ -735,9 +865,38 @@ static std::uint64_t GetBoxWork()
     const std::uint64_t edgeWork     = s_BoxFaces * corners * (1 + corners);
     const std::uint64_t triples      = corners * (corners - 1) * (corners - 2) / s_CornerOrders;
     const std::uint64_t triangleWork = s_BoxFaces * (corners + triples);
+    const std::uint64_t dropWork     = s_BoxTriangles + s_BoxCorners + BSPTriangleCorners * s_BoxTriangles;
     const std::uint64_t closureWork  = s_ClosurePasses * BSPTriangleCorners * s_BoxTriangles;
 
-    return measureWork + weldWork + edgeWork + triangleWork + closureWork;
+    return measureWork + weldWork + edgeWork + triangleWork + dropWork + closureWork;
+}
+
+//The box whose top is buried in a wall over its east half, as two solid quarters that the turbulent face over the
+//whole top covers: the face's edge planes are made once, and cut each quarter away. The faces left are the box's.
+static void TestCoveredQuartersWork()
+{
+    constexpr std::uint64_t s_CoveredQuarters = 2;
+    constexpr std::uint64_t s_ClipsPerEdge    = 2;
+
+    auto shell                = MakeBoxShell();
+    shell.faces[s_TopAirFace] = MakeFace(BSPWaterFaceKind::Air, s_TopPlane, {0, 0, 1}, MakeTop(-s_HalfWidth, 0, -s_HalfWidth, s_HalfWidth));
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Solid, s_TopPlane, {0, 0, 1}, MakeTop(0, s_HalfWidth, -s_HalfWidth, 0)));
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Solid, s_TopPlane, {0, 0, 1}, MakeTop(0, s_HalfWidth, 0, s_HalfWidth)));
+
+    const auto top    = MakeWholeTopFace();
+    const auto meshes = WeldWithin(shell, MakeSurface({top}), {top}, {});
+
+    //Measuring the two quarters, a vertex each; the top's edge planes, each tested against its corners; and for each
+    //quarter, each of the top's edges clipping it twice, a corner each time, with nothing beyond.
+    const std::uint64_t corners      = s_QuadCorners;
+    const std::uint64_t measureWork  = s_CoveredQuarters * corners;
+    const std::uint64_t edgePlanes   = corners * corners;
+    const std::uint64_t coveringWork = s_CoveredQuarters * corners * s_ClipsPerEdge * corners;
+
+    const auto box = WeldWithin(MakeBoxShell(), MakeSurface({top}), {top}, {});
+    Require(meshes.bWithinBudget && meshes.bodies.front().result == BSPWaterMeshResult::Closed, "the box whose top's east half is buried closes");
+    Require(meshes.work == GetBoxWork() + measureWork + edgePlanes + coveringWork, "the top's edge planes are made once for both quarters, and counted");
+    Require(meshes.peakHeldVertices == box.peakHeldVertices, "the top's edge planes are let go before welding");
 }
 
 //The work and the held vertices are exact, and the budget's boundaries exact to the unit: welding the box holds its
@@ -774,6 +933,7 @@ int main()
     TestKindBoundary();
     TestDiagonalTJunction();
     TestTopTJunction();
+    TestObliqueTJunction();
     TestRoundedTop();
     TestNearTopVertices();
     TestBuriedTop();
@@ -787,8 +947,11 @@ int main()
     TestJoinedTouchingEdge();
     TestCrossingEdges();
     TestTouchingWork();
+    TestCoincidentFins();
+    TestCancelledWedge();
     TestInwardShell();
     TestCollapsedSliver();
+    TestCoveredQuartersWork();
     TestMeshBudget();
 
     std::cout << "UtilGoldSrcAssetConverter water mesh tests passed\n";

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -83,12 +84,23 @@ struct BSPWaterTriangleEdge
     std::uint32_t corner{};
 };
 
-//A triangle around an edge that more than two share: its edge, the angle at which it leaves the edge, and whether it
-//runs along the edge from the edge's lower vertex index to its higher.
+//A triangle of a mesh by its vertices in ascending order, and whether its winding, from its lowest vertex, goes up:
+//next to the lower of the other two.
+struct BSPWaterTriangleCorners
+{
+    std::array<std::uint32_t, BSPTriangleCorners> vertices{};
+    bool                                          bUp{};
+    std::uint32_t                                 triangle{};
+};
+
+//A triangle around an edge that more than two share: its edge, the angle at which it leaves the edge, how far its
+//corner across lies from the edge's line, and whether it runs along the edge from the edge's lower vertex index to
+//its higher.
 struct BSPWaterEdgeFin
 {
     BSPWaterTriangleEdge edge{};
     double               angle{};
+    double               reach{};
     bool                 bForward{};
 };
 
@@ -122,17 +134,43 @@ static double GetAxisDistance(const Vector3d& a, const Vector3d& b)
     return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)});
 }
 
-//Where point projects onto the line through a and b, as a fraction of ab from a, and its distance along an axis
-//(GetAxisDistance) from the nearest point of the segment.
-static double GetSegmentDistance(const Vector3d& point, const Vector3d& a, const Vector3d& b, double& fraction)
+//Whether a point of the segment from a to b lies within distance of point along every axis, and where along it: the
+//fraction of ab from a at which point projects onto the line, kept to the part of the segment that near. The part is
+//where the segment's intervals along the axes, as fractions of ab, meet. Projection alone misses it: the point it
+//finds can be farther than distance along one axis while another point of the segment is within it along all.
+static bool IsNearSegment(const Vector3d& point, const Vector3d& a, const Vector3d& b, double distance, double& fraction)
 {
-    const auto   ab     = b - a;
+    const auto ab   = b - a;
+    double     low  = 0;
+    double     high = 1;
+
+    for (std::size_t axis = 0; axis < s_Axes; ++axis)
+    {
+        const double offset = GetAxisCoordinate(a, axis) - GetAxisCoordinate(point, axis);
+        const double step   = GetAxisCoordinate(ab, axis);
+
+        if (step == 0)
+        {
+            if (std::fabs(offset) > distance)
+                return false;
+
+            continue;
+        }
+
+        const double first  = (-distance - offset) / step;
+        const double second = (distance - offset) / step;
+
+        low  = std::max(low, std::min(first, second));
+        high = std::min(high, std::max(first, second));
+    }
+
+    if (low > high)
+        return false;
+
     const double length = Dot(ab, ab);
-    fraction            = length > 0 ? Dot(point - a, ab) / length : 0;
+    fraction            = std::clamp(length > 0 ? Dot(point - a, ab) / length : 0, low, high);
 
-    const auto closest = a + ab * std::clamp(fraction, 0.0, 1.0);
-
-    return GetAxisDistance(point, closest);
+    return true;
 }
 
 //The key of the undirected edge between two vertices, and whether it runs from a to b along it.
@@ -215,7 +253,8 @@ private:
     //1. Collects its faces, and measures its tolerance.
     //2. Welds their vertices.
     //3. Inserts the vertices along their edges.
-    //4. Cuts them into triangles.
+    //4. Cuts them into triangles, cancels the pairs on the same corners facing apart, and drops the vertices no
+    //   triangle uses.
     //5. Checks that the triangles close.
     //False when the budget runs out.
     bool WeldMesh(std::size_t body)
@@ -252,7 +291,114 @@ private:
             return true;
         }
 
-        return CheckClosure(mesh);
+        return CancelOpposedTriangles(mesh) && DropUnusedVertices(mesh) && CheckClosure(mesh);
+    }
+
+    //Cancels each pair of triangles on the same three vertices wound opposite ways: two faces that welded onto each
+    //other, a part of the body thinner than the weld distance welded flat, enclose nothing there. Left in, they would
+    //leave its edges two ways the same way. False when the budget runs out.
+    bool CancelOpposedTriangles(BSPWaterBodyMesh& mesh)
+    {
+        //One for each triangle.
+        if (!m_Meter.SpendWork(mesh.triangles.size()))
+            return false;
+
+        //Each triangle by its vertices in order, and whether its winding, from its lowest, runs up.
+        std::vector<BSPWaterTriangleCorners> corners;
+
+        for (std::uint32_t i = 0; i < mesh.triangles.size(); ++i)
+        {
+            auto vertices = mesh.triangles[i].vertices;
+            std::rotate(vertices.begin(), std::min_element(vertices.begin(), vertices.end()), vertices.end());
+
+            const bool bUp = vertices[1] < vertices[2];
+            std::sort(vertices.begin(), vertices.end());
+
+            const BSPWaterTriangleCorners entry{vertices, bUp, i};
+            corners.push_back(entry);
+        }
+
+        std::sort(corners.begin(), corners.end(), [](const BSPWaterTriangleCorners& a, const BSPWaterTriangleCorners& b) {
+            return std::tie(a.vertices, a.bUp, a.triangle) < std::tie(b.vertices, b.bUp, b.triangle);
+        });
+
+        std::vector<bool> cancelled(mesh.triangles.size());
+
+        for (std::size_t first = 0; first < corners.size();)
+        {
+            auto last = first;
+
+            while (last < corners.size() && corners[last].vertices == corners[first].vertices)
+                ++last;
+
+            //Those wound down sort first: each pairs with one wound up, in order.
+            auto up = first;
+
+            while (up < last && !corners[up].bUp)
+                ++up;
+
+            for (auto down = first, opposite = up; down < up && opposite < last; ++down, ++opposite)
+            {
+                cancelled[corners[down].triangle]     = true;
+                cancelled[corners[opposite].triangle] = true;
+            }
+
+            first = last;
+        }
+
+        std::vector<BSPWaterMeshTriangle> kept;
+
+        for (std::uint32_t i = 0; i < mesh.triangles.size(); ++i)
+        {
+            if (!cancelled[i])
+                kept.push_back(mesh.triangles[i]);
+        }
+
+        m_Meter.ReleaseVertices(BSPTriangleCorners * (mesh.triangles.size() - kept.size()));
+        mesh.triangles = std::move(kept);
+
+        return true;
+    }
+
+    //Drops the vertices no triangle uses, numbering the others in order: a spike's corner, or a vertex only a dropped
+    //face had. False when the budget runs out.
+    bool DropUnusedVertices(BSPWaterBodyMesh& mesh)
+    {
+        constexpr std::uint32_t s_Unused = std::numeric_limits<std::uint32_t>::max();
+
+        //One for each vertex and each triangle's corner.
+        if (!m_Meter.SpendWork(mesh.vertices.size() + BSPTriangleCorners * mesh.triangles.size()))
+            return false;
+
+        std::vector<std::uint32_t> numbers(mesh.vertices.size(), s_Unused);
+
+        for (const auto& triangle : mesh.triangles)
+        {
+            for (const auto vertex : triangle.vertices)
+                numbers[vertex] = 0;
+        }
+
+        std::vector<Vector3d> used;
+
+        for (std::size_t i = 0; i < mesh.vertices.size(); ++i)
+        {
+            if (numbers[i] == s_Unused)
+                continue;
+
+            numbers[i] = static_cast<std::uint32_t>(used.size());
+            used.push_back(mesh.vertices[i]);
+        }
+
+        for (auto& triangle : mesh.triangles)
+        {
+            for (auto& vertex : triangle.vertices)
+                vertex = numbers[vertex];
+        }
+
+        m_Meter.ReleaseVertices(mesh.vertices.size() - used.size());
+        mesh.vertices = std::move(used);
+
+        return true;
     }
 
     //Holds a face's polygon and adds it to the faces. False when the budget runs out.
@@ -333,6 +479,25 @@ private:
         return true;
     }
 
+    //The planes of a top face's edges (MakePolygonEdgePlanes), made the first time a face of the shell needs them: each
+    //edge's plane tested against every vertex. They stay held while the faces are collected. False when the budget
+    //runs out.
+    bool MakeTopEdges(const BSPWaterMeshFace& top, std::size_t index)
+    {
+        if (m_TopEdgesMade[index])
+            return true;
+
+        const std::uint64_t vertices = top.polygon.size();
+
+        if (!m_Meter.SpendWork(vertices * vertices))
+            return false;
+
+        m_TopEdges[index]     = MakePolygonEdgePlanes(top.polygon);
+        m_TopEdgesMade[index] = true;
+
+        return m_Meter.HoldVertices(m_TopEdges[index].size());
+    }
+
     //Adds a face of the shell to faces, without the parts that the top's faces on its BSP plane facing its way cover,
     //each moved outward by inset. False when the budget runs out.
     bool AddUncoveredParts(const BSPWaterBoundaryFace& face, std::uint32_t source, std::size_t topFaces, double inset, std::vector<BSPWaterMeshFace>& faces)
@@ -351,7 +516,10 @@ private:
             if (!bCovers)
                 continue;
 
-            const auto edges = MakePolygonEdgePlanes(top.polygon);
+            if (!MakeTopEdges(top, i))
+                return false;
+
+            const auto& edges = m_TopEdges[i];
 
             std::vector<std::vector<Vector3d>> remainder;
 
@@ -412,6 +580,9 @@ private:
         //An invisible body's top is its air faces, which meet its other faces as the shell has them.
         const auto coveringFaces = m_Surfaces[body].bInvisible ? 0 : topFaces;
 
+        m_TopEdges.assign(coveringFaces, {});
+        m_TopEdgesMade.assign(coveringFaces, false);
+
         for (std::uint32_t i = 0; i < shell.faces.size(); ++i)
         {
             const auto& face = shell.faces[i];
@@ -423,6 +594,9 @@ private:
             if (!AddUncoveredParts(face, i, coveringFaces, m_Tolerance / 2, faces))
                 return false;
         }
+
+        for (const auto& edges : m_TopEdges)
+            m_Meter.ReleaseVertices(edges.size());
 
         return true;
     }
@@ -535,10 +709,11 @@ private:
         return true;
     }
 
-    //Finds the vertices within the weld distance of the edge from a to b, not already corners of the polygon, in order
-    //along it. They are away from its ends: welding leaves no two vertices within the weld distance of each other.
+    //Finds the vertices within the weld distance of the edge from a to b along each axis (IsNearSegment), farther than
+    //it from its ends and not corners of the polygon (marked with m_PolygonMark), in order along it. Welding leaves no
+    //two vertices that near each other but where rounding puts them in cells farther apart, so the ends are checked.
     //False when the budget runs out.
-    bool FindEdgeVertices(const BSPWaterBodyMesh& mesh, const std::vector<std::uint32_t>& corners, std::uint32_t a, std::uint32_t b, std::vector<std::uint32_t>& found)
+    bool FindEdgeVertices(const BSPWaterBodyMesh& mesh, std::uint32_t a, std::uint32_t b, std::vector<std::uint32_t>& found)
     {
         const auto& start = mesh.vertices[a];
         const auto& end   = mesh.vertices[b];
@@ -562,14 +737,14 @@ private:
             const auto  candidate = *it;
             const auto& point     = mesh.vertices[candidate];
 
-            const bool bCorner = std::find(corners.begin(), corners.end(), candidate) != corners.end();
-
-            if (bCorner)
+            if (m_CornerMarks[candidate] == m_PolygonMark)
                 continue;
 
-            double fraction = 0;
+            double     fraction = 0;
+            const bool bNear    = IsNearSegment(point, start, end, m_WeldDistance, fraction);
+            const bool bInside  = GetAxisDistance(point, start) > m_WeldDistance && GetAxisDistance(point, end) > m_WeldDistance;
 
-            if (GetSegmentDistance(point, start, end, fraction) <= m_WeldDistance)
+            if (bNear && bInside)
                 along.emplace_back(fraction, candidate);
         }
 
@@ -602,8 +777,16 @@ private:
             });
         }
 
+        m_CornerMarks.assign(mesh.vertices.size(), 0);
+        m_PolygonMark = 0;
+
         for (auto& polygon : polygons)
         {
+            ++m_PolygonMark;
+
+            for (const auto corner : polygon.corners)
+                m_CornerMarks[corner] = m_PolygonMark;
+
             std::vector<std::uint32_t> corners;
 
             for (std::size_t i = 0; i < polygon.corners.size(); ++i)
@@ -613,7 +796,7 @@ private:
 
                 corners.push_back(a);
 
-                if (!FindEdgeVertices(mesh, polygon.corners, a, b, corners))
+                if (!FindEdgeVertices(mesh, a, b, corners))
                     return false;
             }
 
@@ -774,8 +957,9 @@ private:
     //Pairs the triangles around an edge from low to high that more than two share, each with the next around the edge
     //on the body's inside. Turning around the edge from low to high by the right-hand rule, the inside lies behind a
     //triangle that runs forward along it, and ahead of one that runs back, so each triangle that runs back encloses the
-    //inside with the next one around, which must run forward. False when they do not alternate so: the triangles cross
-    //around the edge.
+    //inside with the next one around, which must run forward. False when they do not alternate so, the triangles
+    //crossing around the edge, or when two leave it the same way, which orders them around it by chance: where a part
+    //of the body thinner than the weld distance welded flat, its two sides lie on each other and enclose nothing.
     static bool PairAroundEdge(const BSPWaterBodyMesh& mesh, const std::vector<BSPWaterTriangleEdge>& uses, std::uint32_t low, std::uint32_t high, std::vector<BSPWaterTriangleEdge>& partners)
     {
         constexpr std::uint32_t s_AcrossStep = 2;
@@ -791,13 +975,30 @@ private:
         for (const auto& use : uses)
         {
             const auto            across = mesh.vertices[GetEdgeVertex(mesh, use, s_AcrossStep)] - start;
-            const BSPWaterEdgeFin fin{use, std::atan2(Dot(across, v), Dot(across, u)), GetEdgeVertex(mesh, use, 0) == low};
+            const auto            out    = across - axis * Dot(across, axis);
+            const BSPWaterEdgeFin fin{use, std::atan2(Dot(out, v), Dot(out, u)), Length(out), GetEdgeVertex(mesh, use, 0) == low};
             fins.push_back(fin);
         }
 
         std::sort(fins.begin(), fins.end(), [](const BSPWaterEdgeFin& a, const BSPWaterEdgeFin& b) {
             return a.angle < b.angle;
         });
+
+        //Two triangles leave the edge the same way when the nearer's corner across lies within BSPWaterLengthEpsilon of
+        //the other's half-plane: the sine of the angle between them times its distance from the edge.
+        constexpr double s_Pi          = 3.14159265358979323846;
+        constexpr double s_FullTurn    = 2 * s_Pi;
+        constexpr double s_QuarterTurn = s_FullTurn / 4;
+
+        for (std::size_t i = 0; i < fins.size(); ++i)
+        {
+            const auto&  fin  = fins[i];
+            const auto&  next = fins[(i + 1) % fins.size()];
+            const double turn = next.angle - fin.angle + (i + 1 == fins.size() ? s_FullTurn : 0);
+
+            if (turn < s_QuarterTurn && std::sin(turn) * std::min(fin.reach, next.reach) <= BSPWaterLengthEpsilon)
+                return false;
+        }
 
         for (std::size_t i = 0; i < fins.size(); ++i)
         {
@@ -818,8 +1019,8 @@ private:
 
     //Pairs each edge of the mesh's triangles with the edge of the triangle across it, which runs back along it
     //(PairAroundEdge where more than two share it), counting in fins the triangles around the edges more than two
-    //share. OpenEdge when an edge has a triangle on one side only, NonManifoldEdge when its triangles do not pair up,
-    //else Closed.
+    //share, over all edges. OpenEdge when an edge has a triangle on one side only, else NonManifoldEdge when its
+    //triangles do not pair up, else Closed.
     static BSPWaterMeshResult PairEdges(const BSPWaterBodyMesh& mesh, std::vector<BSPWaterTriangleEdge>& partners, std::uint64_t& fins)
     {
         constexpr std::uint32_t s_IndexBits = 32;
@@ -839,11 +1040,15 @@ private:
         }
 
         auto result = BSPWaterMeshResult::Closed;
+        bool bOpen  = false;
 
         for (const auto& [key, uses] : edges)
         {
             if (uses.size() == 1)
-                return BSPWaterMeshResult::OpenEdge;
+            {
+                bOpen = true;
+                continue;
+            }
 
             const auto low  = static_cast<std::uint32_t>(key >> s_IndexBits);
             const auto high = static_cast<std::uint32_t>(key);
@@ -871,7 +1076,7 @@ private:
                 result = BSPWaterMeshResult::NonManifoldEdge;
         }
 
-        return result;
+        return bOpen ? BSPWaterMeshResult::OpenEdge : result;
     }
 
     //Six times the volume the mesh's triangles enclose, the corners taken from the first vertex, which keeps the
@@ -1024,6 +1229,14 @@ private:
     double                                                                                 m_WeldDistance{};
     std::unordered_map<BSPWaterGridCell, std::vector<std::uint32_t>, BSPWaterGridCellHash> m_Grid{};
     std::vector<std::uint32_t>                                                             m_AxisOrders[s_Axes]{};
+
+    //The planes of the edges of the body's top faces that cover its shell, made once each (MakeTopEdges).
+    std::vector<std::vector<BSPWaterPlane>> m_TopEdges{};
+    std::vector<bool>                       m_TopEdgesMade{};
+
+    //The polygon whose edges take vertices (InsertEdgeVertices): the mark of its corners in m_CornerMarks.
+    std::vector<std::uint32_t> m_CornerMarks{};
+    std::uint32_t              m_PolygonMark{};
 
     std::vector<BSPWaterBodyMesh> m_Meshes{};
 };
