@@ -3,9 +3,13 @@
 #include "BSPWaterGeometry.h"
 #include "BSPWaterSurface.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 using namespace GoldSrcAssetConverter;
@@ -19,10 +23,14 @@ static void Require(bool bCondition, const char* pMessage)
     }
 }
 
-//The plane types of the fixtures' planes.
-constexpr std::int32_t s_PlaneX = 0;
-constexpr std::int32_t s_PlaneY = 1;
-constexpr std::int32_t s_PlaneZ = 2;
+//The types of the fixtures' planes: along the X, Y or Z axis, or another normal mostly along X.
+constexpr std::int32_t s_PlaneX    = 0;
+constexpr std::int32_t s_PlaneY    = 1;
+constexpr std::int32_t s_PlaneZ    = 2;
+constexpr std::int32_t s_PlaneAnyX = 3;
+
+//The root node of every fixture's hull.
+constexpr std::int32_t s_RootNode = 0;
 
 //The world model and its bounds, which close every fixture's cells: the water of a fixture fills the bounds below the
 //surface at z = 0 where its tree puts it.
@@ -41,6 +49,15 @@ constexpr std::uint32_t s_FirstFace  = 0;
 constexpr std::uint32_t s_SecondFace = 1;
 constexpr std::uint32_t s_ThirdFace  = 2;
 constexpr std::uint32_t s_FourthFace = 3;
+
+//The bodies and the air faces of the fixtures, and the faces of a surface that has one.
+constexpr std::size_t s_OneBody     = 1;
+constexpr std::size_t s_TwoBodies   = 2;
+constexpr std::size_t s_OneFace     = 1;
+constexpr std::size_t s_TwoAirFaces = 2;
+
+//The vertices of a rectangle.
+constexpr std::size_t s_RectangleVertices = 4;
 
 //Where the split surface fixture's faces split: the faces facing up at x = s_FaceSplitX, their mirrors at
 //x = s_MirrorSplitX; the air above the surface splits at x = 0.
@@ -66,8 +83,12 @@ constexpr std::uint32_t s_BothWaysMiddlePlane = 1;
 constexpr std::uint32_t s_BothWaysFloorPlane  = 2;
 constexpr std::uint32_t s_BothWaysColumnPlane = 3;
 
-//The index of the first of the both ways fixture's faces off the surface plane.
-constexpr std::uint32_t s_BothWaysSideFace = 8;
+//The both ways fixture's faces off the surface plane: the water above the surface against the air east of x = 0, and
+//the water around the air pocket against it on x = 0, on the pool's floor and on the column's side.
+constexpr std::uint32_t s_BothWaysAboveFace  = 8;
+constexpr std::uint32_t s_BothWaysPocketFace = 9;
+constexpr std::uint32_t s_BothWaysFloorFace  = 10;
+constexpr std::uint32_t s_BothWaysColumnFace = 11;
 
 //The brush fixture: a box of water s_BoxHalfWidth to each side of the origin and s_BoxDepth deep under z = 0, the
 //inline model of a brush entity, with air all around it.
@@ -77,6 +98,30 @@ constexpr float s_BoxDepth     = 16.0f;
 //Strips narrower and wider than the tolerance, along an edge of the surface.
 constexpr double s_NarrowStrip = BSPWaterLengthEpsilon / 2.0;
 constexpr double s_WideStrip   = BSPWaterLengthEpsilon * 2.0;
+
+//A gap or an overhang wider than the tolerance by a narrow strip, which a split can cut into two strips each narrower
+//than the tolerance, s_SplitStrip wide.
+constexpr double s_SplitGap   = BSPWaterLengthEpsilon + s_NarrowStrip;
+constexpr double s_SplitStrip = s_SplitGap / 2.0;
+
+//The noisy apex fixture: water below the surface in a wedge between x + y = s_ApexX and x - y = s_ApexX, closed below
+//by a plane tilted s_ApexFloorTilt along X, three planes through the wedge's apex (s_ApexX, 0, 0) on the surface.
+constexpr float s_ApexX         = 4.0f;
+constexpr float s_ApexFloorTilt = 4.0f;
+
+//The rounded vertex fixture, far from the origin: an air face over x in [0, s_FarEdgeX] whose north edge rises from
+//y = s_FarEdgeY to s_FarEdgeY + s_FarEdgeRise, and a face over it with a vertex on that edge at x = s_TJunctionX.
+constexpr double s_FarEdgeX    = 1024.0;
+constexpr double s_FarEdgeY    = 8192.0;
+constexpr double s_FarEdgeRise = 0.75;
+constexpr double s_TJunctionX  = 3.0;
+
+//The far pool fixture: a square air face s_ModelExtent to each side of (s_FarPoolX, 0) on the surface.
+constexpr double s_FarPoolX = 16384.0;
+
+//The tolerance boundary fixture: a square air face turned by each of s_BoundaryTurns steps of a quarter turn, whose
+//slanted edges make the clipping round.
+constexpr std::size_t s_BoundaryTurns = 12;
 
 static Vector3d MakeModelMins()
 {
@@ -107,6 +152,36 @@ static BSPTurbulentFace MakeSurfaceFace(std::uint32_t face, bool bFacingUp, doub
     return MakeRectangleFace(face, plane, center, u, v);
 }
 
+//The corners of the rectangle [minX, maxX] x [minY, maxY] on the surface, counterclockwise seen from above, from the
+//first'th on.
+static std::vector<Vector3d> MakeSurfaceRectangle(double minX, double maxX, double minY, double maxY, std::size_t first = 0)
+{
+    std::vector<Vector3d> corners = {{minX, minY, 0}, {maxX, minY, 0}, {maxX, maxY, 0}, {minX, maxY, 0}};
+    std::rotate(corners.begin(), corners.begin() + static_cast<std::ptrdiff_t>(first), corners.end());
+
+    return corners;
+}
+
+//A turbulent face on the surface plane with the polygon, which must wind counterclockwise seen from above, facing up.
+static BSPTurbulentFace MakeUpFace(std::uint32_t face, std::vector<Vector3d> vertices)
+{
+    return {face, s_SurfacePlane, {0, 0, 1}, std::move(vertices)};
+}
+
+//A body whose shell is the given air faces on the surface plane, facing up out of it.
+static BSPWaterBodyShell MakeSurfaceShell(const std::vector<std::vector<Vector3d>>& airFaces)
+{
+    BSPWaterBodyShell shell;
+
+    for (const auto& vertices : airFaces)
+    {
+        BSPWaterBoundaryFace face{BSPWaterFaceKind::Air, s_SurfacePlane, {0, 0, 1}, vertices};
+        shell.faces.push_back(std::move(face));
+    }
+
+    return shell;
+}
+
 //The pool fixture's hull 0: air above the surface, water below it.
 static BSPPointHull MakePoolHull()
 {
@@ -118,7 +193,7 @@ static BSPPointHull MakePoolHull()
     hull.planes       = {{{0, 0, 1}, 0.0f, s_PlaneZ}};
     hull.nodes        = {{s_SurfacePlane, {GetBSPLeafChild(airLeaf), GetBSPLeafChild(waterLeaf)}}};
     hull.leafContents = {BSPContentsEmpty, BSPContentsWater};
-    hull.headNodes    = {0};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -127,16 +202,18 @@ static BSPPointHull MakePoolHull()
 //face in two.
 static BSPPointHull MakeSplitAirHull()
 {
-    const std::int32_t eastLeaf  = 0;
-    const std::int32_t westLeaf  = 1;
-    const std::int32_t waterLeaf = 2;
+    const std::int32_t  eastLeaf   = 0;
+    const std::int32_t  westLeaf   = 1;
+    const std::int32_t  waterLeaf  = 2;
+    const std::int32_t  airNode    = 1;
+    const std::uint32_t splitPlane = 1;
 
     BSPPointHull hull;
 
     hull.planes       = {{{0, 0, 1}, 0.0f, s_PlaneZ}, {{1, 0, 0}, 0.0f, s_PlaneX}};
-    hull.nodes        = {{s_SurfacePlane, {1, GetBSPLeafChild(waterLeaf)}}, {1, {GetBSPLeafChild(eastLeaf), GetBSPLeafChild(westLeaf)}}};
+    hull.nodes        = {{s_SurfacePlane, {airNode, GetBSPLeafChild(waterLeaf)}}, {splitPlane, {GetBSPLeafChild(eastLeaf), GetBSPLeafChild(westLeaf)}}};
     hull.leafContents = {BSPContentsEmpty, BSPContentsEmpty, BSPContentsWater};
-    hull.headNodes    = {0};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -147,13 +224,14 @@ static BSPPointHull MakeHalfPoolHull(std::int32_t east)
     const std::int32_t airLeaf   = 0;
     const std::int32_t eastLeaf  = 1;
     const std::int32_t waterLeaf = 2;
+    const std::int32_t belowNode = 1;
 
     BSPPointHull hull;
 
     hull.planes       = {{{0, 0, 1}, 0.0f, s_PlaneZ}, {{1, 0, 0}, 0.0f, s_PlaneX}};
-    hull.nodes        = {{s_SurfacePlane, {GetBSPLeafChild(airLeaf), 1}}, {s_HalfPoolWallPlane, {GetBSPLeafChild(eastLeaf), GetBSPLeafChild(waterLeaf)}}};
+    hull.nodes        = {{s_SurfacePlane, {GetBSPLeafChild(airLeaf), belowNode}}, {s_HalfPoolWallPlane, {GetBSPLeafChild(eastLeaf), GetBSPLeafChild(waterLeaf)}}};
     hull.leafContents = {BSPContentsEmpty, east, BSPContentsWater};
-    hull.headNodes    = {0};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -161,21 +239,25 @@ static BSPPointHull MakeHalfPoolHull(std::int32_t east)
 //The two pools fixture's hull 0.
 static BSPPointHull MakeTwoPoolsHull()
 {
-    const std::int32_t airLeaf   = 0;
-    const std::int32_t eastLeaf  = 1;
-    const std::int32_t solidLeaf = 2;
-    const std::int32_t westLeaf  = 3;
+    const std::int32_t  airLeaf       = 0;
+    const std::int32_t  eastLeaf      = 1;
+    const std::int32_t  solidLeaf     = 2;
+    const std::int32_t  westLeaf      = 3;
+    const std::int32_t  belowNode     = 1;
+    const std::int32_t  westNode      = 2;
+    const std::uint32_t eastWallPlane = 1;
+    const std::uint32_t westWallPlane = 2;
 
     BSPPointHull hull;
 
     hull.planes = {{{0, 0, 1}, 0.0f, s_PlaneZ}, {{1, 0, 0}, s_PoolGap, s_PlaneX}, {{1, 0, 0}, -s_PoolGap, s_PlaneX}};
     hull.nodes  = {
-        {s_SurfacePlane, {GetBSPLeafChild(airLeaf), 1}},
-        {1, {GetBSPLeafChild(eastLeaf), 2}},
-        {2, {GetBSPLeafChild(solidLeaf), GetBSPLeafChild(westLeaf)}},
+        {s_SurfacePlane, {GetBSPLeafChild(airLeaf), belowNode}},
+        {eastWallPlane, {GetBSPLeafChild(eastLeaf), westNode}},
+        {westWallPlane, {GetBSPLeafChild(solidLeaf), GetBSPLeafChild(westLeaf)}},
     };
     hull.leafContents = {BSPContentsEmpty, BSPContentsWater, BSPContentsSolid, BSPContentsWater};
-    hull.headNodes    = {0};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -213,7 +295,7 @@ static BSPPointHull MakeBothWaysHull()
     };
 
     hull.leafContents = {BSPContentsEmpty, BSPContentsWater, BSPContentsWater, BSPContentsWater, BSPContentsEmpty, BSPContentsWater};
-    hull.headNodes    = {0};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -230,9 +312,14 @@ constexpr std::uint32_t s_BoxBottomPlane = 5;
 
 static BSPPointHull MakeBoxHull()
 {
-    const std::int32_t airLeaf   = 0;
-    const std::int32_t brushLeaf = 1;
-    const auto         air       = GetBSPLeafChild(airLeaf);
+    const std::int32_t airLeaf    = 0;
+    const std::int32_t brushLeaf  = 1;
+    const std::int32_t westNode   = 1;
+    const std::int32_t northNode  = 2;
+    const std::int32_t southNode  = 3;
+    const std::int32_t topNode    = 4;
+    const std::int32_t bottomNode = 5;
+    const auto         air        = GetBSPLeafChild(airLeaf);
 
     BSPPointHull hull;
 
@@ -246,16 +333,53 @@ static BSPPointHull MakeBoxHull()
     };
 
     hull.nodes = {
-        {s_BoxEastPlane, {air, 1}},
-        {s_BoxWestPlane, {2, air}},
-        {s_BoxNorthPlane, {air, 3}},
-        {s_BoxSouthPlane, {4, air}},
-        {s_BoxTopPlane, {air, 5}},
+        {s_BoxEastPlane, {air, westNode}},
+        {s_BoxWestPlane, {northNode, air}},
+        {s_BoxNorthPlane, {air, southNode}},
+        {s_BoxSouthPlane, {topNode, air}},
+        {s_BoxTopPlane, {air, bottomNode}},
         {s_BoxBottomPlane, {GetBSPLeafChild(brushLeaf), air}},
     };
 
     hull.leafContents = {BSPContentsEmpty, BSPContentsSolid};
-    hull.headNodes    = {0, 0};
+    hull.headNodes    = {s_RootNode, s_RootNode};
+
+    return hull;
+}
+
+//The noisy apex fixture's hull 0: air above the surface; below it, the wedge's south arm, its north arm and its floor
+//each keep the water on their fronts and the solid behind.
+static BSPPointHull MakeNoisyApexHull()
+{
+    const std::int32_t  airLeaf       = 0;
+    const std::int32_t  solidLeaf     = 1;
+    const std::int32_t  waterLeaf     = 2;
+    const std::int32_t  southArmNode  = 1;
+    const std::int32_t  northArmNode  = 2;
+    const std::int32_t  floorNode     = 3;
+    const std::uint32_t southArmPlane = 1;
+    const std::uint32_t northArmPlane = 2;
+    const std::uint32_t floorPlane    = 3;
+    const auto          solid         = GetBSPLeafChild(solidLeaf);
+
+    BSPPointHull hull;
+
+    hull.planes = {
+        {{0, 0, 1}, 0.0f, s_PlaneZ},
+        {{1, 1, 0}, s_ApexX, s_PlaneAnyX},
+        {{1, -1, 0}, s_ApexX, s_PlaneAnyX},
+        {{s_ApexFloorTilt, 1, 1}, s_ApexFloorTilt * s_ApexX, s_PlaneAnyX},
+    };
+
+    hull.nodes = {
+        {s_SurfacePlane, {GetBSPLeafChild(airLeaf), southArmNode}},
+        {southArmPlane, {northArmNode, solid}},
+        {northArmPlane, {floorNode, solid}},
+        {floorPlane, {GetBSPLeafChild(waterLeaf), solid}},
+    };
+
+    hull.leafContents = {BSPContentsEmpty, BSPContentsSolid, BSPContentsWater};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -279,8 +403,7 @@ static std::vector<BSPTurbulentFace> MakeBoxFaces()
     };
 }
 
-//The both ways fixture's faces from the air off the surface plane, each facing out of the body: the water above the
-//surface against the air east of x = 0, and the water around the air pocket against it.
+//The both ways fixture's faces from the air off the surface plane, each facing out of the body.
 static std::vector<BSPTurbulentFace> MakeBothWaysSideFaces()
 {
     const double   floor  = s_BothWaysFloor;
@@ -293,10 +416,10 @@ static std::vector<BSPTurbulentFace> MakeBothWaysSideFaces()
     const Vector3d floorX{-column / 2.0, 0, 0};
 
     return {
-        MakeRectangleFace(s_BothWaysSideFace, s_BothWaysMiddlePlane, {0, 0, above}, acrossY, aboveZ),
-        MakeRectangleFace(s_BothWaysSideFace + 1, s_BothWaysMiddlePlane, {0, 0, pocket}, pocketZ, acrossY),
-        MakeRectangleFace(s_BothWaysSideFace + 2, s_BothWaysFloorPlane, {column / 2.0, 0, floor}, floorX, acrossY),
-        MakeRectangleFace(s_BothWaysSideFace + 3, s_BothWaysColumnPlane, {column, 0, pocket}, acrossY, pocketZ),
+        MakeRectangleFace(s_BothWaysAboveFace, s_BothWaysMiddlePlane, {0, 0, above}, acrossY, aboveZ),
+        MakeRectangleFace(s_BothWaysPocketFace, s_BothWaysMiddlePlane, {0, 0, pocket}, pocketZ, acrossY),
+        MakeRectangleFace(s_BothWaysFloorFace, s_BothWaysFloorPlane, {column / 2.0, 0, floor}, floorX, acrossY),
+        MakeRectangleFace(s_BothWaysColumnFace, s_BothWaysColumnPlane, {column, 0, pocket}, acrossY, pocketZ),
     };
 }
 
@@ -342,6 +465,15 @@ static SurfaceFixture MatchWorldSurfaces(const BSPPointHull& hull, const std::ve
     return MatchSurfaces(hull, FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs()), faces);
 }
 
+//Matches the faces with the shells within the default budget: each body has a surface.
+static std::vector<BSPWaterBodySurface> MatchShells(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPTurbulentFace>& faces)
+{
+    auto surfaces = MatchWaterSurfaces(shells, faces);
+    Require(surfaces.bWithinBudget && surfaces.bodies.size() == shells.size(), "the default budget matches every shell's surface");
+
+    return std::move(surfaces.bodies);
+}
+
 //Whether the surface matches: it has neither flag.
 static bool IsMatched(const BSPWaterBodySurface& surface)
 {
@@ -363,7 +495,8 @@ static bool HasFaces(const BSPWaterBodySurface& surface, const std::vector<BSPWa
     return true;
 }
 
-//The index of the body whose water contents is given; the fixtures that use it have one body of each.
+//The index of the body whose water contents is given, or the body count when none is; the fixtures that use it have
+//one body of each.
 static std::size_t FindBodyOfContents(const SurfaceFixture& fixture, std::int32_t contents)
 {
     for (std::size_t i = 0; i < fixture.bodies.size(); ++i)
@@ -373,6 +506,48 @@ static std::size_t FindBodyOfContents(const SurfaceFixture& fixture, std::int32_
     }
 
     return fixture.bodies.size();
+}
+
+//The shell's first air face, or null when it has none.
+static const BSPWaterBoundaryFace* FindAirFace(const BSPWaterBodyShell& shell)
+{
+    for (const auto& face : shell.faces)
+    {
+        if (face.kind == BSPWaterFaceKind::Air)
+            return &face;
+    }
+
+    return nullptr;
+}
+
+//Whether the polygon has vertices on both sides of x.
+static bool IsAcrossX(const std::vector<Vector3d>& polygon, double x)
+{
+    bool bWest = false;
+    bool bEast = false;
+
+    for (const auto& vertex : polygon)
+    {
+        bWest = bWest || vertex.x < x;
+        bEast = bEast || vertex.x > x;
+    }
+
+    return bWest && bEast;
+}
+
+//The index of the body with an air face across x, or the body count when none has one.
+static std::size_t FindBodyAcrossX(const SurfaceFixture& fixture, double x)
+{
+    for (std::size_t i = 0; i < fixture.shells.size(); ++i)
+    {
+        for (const auto& face : fixture.shells[i].faces)
+        {
+            if (face.kind == BSPWaterFaceKind::Air && IsAcrossX(face.vertices, x))
+                return i;
+        }
+    }
+
+    return fixture.shells.size();
 }
 
 //The surface's entry for the face, or null when it does not list it.
@@ -387,33 +562,21 @@ static const BSPWaterSurfaceFace* FindSurfaceFace(const BSPWaterBodySurface& sur
     return nullptr;
 }
 
-//The index of the body whose surface lists the face, or the body count when none does.
-static std::size_t FindBodyOfFace(const SurfaceFixture& fixture, std::uint32_t face)
-{
-    for (std::size_t i = 0; i < fixture.surfaces.bodies.size(); ++i)
-    {
-        if (FindSurfaceFace(fixture.surfaces.bodies[i], face))
-            return i;
-    }
-
-    return fixture.surfaces.bodies.size();
-}
-
 //A pool whose surface has a face from the air and its mirror from the water matches, the first facing out of the body
 //and the second into it. The shell's air face keeps the surface's plane, by which the faces are found.
 static void TestPoolSurface()
 {
     const auto fixture = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent), MakeSurfaceFace(s_SecondFace, false, -s_ModelExtent, s_ModelExtent)});
 
-    Require(fixture.surfaces.bWithinBudget && fixture.surfaces.bodies.size() == 1, "the pool is one body within the budget");
-    Require(fixture.shells.front().faces.size() == 1 && fixture.shells.front().faces.front().plane == s_SurfacePlane, "the pool's air face is on the surface's plane");
+    Require(fixture.surfaces.bodies.size() == s_OneBody, "the pool is one body");
+    Require(fixture.shells.front().faces.size() == s_OneFace && fixture.shells.front().faces.front().plane == s_SurfacePlane, "the pool's air face is on the surface's plane");
 
     const auto& surface = fixture.surfaces.bodies.front();
     Require(IsMatched(surface), "the faces cover the pool's surface and only it");
     Require(HasFaces(surface, {{s_FirstFace, true}, {s_SecondFace, false}}), "the face from the air faces out, its mirror in");
 }
 
-//Faces split where the air faces are not still cover them together.
+//Faces split elsewhere than the air faces still cover them together.
 static void TestSplitSurface()
 {
     const std::vector<BSPTurbulentFace> faces = {
@@ -425,7 +588,7 @@ static void TestSplitSurface()
 
     const auto fixture = MatchWorldSurfaces(MakeSplitAirHull(), faces);
 
-    Require(fixture.shells.size() == 1 && fixture.shells.front().faces.size() == 2, "the split air gives the pool two air faces");
+    Require(fixture.shells.size() == s_OneBody && fixture.shells.front().faces.size() == s_TwoAirFaces, "the split air gives the pool two air faces");
 
     const auto& surface = fixture.surfaces.bodies.front();
     Require(IsMatched(surface), "faces split elsewhere than the air faces cover them together");
@@ -481,12 +644,14 @@ static void TestTwoBodies()
 {
     const auto pools = MatchWorldSurfaces(MakeTwoPoolsHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, -s_PoolGap), MakeSurfaceFace(s_SecondFace, true, s_PoolGap, s_ModelExtent)});
 
-    Require(pools.surfaces.bodies.size() == 2, "the pools are two bodies");
-    Require(IsMatched(pools.surfaces.bodies[0]) && IsMatched(pools.surfaces.bodies[1]), "each pool's face covers it");
+    //Each pool's air face is across the middle of the pool, which tells the pools apart whatever their order.
+    const double poolMiddle = (s_ModelExtent + s_PoolGap) / 2.0;
+    const auto   westPool   = FindBodyAcrossX(pools, -poolMiddle);
+    const auto   eastPool   = FindBodyAcrossX(pools, poolMiddle);
 
-    const auto westBody = FindBodyOfFace(pools, s_FirstFace);
-    const auto eastBody = FindBodyOfFace(pools, s_SecondFace);
-    Require(westBody != eastBody && pools.surfaces.bodies[westBody].faces.size() == 1 && pools.surfaces.bodies[eastBody].faces.size() == 1, "each pool has only its own face");
+    Require(pools.surfaces.bodies.size() == s_TwoBodies && westPool < s_TwoBodies && eastPool < s_TwoBodies && westPool != eastPool, "the pools are two bodies");
+    Require(IsMatched(pools.surfaces.bodies[westPool]) && IsMatched(pools.surfaces.bodies[eastPool]), "each pool's face covers it");
+    Require(HasFaces(pools.surfaces.bodies[westPool], {{s_FirstFace, true}}) && HasFaces(pools.surfaces.bodies[eastPool], {{s_SecondFace, true}}), "each pool has only its own face");
 
     //Water and lava meet under the surface, so their air faces meet along x = 0 with no gap between: only the rule for
     //a face on two bodies tells that the face reaches past each.
@@ -494,7 +659,7 @@ static void TestTwoBodies()
     const auto water   = FindBodyOfContents(liquids, BSPContentsWater);
     const auto lava    = FindBodyOfContents(liquids, BSPContentsLava);
 
-    Require(liquids.surfaces.bodies.size() == 2 && water < 2 && lava < 2, "the water and the lava are two bodies");
+    Require(liquids.surfaces.bodies.size() == s_TwoBodies && water < s_TwoBodies && lava < s_TwoBodies, "the water and the lava are two bodies");
     Require(liquids.surfaces.bodies[water].bOverhanging && liquids.surfaces.bodies[lava].bOverhanging, "a face over both bodies overhangs both");
     Require(HasFaces(liquids.surfaces.bodies[water], {{s_FirstFace, true}}) && HasFaces(liquids.surfaces.bodies[lava], {{s_FirstFace, true}}), "the face is on both surfaces");
 
@@ -512,10 +677,10 @@ static void TestBothWaysSurface()
     faces.push_back(MakeSurfaceFace(s_FirstFace, true, 0, s_ModelExtent));
     faces.push_back(MakeSurfaceFace(s_SecondFace, false, s_BothWaysColumnX, 0));
 
-    const auto  matched = MatchWorldSurfaces(MakeBothWaysHull(), faces);
-    const auto& surface = matched.surfaces.bodies.front();
+    const auto matched = MatchWorldSurfaces(MakeBothWaysHull(), faces);
+    Require(matched.surfaces.bodies.size() == s_OneBody, "the water both ways of the surface is one body");
 
-    Require(matched.surfaces.bodies.size() == 1, "the water both ways of the surface is one body");
+    const auto& surface = matched.surfaces.bodies.front();
     Require(IsMatched(surface) && surface.faces.size() == faces.size(), "the faces from the air cover the body");
 
     const auto* pEast = FindSurfaceFace(surface, s_FirstFace);
@@ -548,6 +713,193 @@ static void TestSurfaceTolerance()
     Require(wideOverhang.surfaces.bodies.front().bOverhanging, "an overhang wider than the tolerance counts");
 }
 
+//Far from the origin the tolerance grows with the coordinates, as their float rounding does: a gap or an overhang
+//wider than BSPWaterLengthEpsilon is within it there.
+static void TestFarSurfaceTolerance()
+{
+    const double minX      = s_FarPoolX - s_ModelExtent;
+    const double maxX      = s_FarPoolX + s_ModelExtent;
+    const double tolerance = maxX * BSPWaterRoundingPerUnit;
+    const double narrow    = tolerance / 2.0;
+    const double wide      = tolerance * 2.0;
+    Require(narrow > BSPWaterLengthEpsilon, "half the far pool's tolerance is wider than the tolerance near the origin");
+
+    const auto shell = MakeSurfaceShell({MakeSurfaceRectangle(minX, maxX, -s_ModelExtent, s_ModelExtent)});
+
+    const auto narrowGap = MatchShells({shell}, {MakeUpFace(s_FirstFace, MakeSurfaceRectangle(minX, maxX - narrow, -s_ModelExtent, s_ModelExtent))});
+    Require(IsMatched(narrowGap.front()), "a gap narrower than the far tolerance is covered");
+
+    const auto wideGap = MatchShells({shell}, {MakeUpFace(s_FirstFace, MakeSurfaceRectangle(minX, maxX - wide, -s_ModelExtent, s_ModelExtent))});
+    Require(wideGap.front().bUncovered, "a gap wider than the far tolerance is uncovered");
+
+    const auto narrowOverhang = MatchShells({shell}, {MakeUpFace(s_FirstFace, MakeSurfaceRectangle(minX, maxX + narrow, -s_ModelExtent, s_ModelExtent))});
+    Require(IsMatched(narrowOverhang.front()), "an overhang narrower than the far tolerance does not count");
+
+    const auto wideOverhang = MatchShells({shell}, {MakeUpFace(s_FirstFace, MakeSurfaceRectangle(minX, maxX + wide, -s_ModelExtent, s_ModelExtent))});
+    Require(wideOverhang.front().bOverhanging, "an overhang wider than the far tolerance counts");
+}
+
+//A gap wider than the tolerance stays uncovered however the faces beside it split it into strips each narrower than
+//the tolerance, and a narrower gap stays covered: the gap runs along the air face's east edge, s_SplitGap wide beside
+//the south face and s_SplitStrip beside the north one. Every rotation of the faces' vertices and both orders of the
+//faces cut it differently.
+static void TestSplitGap()
+{
+    const auto shell = MakeSurfaceShell({MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent, -s_ModelExtent, s_ModelExtent)});
+
+    for (std::size_t northFirst = 0; northFirst < s_RectangleVertices; ++northFirst)
+    {
+        for (std::size_t southFirst = 0; southFirst < s_RectangleVertices; ++southFirst)
+        {
+            const auto north       = MakeUpFace(s_FirstFace, MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent - s_SplitStrip, 0, s_ModelExtent, northFirst));
+            const auto wideSouth   = MakeUpFace(s_SecondFace, MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent - s_SplitGap, -s_ModelExtent, 0, southFirst));
+            const auto narrowSouth = MakeUpFace(s_SecondFace, MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent - s_SplitStrip, -s_ModelExtent, 0, southFirst));
+
+            Require(MatchShells({shell}, {north, wideSouth}).front().bUncovered && MatchShells({shell}, {wideSouth, north}).front().bUncovered, "a gap wider than the tolerance is uncovered however it is split");
+            Require(IsMatched(MatchShells({shell}, {north, narrowSouth}).front()) && IsMatched(MatchShells({shell}, {narrowSouth, north}).front()), "a gap narrower than the tolerance is covered however it is split");
+        }
+    }
+}
+
+//Likewise an overhang wider than the tolerance counts however the air faces under the face split it, and a narrower
+//one does not: the face reaches s_SplitGap past the south air face and s_SplitStrip past the north one.
+static void TestSplitOverhang()
+{
+    const auto wideFace   = MakeUpFace(s_FirstFace, MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent + s_SplitGap, -s_ModelExtent, s_ModelExtent));
+    const auto narrowFace = MakeUpFace(s_FirstFace, MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent + s_SplitStrip, -s_ModelExtent, s_ModelExtent));
+
+    for (std::size_t northFirst = 0; northFirst < s_RectangleVertices; ++northFirst)
+    {
+        for (std::size_t southFirst = 0; southFirst < s_RectangleVertices; ++southFirst)
+        {
+            const auto north = MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent + s_SplitStrip, 0, s_ModelExtent, northFirst);
+            const auto south = MakeSurfaceRectangle(-s_ModelExtent, s_ModelExtent, -s_ModelExtent, 0, southFirst);
+
+            for (const auto& shell : {MakeSurfaceShell({north, south}), MakeSurfaceShell({south, north})})
+            {
+                const auto wide = MatchShells({shell}, {wideFace});
+                Require(wide.front().bOverhanging && !wide.front().bUncovered, "an overhang wider than the tolerance counts however it is split");
+                Require(IsMatched(MatchShells({shell}, {narrowFace}).front()), "an overhang narrower than the tolerance does not count however it is split");
+            }
+        }
+    }
+}
+
+//An air face is covered only by the faces its body takes: faces that each overlap a thin air face by less than the
+//tolerance do not lie on it, so they neither cover it nor are on its surface. A face the body takes over its other air
+//face covers the thin one beside it, up to a gap narrower than the tolerance.
+static void TestThinAirFace()
+{
+    const auto thin = MakeSurfaceRectangle(0, s_SplitGap, -s_ModelExtent, s_ModelExtent);
+    const auto west = MakeUpFace(s_FirstFace, MakeSurfaceRectangle(-s_ModelExtent, s_SplitStrip, -s_ModelExtent, s_ModelExtent));
+    const auto east = MakeUpFace(s_SecondFace, MakeSurfaceRectangle(s_SplitStrip, s_ModelExtent, -s_ModelExtent, s_ModelExtent));
+
+    const auto alone = MatchShells({MakeSurfaceShell({thin})}, {west, east});
+    Require(alone.front().bUncovered && alone.front().faces.empty(), "faces that only touch a thin air face neither cover it nor lie on it");
+
+    const auto wide   = MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, s_ModelExtent);
+    const auto joined = MatchShells({MakeSurfaceShell({wide, thin})}, {west});
+    Require(IsMatched(joined.front()) && HasFaces(joined.front(), {{s_FirstFace, true}}), "a face the body takes covers its thin air face too");
+}
+
+//Only the body's own air faces bound a face on it: a face that reaches past its body over a strip as wide as the
+//tolerance, short of the next body's air face, overhangs, though that air face moved out by half the tolerance would
+//cover what is past its own.
+static void TestReachPastStrip()
+{
+    const auto water = MakeSurfaceShell({MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, s_ModelExtent)});
+    const auto next  = MakeSurfaceShell({MakeSurfaceRectangle(BSPWaterLengthEpsilon, s_ModelExtent, -s_ModelExtent, s_ModelExtent)});
+    const auto face  = MakeUpFace(s_FirstFace, MakeSurfaceRectangle(-s_ModelExtent, s_SplitGap, -s_ModelExtent, s_ModelExtent));
+
+    const auto bodies = MatchShells({water, next}, {face});
+    Require(bodies.front().bOverhanging && HasFaces(bodies.front(), {{s_FirstFace, true}}), "a face that reaches over the strip past its body overhangs it");
+    Require(bodies.back().faces.empty(), "the face does not lie on the next body");
+}
+
+//A triangle covers only itself, and a triangular air face takes only what is over it: the halves of a square either
+//side of its diagonal cover the pool's square air face together, not alone, and a square over a triangular air face
+//reaches past it.
+static void TestTriangleSurface()
+{
+    const Vector3d southWest{-s_ModelExtent, -s_ModelExtent, 0};
+    const Vector3d southEast{s_ModelExtent, -s_ModelExtent, 0};
+    const Vector3d northEast{s_ModelExtent, s_ModelExtent, 0};
+    const Vector3d northWest{-s_ModelExtent, s_ModelExtent, 0};
+
+    const auto eastHalf = MakeUpFace(s_FirstFace, {southWest, southEast, northEast});
+    const auto westHalf = MakeUpFace(s_SecondFace, {southWest, northEast, northWest});
+
+    const auto halves = MatchWorldSurfaces(MakePoolHull(), {eastHalf, westHalf});
+    Require(IsMatched(halves.surfaces.bodies.front()), "the two halves of a square cover the pool");
+
+    const auto half = MatchWorldSurfaces(MakePoolHull(), {eastHalf});
+    Require(half.surfaces.bodies.front().bUncovered, "half a square leaves the pool uncovered");
+
+    const auto triangle = MakeSurfaceShell({eastHalf.vertices});
+    const auto square   = MakeUpFace(s_FirstFace, {southWest, southEast, northEast, northWest});
+    Require(IsMatched(MatchShells({triangle}, {eastHalf}).front()), "a triangle covers a triangular air face");
+    Require(MatchShells({triangle}, {square}).front().bOverhanging, "a square over a triangular air face reaches past it");
+}
+
+//A gap or an overhang exactly as wide as the tolerance does not count, whatever the rounding of slanted edges leaves
+//where the faces' moved edges meet: a square air face, and a face over it with one side moved in, or out, by the
+//tolerance, at every turn.
+static void TestToleranceBoundary()
+{
+    const double quarterTurn = std::acos(0.0);
+    const double halfWidth   = s_ModelExtent / 2.0;
+
+    for (std::size_t turn = 0; turn < s_BoundaryTurns; ++turn)
+    {
+        const double   angle = quarterTurn * static_cast<double>(turn) / static_cast<double>(s_BoundaryTurns);
+        const Vector3d across{std::cos(angle), std::sin(angle), 0};
+        const Vector3d u = across * halfWidth;
+        const Vector3d v{-u.y, u.x, 0};
+        const Vector3d moved = across * BSPWaterLengthEpsilon;
+
+        const auto shell     = MakeSurfaceShell({{u * -1.0 - v, u - v, u + v, u * -1.0 + v}});
+        const auto gapFace   = MakeUpFace(s_FirstFace, {u * -1.0 - v, u - moved - v, u - moved + v, u * -1.0 + v});
+        const auto reachFace = MakeUpFace(s_FirstFace, {u * -1.0 - v, u + moved - v, u + moved + v, u * -1.0 + v});
+
+        Require(IsMatched(MatchShells({shell}, {gapFace}).front()), "a gap as wide as the tolerance does not count");
+        Require(IsMatched(MatchShells({shell}, {reachFace}).front()), "an overhang as wide as the tolerance does not count");
+    }
+}
+
+//Clipping the surface by three planes through one point leaves the air face's corner there as vertices a few rounding
+//steps apart, whose edge can point any way. A face over the wedge, its corner exact, still covers it and only it.
+static void TestNoisyApexSurface()
+{
+    const double reach = s_ModelExtent - s_ApexX;
+    const auto   wedge = MakeUpFace(s_FirstFace, {{s_ApexX, 0, 0}, {s_ModelExtent, -reach, 0}, {s_ModelExtent, reach, 0}});
+
+    const auto fixture = MatchWorldSurfaces(MakeNoisyApexHull(), {wedge});
+    Require(fixture.surfaces.bodies.size() == s_OneBody, "the wedge is one body");
+
+    const auto* pAirFace = FindAirFace(fixture.shells.front());
+    Require(pAirFace && pAirFace->vertices.size() > wedge.vertices.size(), "clipping leaves the apex as two vertices");
+
+    const auto& surface = fixture.surfaces.bodies.front();
+    Require(IsMatched(surface) && HasFaces(surface, {{s_FirstFace, true}}), "a face over the wedge covers it and only it");
+}
+
+//A compile tool adds a vertex on a face's edge where another face's corner meets it, and rounds it to float, which can
+//dip it into the face: far from the origin, the edge from the face's corner to it then points away from the rest of
+//the edge by more than the tolerance at the edge's other end. The face still covers its air face.
+static void TestRoundedVertexSurface()
+{
+    const double northEndY = s_FarEdgeY + s_FarEdgeRise;
+    const double exactY    = s_FarEdgeY + s_FarEdgeRise * s_TJunctionX / s_FarEdgeX;
+    const double roundedY  = static_cast<float>(exactY);
+    Require(roundedY < exactY, "the added vertex rounds into the face");
+
+    const std::vector<Vector3d> air  = {{0, 0, 0}, {s_FarEdgeX, 0, 0}, {s_FarEdgeX, northEndY, 0}, {0, s_FarEdgeY, 0}};
+    const std::vector<Vector3d> face = {{0, 0, 0}, {s_FarEdgeX, 0, 0}, {s_FarEdgeX, northEndY, 0}, {s_TJunctionX, roundedY, 0}, {0, s_FarEdgeY, 0}};
+
+    const auto bodies = MatchShells({MakeSurfaceShell({air})}, {MakeUpFace(s_FirstFace, face)});
+    Require(IsMatched(bodies.front()) && HasFaces(bodies.front(), {{s_FirstFace, true}}), "a face with a rounded vertex on its edge covers its air face");
+}
+
 //A face without area covers nothing and is on no surface.
 static void TestFaceWithoutArea()
 {
@@ -569,7 +921,7 @@ static void TestBrushWaterSurface()
     auto       faces = MakeBoxFaces();
 
     const auto box = MatchSurfaces(hull, water, faces);
-    Require(box.shells.size() == 1 && box.shells.front().faces.size() == BSPBoxPlanes, "the box has an air face on each side");
+    Require(box.shells.size() == s_OneBody && box.shells.front().faces.size() == BSPBoxPlanes, "the box has an air face on each side");
 
     for (const auto& face : box.shells.front().faces)
     {
@@ -588,27 +940,47 @@ static void TestBrushWaterSurface()
     Require(open.surfaces.bodies.front().bUncovered, "a side without a turbulent face is uncovered");
 }
 
-//The vertices of a square face. A pool whose face from the air is exactly its air face takes, as work: the air face's
-//edge planes; the face's area and edge planes; clipping the face by each of the air face's edges and measuring the
-//overlap; and cutting each of the two out of the other, two clips per edge, with nothing left beyond an edge to
-//measure. The matching holds one square at a time; a face over the middle of the surface leaves a piece beyond each of
-//its sides across the surface, two squares held at once, whose areas are measured.
-constexpr std::uint64_t s_SquareVertices   = 4;
+//How often the matching clips a piece it cuts by an edge: once for each side.
 constexpr std::uint64_t s_TestClipsPerEdge = 2;
 
+//The work and the held vertices of matching a pool whose face from the air is exactly its air face, both squares:
+//- indexing the air face: its edge planes, each tested against every vertex, and a measure of its coordinates;
+//- indexing the face: its area, its edge planes and a measure of its coordinates;
+//- placing the face: its inner polygon, by a clip per edge and a measure; its overlap with the air face's inner one,
+//  likewise; and cutting the air face out of it, two clips per edge, with nothing left beyond an edge to measure;
+//- checking the coverage: the air face's inner polygon, and cutting the face out of it.
+//The matching holds both squares' edge planes, and one inner polygon and its copy at a time. A face over the middle of
+//the surface leaves a piece beyond each of its sides across the surface, measured and held at once in place of the
+//copy. A face on a plane without air faces costs nothing, and a face without area only the measure of its area.
 static void TestSurfaceWork()
 {
-    const std::uint64_t indexWork   = s_SquareVertices + 2 * s_SquareVertices;
-    const std::uint64_t overlapWork = s_SquareVertices * s_SquareVertices + s_SquareVertices;
-    const std::uint64_t cutWork     = s_SquareVertices * s_TestClipsPerEdge * s_SquareVertices;
+    const std::uint64_t vertices     = s_RectangleVertices;
+    const std::uint64_t indexWork    = vertices * vertices + vertices;
+    const std::uint64_t areaWork     = vertices;
+    const std::uint64_t clipWork     = vertices * vertices + vertices;
+    const std::uint64_t cutWork      = vertices * s_TestClipsPerEdge * vertices;
+    const std::uint64_t placeWork    = clipWork + clipWork + cutWork;
+    const std::uint64_t coverageWork = clipWork + cutWork;
+    const std::size_t   edgeVertices = s_RectangleVertices + s_RectangleVertices;
 
     const auto exact = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent)});
-    Require(exact.surfaces.work == indexWork + overlapWork + 2 * cutWork, "indexing, overlapping and cutting the two squares is the work");
-    Require(exact.surfaces.peakHeldVertices == s_SquareVertices, "one square is held at a time");
+    Require(exact.surfaces.work == indexWork + areaWork + indexWork + placeWork + coverageWork, "indexing, placing and checking the two squares is the work");
+    Require(exact.surfaces.peakHeldVertices == edgeVertices + s_RectangleVertices + s_RectangleVertices, "the edge planes, an inner polygon and its copy are held");
+
+    const auto other = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent), MakeSurfaceFace(s_SecondFace, true, -s_ModelExtent, s_ModelExtent, s_OtherPlane)});
+    Require(other.surfaces.work == exact.surfaces.work && other.surfaces.peakHeldVertices == exact.surfaces.peakHeldVertices, "a face on a plane without air faces costs nothing");
+
+    const BSPTurbulentFace line{s_SecondFace, s_SurfacePlane, {0, 0, 1}, {{-s_ModelExtent, 0, 0}, {0, 0, 0}, {s_ModelExtent, 0, 0}}};
+    const auto             lined = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent), line});
+    Require(lined.surfaces.work == exact.surfaces.work + line.vertices.size() && lined.surfaces.peakHeldVertices == exact.surfaces.peakHeldVertices, "a face without area costs only the measure of its area");
+
+    const auto split = MatchWorldSurfaces(MakeSplitAirHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent)});
+    Require(split.surfaces.peakHeldVertices == exact.surfaces.peakHeldVertices + s_RectangleVertices, "a second air face adds its edge planes, and the inner polygon of each is released before the next");
 
     const auto middle = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_StraddleHalfWidth, s_StraddleHalfWidth)});
-    Require(middle.surfaces.bodies.front().bUncovered && middle.surfaces.peakHeldVertices == 2 * s_SquareVertices, "the pieces left beyond a face are held");
-    Require(middle.surfaces.work == exact.surfaces.work + 2 * s_SquareVertices, "measuring the two pieces left beyond the face is work");
+    Require(middle.surfaces.bodies.front().bUncovered, "a face over the middle leaves the surface uncovered");
+    Require(middle.surfaces.peakHeldVertices == exact.surfaces.peakHeldVertices + s_RectangleVertices, "the pieces left beyond a face are held");
+    Require(middle.surfaces.work == exact.surfaces.work + s_RectangleVertices + s_RectangleVertices, "measuring the two pieces left beyond the face is work");
 }
 
 //The budget bounds the matching's work and held vertices, each to the unit.
@@ -648,6 +1020,15 @@ int main()
     TestTwoBodies();
     TestBothWaysSurface();
     TestSurfaceTolerance();
+    TestFarSurfaceTolerance();
+    TestSplitGap();
+    TestSplitOverhang();
+    TestThinAirFace();
+    TestReachPastStrip();
+    TestTriangleSurface();
+    TestToleranceBoundary();
+    TestNoisyApexSurface();
+    TestRoundedVertexSurface();
     TestFaceWithoutArea();
     TestBrushWaterSurface();
     TestSurfaceWork();

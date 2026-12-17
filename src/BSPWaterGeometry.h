@@ -8,6 +8,7 @@
 #    include "BSPFileReader.h"
 #    include "Vector3d.h"
 
+#    include <algorithm>
 #    include <array>
 #    include <cmath>
 #    include <cstddef>
@@ -169,7 +170,7 @@ inline std::array<BSPWaterPlane, BSPBoxPlanes> MakeBoxPlanes(const Vector3d& min
 //The winding vector of the planar polygon: its normal on the side its vertices turn counterclockwise around, twice its
 //area long. A fan from the first vertex keeps the cross products small, so their sum does not cancel for polygons far
 //from the origin.
-inline Vector3d GetPolygonWinding(const std::vector<Vector3d>& polygon)
+inline Vector3d PolygonWinding(const std::vector<Vector3d>& polygon)
 {
     Vector3d sum{};
 
@@ -187,7 +188,7 @@ inline Vector3d GetPolygonWinding(const std::vector<Vector3d>& polygon)
 //The area of the planar polygon.
 inline double PolygonArea(const std::vector<Vector3d>& polygon)
 {
-    return Length(GetPolygonWinding(polygon)) * 0.5;
+    return Length(PolygonWinding(polygon)) * 0.5;
 }
 
 //Half the perimeter of the polygon. For a convex polygon it is between its diameter and pi / 2 times it.
@@ -201,13 +202,19 @@ inline double PolygonHalfPerimeter(const std::vector<Vector3d>& polygon)
     return perimeter * 0.5;
 }
 
-//Whether the planar convex polygon is wider than BSPWaterLengthEpsilon, by its area over half its perimeter, which is
-//between 1 / pi of its width and its width (its area is between half its width times its diameter and the whole of
-//that): a sliver the clipping's noise cuts along an edge, or the boundary of two cells that only touch at a vertex or
-//along an edge, has no area. The measure takes time linear in the vertices.
+//Whether the planar convex polygon is wider than width, by its area over half its perimeter, which is between 1 / pi of
+//its width and its width (its area is between half its width times its diameter and the whole of that). The measure
+//takes time linear in the vertices.
+inline bool IsPolygonWiderThan(const std::vector<Vector3d>& polygon, double width)
+{
+    return PolygonArea(polygon) > width * PolygonHalfPerimeter(polygon);
+}
+
+//Whether the planar convex polygon is wider than BSPWaterLengthEpsilon (IsPolygonWiderThan): a sliver the clipping's
+//noise cuts along an edge, or the boundary of two cells that only touch at a vertex or along an edge, has no area.
 inline bool HasPolygonArea(const std::vector<Vector3d>& polygon)
 {
-    return PolygonArea(polygon) > BSPWaterLengthEpsilon * PolygonHalfPerimeter(polygon);
+    return IsPolygonWiderThan(polygon, BSPWaterLengthEpsilon);
 }
 
 //Whether every vertex of the polygon lies within BSPWaterLengthEpsilon of the plane. No polygon lies on a plane without
@@ -226,13 +233,15 @@ inline bool IsPolygonOnPlane(const std::vector<Vector3d>& polygon, const BSPWate
     return true;
 }
 
-//The planes through the edges of the planar convex polygon, square to it, their fronts toward its inside: a point of
-//its plane is in the polygon when it is in front of every one (distance >= 0, as ClipPolygonByPlane keeps a front).
-//Clipping a polygon of the same plane by all of them keeps its overlap with this one. An edge between repeated vertices
-//has no plane. The polygon must have area (HasPolygonArea), which gives its winding a direction.
+//The planes along the edges of the planar convex polygon, square to it, their fronts toward its inside: a point of its
+//plane is in the polygon when it is in front of every one (distance >= 0, as ClipPolygonByPlane keeps a front).
+//Clipping a polygon of the same plane by all of them keeps its overlap with this one. Every vertex is in front of every
+//plane, even where rounding has made the polygon not quite convex. An edge between repeated vertices has no plane. The
+//polygon must have area (HasPolygonArea), which gives its winding a direction. Making each plane tests it against
+//every vertex.
 inline std::vector<BSPWaterPlane> MakePolygonEdgePlanes(const std::vector<Vector3d>& polygon)
 {
-    const auto winding = GetPolygonWinding(polygon);
+    const auto winding = PolygonWinding(polygon);
 
     std::vector<BSPWaterPlane> planes;
     planes.reserve(polygon.size());
@@ -250,10 +259,32 @@ inline std::vector<BSPWaterPlane> MakePolygonEdgePlanes(const std::vector<Vector
             continue;
 
         const auto normal = inward * (1.0 / length);
-        planes.push_back(MakeUnitPlane(normal, Dot(normal, start)));
+
+        //The plane goes through the vertex farthest behind the edge's line, which is the edge's start unless rounding
+        //bent the polygon there: an edge between vertices a few rounding steps apart, where clipping cut planes
+        //through one point, can point any way, and a vertex a compile tool added on a long edge and rounded to float
+        //can dip into the polygon. The edge's own line would then cut off part of the polygon; this one only bounds
+        //it on that side, and the other edges' planes still bound it everywhere.
+        double dist = Dot(normal, start);
+
+        for (const auto& vertex : polygon)
+            dist = std::min(dist, Dot(normal, vertex));
+
+        planes.push_back(MakeUnitPlane(normal, dist));
     }
 
     return planes;
+}
+
+//The plane moved along its normal by distance units: a positive distance moves it into its front, which shrinks the
+//front, and a negative one out of it. The plane must have a normal.
+inline BSPWaterPlane MovePlane(const BSPWaterPlane& plane, double distance)
+{
+    auto moved = plane;
+    moved.dist += distance;
+    moved.rawDist += distance / plane.rawScale;
+
+    return moved;
 }
 
 //A square on the plane, centered on the projection of center onto it and large enough to contain the plane's

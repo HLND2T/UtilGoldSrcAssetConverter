@@ -242,8 +242,9 @@ private:
             return true;
 
         const BSPWaterCellFace cellFace{cellIndex, halfSpace.plane, GetKeptNormal(halfSpace) * -1.0};
+        BSPWaterSplitPiece     first{std::move(face), node, GetHalfSpaceSibling(halfSpace)};
 
-        return SplitFace(cellFace, {std::move(face), node, GetHalfSpaceSibling(halfSpace)});
+        return SplitFace(cellFace, std::move(first));
     }
 
     //Holds a piece of a split and pushes it on the stack, or drops it when it has too few vertices for area. False when
@@ -279,7 +280,8 @@ private:
         const auto leaf      = static_cast<std::uint32_t>(GetBSPChildLeaf(child));
         const auto otherCell = m_SlotCells[piece.node * BSPNodeChildren + piece.side];
 
-        m_Fragments.push_back({cellFace.cell, otherCell, leaf, cellFace.plane, cellFace.outward, std::move(piece.polygon)});
+        BSPWaterFragment fragment{cellFace.cell, otherCell, leaf, cellFace.plane, cellFace.outward, std::move(piece.polygon)};
+        m_Fragments.push_back(std::move(fragment));
 
         return true;
     }
