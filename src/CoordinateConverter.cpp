@@ -30,6 +30,13 @@ Quaternion InvertRotation(const Quaternion& rotation)
     return {PositiveZero(-rotation.x), PositiveZero(-rotation.y), PositiveZero(-rotation.z), rotation.w};
 }
 
+Quaternion NormalizeRotation(const Quaternion& rotation)
+{
+    const auto length = std::sqrt(rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w);
+
+    return {PositiveZero(rotation.x / length), PositiveZero(rotation.y / length), PositiveZero(rotation.z / length), PositiveZero(rotation.w / length)};
+}
+
 Quaternion MakeAxisRotation(double angle, double axisX, double axisY, double axisZ)
 {
     const auto halfAngle = angle * s_Pi / s_HalfTurn * s_Half;

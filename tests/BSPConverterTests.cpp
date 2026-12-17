@@ -2015,6 +2015,30 @@ static Vec3 ExpectedSkyDirection(double pitch, double yaw)
     return {goldSrcForward.x, goldSrcForward.z, -goldSrcForward.y};
 }
 
+//Whether a node's rotation, if it has one, is valid glTF: four components in [-1, 1] of unit length (the validator's
+//VALUE_NOT_IN_RANGE and ROTATION_NON_UNIT).
+static bool IsValidRotation(const json& node)
+{
+    constexpr std::size_t s_RotationComponents = 4;
+
+    if (!node.contains("rotation"))
+        return true;
+
+    double lengthSquared = 0;
+
+    for (const auto& component : node["rotation"])
+    {
+        const auto value = component.get<double>();
+
+        if (value < -1 || value > 1)
+            return false;
+
+        lengthSquared += value * value;
+    }
+
+    return node["rotation"].size() == s_RotationComponents && std::abs(std::sqrt(lengthSquared) - 1) <= s_UnitTolerance;
+}
+
 //The default lux per "_light" brightness unit of the environment light.
 constexpr float s_DefaultEnvironmentLightScale = 0.2f;
 
@@ -2092,6 +2116,7 @@ static void TestEnvironmentLight()
         {"\"angles\" \"-30 90 0\"\n", -30, 90},
         {"\"angles\" \"-30 90 15\"\n\"pitch\" \"-75\"\n", -75, 90},
         {"\"pitch\" \"-45\"\n\"angles\" \"-20 180 0\"\n", -20, 180},
+        {"\"pitch\" \"-90\"\n", -90, 0},
         {"", 0, 0}};
 
     for (const auto& test : directions)
@@ -2100,6 +2125,7 @@ static void TestEnvironmentLight()
         const auto    document = ConvertAndParse(MakeBSPWithEntities(MakeEnvironmentEntity(test.fields)), {}, run);
         const auto    node     = EnvironmentLightNode(document, s_AppendedEntity);
         Require(Near(ExpectedSkyDirection(test.pitch, test.yaw), LightDirection(document, node), s_UnitTolerance), "the light shines along the sky vector of the light angles, cancelling the entity rotation");
+        Require(IsValidRotation(document.gltf["nodes"][node]), "the light's rotation is a unit quaternion with components in [-1, 1], as glTF requires");
         Require(!HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue) && !HasDiagnostic(run.result, DiagnosticCode::DuplicateEnvironmentLight), "valid light_environment keys cause no warning");
         Require(run.result.statistics.entityCount == baselineRun.result.statistics.entityCount + 1 && run.result.statistics.pointEntityNodeCount == baselineRun.result.statistics.pointEntityNodeCount + 1, "the light child does not change entity statistics");
     }

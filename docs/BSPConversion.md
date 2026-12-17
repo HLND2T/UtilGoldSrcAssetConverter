@@ -173,7 +173,7 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 26 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 27 and the
 extras schema is 6. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
@@ -190,7 +190,8 @@ in (0, 1] and its distance above 0 (see "Materials and textures"). `UtilGoldSrcA
 `WaterVolumeDegraded` diagnostic and the water volume counts of `ConversionStatistics` (see "Water volumes") and leaves
 the conversion's output and versions as they are. ConverterVersion 27 and extras schema 7 export the water volumes:
 their materials with `KHR_materials_volume`, their surfaces and shells, and the models' `waterVolumes` (see "Water
-volumes").
+volumes"). ConverterVersion 28 normalizes the rotation of the environment light's child node, which rounding left with w
+over 1 for a light straight down (pitch -90), out of glTF's range; that light now has no rotation.
 
 ## Environment light
 

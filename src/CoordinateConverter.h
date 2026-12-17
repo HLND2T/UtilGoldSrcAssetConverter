@@ -26,6 +26,11 @@ Quaternion MultiplyQuaternions(const Quaternion& a, const Quaternion& b);
 //The inverse of a unit quaternion, its conjugate.
 Quaternion InvertRotation(const Quaternion& rotation);
 
+//The rotation divided by its length. Products of rotations drift from unit length by rounding: two that cancel can
+//leave w = 1.0000000000000002, out of glTF's [-1, 1]; scaled to unit length, no component exceeds 1, and such a product
+//is the identity exactly.
+Quaternion NormalizeRotation(const Quaternion& rotation);
+
 //Rotation by angle degrees counterclockwise about a unit axis, as glRotatef.
 Quaternion MakeAxisRotation(double angle, double axisX, double axisY, double axisZ);
 
