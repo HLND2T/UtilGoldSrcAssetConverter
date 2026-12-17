@@ -732,7 +732,7 @@ HullSampleResult CShadowProxyBuilder::SampleHull(const ShadowGroupPrimitive& pri
         {
             sample.position = center + patch.normal * (-patch.thickness * depth);
 
-            if (!GetShadowProxyHullContents(*m_pHull, model, TransformPoint(primitive.groupToModel, sample.position), sample.contents))
+            if (!GetPointHullContents(*m_pHull, model, TransformPoint(primitive.groupToModel, sample.position), sample.contents))
                 return HullSampleResult::Unchecked;
 
             if (sample.contents != BSPContentsSolid)

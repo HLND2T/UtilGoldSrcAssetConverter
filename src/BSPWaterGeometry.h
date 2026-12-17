@@ -1,0 +1,250 @@
+#if !defined(BSP_WATER_GEOMETRY_H)
+#    define BSP_WATER_GEOMETRY_H
+
+#    ifdef _WIN32
+#        pragma once
+#    endif
+
+#    include "BSPFileReader.h"
+#    include "Vector3d.h"
+
+#    include <array>
+#    include <cmath>
+#    include <cstddef>
+#    include <utility>
+#    include <vector>
+
+//Plane and convex polygon geometry of the water volume generator, in double precision.
+namespace GoldSrcAssetConverter
+{
+//The length, in GoldSrc units, below which the generator treats geometry as the noise of its arithmetic: a polygon no
+//wider has no area, and a polygon no farther from a plane lies on it. GoldSrc coordinates are absolute (up to 131072
+//units on Sven Co-op maps), and the compile tools' own plane epsilon is far coarser, so a fixed length separates the
+//clipping's noise, which near-parallel planes far from the origin amplify, from real geometry.
+constexpr double BSPWaterLengthEpsilon = 1.0 / 1024.0;
+
+//The fewest vertices of a polygon with area.
+constexpr std::size_t BSPMinPolygonVertices = 3;
+
+//The planes of a box, one per side.
+constexpr std::size_t BSPBoxPlanes = 6;
+
+//A plane as GoldSrc tests points against it. normal and dist give it with a unit normal (or none), which places it and
+//its faces; rawNormal and rawDist are the coefficients a point's distance is evaluated with, exactly as stored, and
+//rawScale turns that distance into units. Evaluating the stored coefficients, rather than the rounded unit ones, keeps
+//a point the stored plane passes through at distance 0.
+struct BSPWaterPlane
+{
+    Vector3d normal{};
+    double   dist{};
+    Vector3d rawNormal{};
+    double   rawDist{};
+    double   rawScale{1.0};
+};
+
+//A plane whose normal has unit length (or is zero), evaluated as it is.
+inline BSPWaterPlane MakeUnitPlane(const Vector3d& normal, double dist)
+{
+    return {normal, dist, normal, dist, 1.0};
+}
+
+//The plane GoldSrc tests points against for a BSP plane: an axial plane (type 0 to 2) by its axis, whatever its stored
+//normal, as SV_HullPointContents and GetPointHullContents do; another by its stored normal, scaled to unit length with
+//its distance, which keeps every point's side. A plane whose stored normal has no length keeps a zero normal and its
+//distance: every point is then on the same side of it, as for the engine.
+inline BSPWaterPlane MakeWaterPlane(const BSPRawPlane& raw)
+{
+    const bool bAxial = raw.type >= 0 && raw.type < BSPAxialPlaneTypes;
+
+    if (bAxial)
+    {
+        double axis[BSPAxialPlaneTypes] = {};
+        axis[raw.type]                  = 1.0;
+
+        return MakeUnitPlane({axis[0], axis[1], axis[2]}, static_cast<double>(raw.dist));
+    }
+
+    const Vector3d normal{raw.normal.x, raw.normal.y, raw.normal.z};
+    const double   length = Length(normal);
+
+    if (!std::isfinite(length) || length <= 0)
+        return MakeUnitPlane({}, static_cast<double>(raw.dist));
+
+    const double scale = 1.0 / length;
+
+    return {normal * scale, raw.dist * scale, normal, static_cast<double>(raw.dist), scale};
+}
+
+//Whether the plane has a normal, and so is a surface: a plane without one puts every point on the same side.
+inline bool HasPlaneNormal(const BSPWaterPlane& plane)
+{
+    return Dot(plane.normal, plane.normal) > 0;
+}
+
+//The rounded sum of a and b, and in error the rounding it leaves out (Knuth's TwoSum): the sum plus the error is a + b
+//exactly.
+inline double AddWithError(double a, double b, double& error)
+{
+    const double sum      = a + b;
+    const double bRounded = sum - a;
+    error                 = (a - (sum - bRounded)) + (b - bRounded);
+
+    return sum;
+}
+
+//Adds x * y to sum, and the rounding errors of the product (from fma) and of the sum to error.
+inline void AddProductWithError(double x, double y, double& sum, double& error)
+{
+    const double product      = x * y;
+    const double productError = std::fma(x, y, -product);
+    double       sumError     = 0;
+    sum                       = AddWithError(sum, product, sumError);
+    error += productError + sumError;
+}
+
+//dot(a, b) - c in twice the working precision (Ogita, Rump and Oishi's Dot2): the result is as if the terms were added
+//exactly and rounded once, unless they cancel beyond twice the precision. A point far from the origin on a plane
+//through it then gets a distance of the size of the plane's own rounding, not of its coordinates'.
+inline double GetCompensatedResidual(const Vector3d& a, const Vector3d& b, double c)
+{
+    double sum   = -c;
+    double error = 0;
+
+    AddProductWithError(a.x, b.x, sum, error);
+    AddProductWithError(a.y, b.y, sum, error);
+    AddProductWithError(a.z, b.z, sum, error);
+
+    return sum + error;
+}
+
+//The point's distance in front of the plane, in units.
+inline double GetPlaneDistance(const BSPWaterPlane& plane, const Vector3d& point)
+{
+    return GetCompensatedResidual(plane.rawNormal, point, plane.rawDist) * plane.rawScale;
+}
+
+//Keeps the points of the convex polygon on one side of the plane (distance >= 0 for bFront, < 0 for the back, as
+//GoldSrc sides a point), clipping it in place; the polygon may become empty. The result reserves no room for the
+//input's vertices, so a small piece of a large polygon does not keep the large one's memory.
+inline void ClipPolygonByPlane(std::vector<Vector3d>& polygon, const BSPWaterPlane& plane, bool bFront)
+{
+    if (polygon.empty())
+        return;
+
+    std::vector<Vector3d> clipped;
+
+    for (std::size_t i = 0; i < polygon.size(); ++i)
+    {
+        const auto& current = polygon[i];
+        const auto& next    = polygon[(i + 1) % polygon.size()];
+
+        const double dCurrent = GetPlaneDistance(plane, current);
+        const double dNext    = GetPlaneDistance(plane, next);
+        const bool   bCurrent = bFront ? dCurrent >= 0 : dCurrent < 0;
+        const bool   bNext    = bFront ? dNext >= 0 : dNext < 0;
+
+        if (bCurrent)
+            clipped.push_back(current);
+
+        if (bCurrent != bNext)
+            clipped.push_back(current + (next - current) * (dCurrent / (dCurrent - dNext)));
+    }
+
+    polygon = std::move(clipped);
+}
+
+//The planes of the box [mins, maxs], their fronts inside it.
+inline std::array<BSPWaterPlane, BSPBoxPlanes> MakeBoxPlanes(const Vector3d& mins, const Vector3d& maxs)
+{
+    return {
+        MakeUnitPlane({1, 0, 0}, mins.x),
+        MakeUnitPlane({-1, 0, 0}, -maxs.x),
+        MakeUnitPlane({0, 1, 0}, mins.y),
+        MakeUnitPlane({0, -1, 0}, -maxs.y),
+        MakeUnitPlane({0, 0, 1}, mins.z),
+        MakeUnitPlane({0, 0, -1}, -maxs.z),
+    };
+}
+
+//The area of the planar polygon.
+inline double PolygonArea(const std::vector<Vector3d>& polygon)
+{
+    if (polygon.size() < BSPMinPolygonVertices)
+        return 0;
+
+    //A fan from the first vertex keeps the cross products small, so their sum does not cancel for polygons far from the
+    //origin.
+    const auto& first = polygon.front();
+    Vector3d    sum{};
+
+    for (std::size_t i = 1; i + 1 < polygon.size(); ++i)
+        sum = sum + Cross(polygon[i] - first, polygon[i + 1] - first);
+
+    return Length(sum) * 0.5;
+}
+
+//Half the perimeter of the polygon. For a convex polygon it is between its diameter and pi / 2 times it.
+inline double PolygonHalfPerimeter(const std::vector<Vector3d>& polygon)
+{
+    double perimeter = 0;
+
+    for (std::size_t i = 0; i < polygon.size(); ++i)
+        perimeter += Length(polygon[(i + 1) % polygon.size()] - polygon[i]);
+
+    return perimeter * 0.5;
+}
+
+//Whether the planar convex polygon is wider than BSPWaterLengthEpsilon, by its area over half its perimeter, which is
+//between 1 / pi of its width and its width (its area is between half its width times its diameter and the whole of
+//that): a sliver the clipping's noise cuts along an edge, or the boundary of two cells that only touch at a vertex or
+//along an edge, has no area. The measure takes time linear in the vertices.
+inline bool HasPolygonArea(const std::vector<Vector3d>& polygon)
+{
+    return PolygonArea(polygon) > BSPWaterLengthEpsilon * PolygonHalfPerimeter(polygon);
+}
+
+//Whether every vertex of the polygon lies within BSPWaterLengthEpsilon of the plane. No polygon lies on a plane without
+//a normal, which is no surface.
+inline bool IsPolygonOnPlane(const std::vector<Vector3d>& polygon, const BSPWaterPlane& plane)
+{
+    if (!HasPlaneNormal(plane))
+        return false;
+
+    for (const auto& vertex : polygon)
+    {
+        if (std::fabs(GetPlaneDistance(plane, vertex)) > BSPWaterLengthEpsilon)
+            return false;
+    }
+
+    return true;
+}
+
+//A square on the plane, centered on the projection of center onto it and large enough to contain the plane's
+//cross-section of the box [mins, maxs]: every box point is within half the box diagonal of center, and projecting onto
+//the plane does not increase that distance, so a square of the full diagonal contains it. The plane's normal must have
+//unit length.
+inline std::vector<Vector3d> MakePlaneSquare(const BSPWaterPlane& plane, const Vector3d& center, const Vector3d& mins, const Vector3d& maxs)
+{
+    //The coordinate of the plane normal at or above which the basis is chosen from the Y axis instead of the X axis, so
+    //the cross product never degenerates.
+    constexpr double s_BasisAxisThreshold = 0.9;
+
+    const auto&    n      = plane.normal;
+    const Vector3d origin = center + n * (plane.dist - Dot(n, center));
+
+    Vector3d u       = std::fabs(n.x) < s_BasisAxisThreshold ? Cross(n, {1, 0, 0}) : Cross(n, {0, 1, 0});
+    u                = u * (1.0 / Length(u));
+    const Vector3d v = Cross(n, u);
+
+    const double radius = Length(maxs - mins);
+
+    return {
+        origin + u * radius + v * radius,
+        origin + u * radius - v * radius,
+        origin - u * radius - v * radius,
+        origin - u * radius + v * radius,
+    };
+}
+} // namespace GoldSrcAssetConverter
+
+#endif
