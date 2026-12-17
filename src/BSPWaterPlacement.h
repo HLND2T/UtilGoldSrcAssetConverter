@@ -34,6 +34,21 @@ struct BSPWaterPlacement
     std::int32_t  contents{};
 };
 
+//The kind of a boundary face against contents a model puts outside it, as PlaceWaterBodyShells classifies them.
+inline BSPWaterFaceKind ClassifyPlacedContents(std::int32_t contents)
+{
+    if (contents == BSPContentsEmpty)
+        return BSPWaterFaceKind::Air;
+
+    if (IsLiquidContents(contents))
+        return BSPWaterFaceKind::Liquid;
+
+    if (contents == BSPContentsSky)
+        return BSPWaterFaceKind::Sky;
+
+    return BSPWaterFaceKind::Solid;
+}
+
 //The shells of a model's bodies as the map places them, and what placing them took: the work, and the most vertices
 //held at once, as BSPWaterBudget counts them. bWithinBudget is false, and shells empty, when placing them takes more of
 //either than the budget allows; the shells as FindWaterBodyShells found them then stand, every air face to be covered.

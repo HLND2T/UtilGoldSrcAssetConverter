@@ -47,21 +47,6 @@ struct BSPWaterBounds
     Vector3d maxs{};
 };
 
-//The kind of a boundary face against contents another model puts outside it.
-static BSPWaterFaceKind ClassifyOutside(std::int32_t contents)
-{
-    if (contents == BSPContentsEmpty)
-        return BSPWaterFaceKind::Air;
-
-    if (IsLiquidContents(contents))
-        return BSPWaterFaceKind::Liquid;
-
-    if (contents == BSPContentsSky)
-        return BSPWaterFaceKind::Sky;
-
-    return BSPWaterFaceKind::Solid;
-}
-
 //The polygon moved by offset.
 static std::vector<Vector3d> OffsetPolygon(std::vector<Vector3d> polygon, const Vector3d& offset)
 {
@@ -213,7 +198,7 @@ private:
     {
         const auto leaf         = static_cast<std::uint32_t>(GetBSPChildLeaf(piece.child));
         const auto contents     = GetLeafContents(other, leaf);
-        const auto kind         = ClassifyOutside(contents);
+        const auto kind         = ClassifyPlacedContents(contents);
         const bool bOtherLiquid = kind == BSPWaterFaceKind::Liquid && NormalizeLiquidContents(contents) != bodyContents;
 
         return KeepPiece(std::move(piece.polygon), kind, bOtherLiquid, offset, pieces);
