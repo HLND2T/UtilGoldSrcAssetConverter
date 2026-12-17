@@ -6,6 +6,7 @@
 #    endif
 
 #    include "BSPPointHull.h"
+#    include "BSPWaterGeometry.h"
 #    include "BSPWaterMesh.h"
 #    include "BSPWaterPlacement.h"
 #    include "BSPWaterRelations.h"
@@ -34,9 +35,17 @@ struct BSPWaterVolumeSource
     std::vector<std::uint32_t>    materials{}; //materials[i] for faces[i]
 };
 
+//A convex cell of a body's water: its leaf in hull 0, and the planes of the nodes on the leaf's BSP path, each facing
+//out of the cell, in the model's coordinates. Within the model's bounds, the points behind every plane are the cell's.
+struct BSPWaterVolumeCell
+{
+    std::uint32_t              leaf{};
+    std::vector<BSPWaterPlane> planes{};
+};
+
 //A body of a model's water: its liquid (BSPWaterBody::contents), its group, why it cannot be a volume itself
-//(BSPWaterBodyRelation::block), and, when its group is a volume, its mesh as PushWaterBodyMeshes leaves it and the
-//turbulent faces of its surface (BSPWaterBodySurface::faces), which are empty otherwise.
+//(BSPWaterBodyRelation::block), and, when its group is a volume, its mesh as PushWaterBodyMeshes leaves it, the
+//turbulent faces of its surface (BSPWaterBodySurface::faces) and its cells, which are empty otherwise.
 struct BSPWaterVolumeBody
 {
     std::int32_t                     contents{};
@@ -44,6 +53,7 @@ struct BSPWaterVolumeBody
     BSPWaterVolumeBlock              block{};
     BSPWaterBodyMesh                 mesh{};
     std::vector<BSPWaterSurfaceFace> surface{};
+    std::vector<BSPWaterVolumeCell>  cells{};
 };
 
 //The bodies of a model's water. bOutOfBudget is true when a step of the generator took more than the budget on the
@@ -57,13 +67,15 @@ struct BSPWaterVolumeModel
 
 //A group of bodies (BSPWaterBodyRelation::group): why it is not a volume, None when it is, the body that reason comes
 //from (the first of the group that cannot be a volume, the first of the group for NoClosedBody and NoSurface, the first
-//drawn with another material than the bodies before it for SeveralMaterials), and how many bodies it has.
+//drawn with another material than the bodies before it for SeveralMaterials), how many bodies it has, and, when it is
+//a volume, the material its surfaces are drawn with (BSPWaterVolumeSource::materials).
 struct BSPWaterVolumeGroup
 {
     BSPWaterVolumeBlock block{};
     std::uint32_t       model{}; //index into the sources
     std::uint32_t       body{};
     std::uint32_t       bodyCount{};
+    std::uint32_t       material{};
 };
 
 //The bodies of each source's water, and the groups they form, numbered as RelateWaterBodies numbers them.
@@ -72,6 +84,12 @@ struct BSPWaterVolumes
     std::vector<BSPWaterVolumeModel> models{}; //models[i] for sources[i]
     std::vector<BSPWaterVolumeGroup> groups{};
 };
+
+//Whether a triangle of a volume body's mesh lies on the body's water surface, which is drawn with the textures of its
+//turbulent faces: an air triangle (its source a turbulent face) of a body with a surface. An invisible body's air
+//triangles (BSPWaterBodySurface::bInvisible), whose source names a face of its shell, close the volume where the
+//engine draws no water, as its shell does.
+bool IsWaterVolumeSurfaceTriangle(const BSPWaterVolumeBody& body, const BSPWaterMeshTriangle& triangle);
 
 //Finds the bodies of each source's water and decides which groups of them are volumes. A model's water goes through
 //FindModelWater (the world's) or FindBrushWater, FindWaterFragments and FindWaterBodies; unless the source gives a

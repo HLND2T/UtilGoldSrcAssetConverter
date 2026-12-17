@@ -188,7 +188,9 @@ and extras schema 6 give transmissive liquids a white base color, their texture 
 `liquidTexture`, keep every liquid opaque at a zero `waterTransmissionFactor`, and require the water attenuation color
 in (0, 1] and its distance above 0 (see "Materials and textures"). `UtilGoldSrcAssetConverterAPI_015` adds the
 `WaterVolumeDegraded` diagnostic and the water volume counts of `ConversionStatistics` (see "Water volumes") and leaves
-the conversion's output and versions as they are.
+the conversion's output and versions as they are. ConverterVersion 27 and extras schema 7 export the water volumes:
+their materials with `KHR_materials_volume`, their surfaces and shells, and the models' `waterVolumes` (see "Water
+volumes").
 
 ## Environment light
 
@@ -285,6 +287,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | --- | --- |
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
+| Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water goes to the volume's `omittedFaces` instead (see "Water volumes") |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
 | Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |
 | Sky faces with `bPreserveSkyGeometry` off | the model's `omittedSkyFaces` list |
@@ -414,9 +417,10 @@ the frame shown at time 0.
 
 ## Water volumes
 
-When `bExportWaterVolumes` is on and `waterTransmissionFactor` above 0, the converter finds which of the map's water
-could be a closed volume, a medium a path tracer enters through its surface. It is not exported yet: every water face
-stays the thin water described in "Materials and textures", and the output is the same with the option off.
+When `bExportWaterVolumes` is on and `waterTransmissionFactor` above 0, the converter exports the map's water that can
+be a closed volume as one: a medium a path tracer enters through its surface, which refracts the light and absorbs it
+along its way through the water. The rest stays the thin water described in "Materials and textures", as all water
+does with the option off.
 
 The water is the world's (its leaves of liquid contents) and each brush water entity's (an entity whose `skin` is
 liquid contents and whose model is an inline submodel: the non-empty leaves of the model, as the engine gives a point
@@ -443,6 +447,24 @@ and the body it comes from; so is a model whose water exceeds the budget before 
 when its hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the bodies (`waterBodyCount`), the groups
 that are volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`), and the groups that stay thin water
 (`degradedWaterGroupCount`); all are 0 when the options export no volumes.
+
+Each volume has a material of its own: its water faces' material, with the volume's `id` in the extras' `waterVolume`
+and its liquid by the contents of its bodies (`liquidType`, which then gives its transmission and IOR). It is
+single-sided, as `KHR_materials_volume` asks, and its `KHR_materials_volume` has `thicknessFactor` the volume's height
+from its surface down to its lowest point, the height of its surfaces and shells, in GoldSrc units like the mesh, and for water the options'
+`attenuationColor` and `attenuationDistance` (`waterAttenuationDistance` times `scaleFactor`, in the scene's units);
+slime and lava absorb nothing yet. A material whose faces all went to volumes stays in the asset unused.
+
+In each model with bodies of a volume, the water faces of their surfaces leave the thin water primitives, and the
+volume's part is two primitives of the model's `Water` mesh, drawn with the volume's material: its surface, the
+bodies' triangles on their water faces, which keep the faces' records and texture coordinates, and its shell, the rest
+of the bodies' boundary pushed behind the solid, each triangle with its own normal, no texture coordinates and no face
+records (`waterVolumeShell` in its extras). A face facing into the water, which the compile tools mirror from the one
+facing out, has no triangles of its own: the surface serves both sides, and the face is listed in the volume's
+`omittedFaces`. A body whose water faces cover all of it, such as a `func_water` in the open, has no shell. The shadow
+proxy keeps the surface as a face that bounds the solid and leaves out the shell. The model's `waterVolumes` (see
+[GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)) describe each part, with its bodies' convex cells, which tell a
+renderer whether a point such as the camera is in the water.
 
 ## Shadow proxy
 

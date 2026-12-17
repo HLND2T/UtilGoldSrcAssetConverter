@@ -301,6 +301,7 @@ private:
     nlohmann::json   MakePolygonEntry(const ShadowCasterGroup& group, const CasterPolygon& polygon) const;
     nlohmann::json   MakeHullCheck() const;
     bool             IsDoubleSided(int material) const;
+    bool             IsOrientedBoundary(int material) const;
     bool             AddMaterials(const ShadowCasterSet& casters, tinygltf::Model& proxy, std::string& error);
     int              AddMeshNode(const std::string& name, const ProxyMeshTriangles& triangles, CGLTFDocumentBuilder& document);
 
@@ -319,6 +320,15 @@ private:
 bool CShadowProxyBuilder::IsDoubleSided(int material) const
 {
     return material >= 0 && static_cast<std::size_t>(material) < m_World.materials.size() && m_World.materials[material].doubleSided;
+}
+
+//Whether a bounding face of the material has space only in front of it: it is not double-sided, and it is no water
+//volume's boundary (KHR_materials_volume), which faces out of its medium with space, the water, behind it too.
+bool CShadowProxyBuilder::IsOrientedBoundary(int material) const
+{
+    const bool bVolume = material >= 0 && static_cast<std::size_t>(material) < m_World.materials.size() && m_World.materials[material].extensions.count(VolumeExtension) != 0;
+
+    return !IsDoubleSided(material) && !bVolume;
 }
 
 void CShadowProxyBuilder::AddPolygonTriangle(const ShadowGroupPrimitive& primitive, std::size_t triangle, std::uint32_t polygon, GroupGeometry& geometry)
@@ -386,7 +396,7 @@ void CShadowProxyBuilder::ReadGroup(const ShadowCasterGroup& group, GroupGeometr
         if (primitive.role == ShadowPrimitiveRole::Masked)
             ++m_Report.maskedPrimitives;
 
-        const bool bOriented = primitive.role == ShadowPrimitiveRole::Stopper && !IsDoubleSided(primitive.material);
+        const bool bOriented = primitive.role == ShadowPrimitiveRole::Stopper && IsOrientedBoundary(primitive.material);
 
         for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
         {

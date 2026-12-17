@@ -31,6 +31,13 @@ constexpr float  s_PoolHalfWidth = 16.0f;
 constexpr float  s_PoolDepth     = 16.0f;
 constexpr double s_WorldHalfSize = 64.0;
 
+//A point in the west half of the pool, the east half's, and one in the air over the pool; the pool of MakeHull() is
+//one leaf, one cell.
+static const Vector3d s_InWestPool{-s_PoolHalfWidth / 2.0, 0.0, -s_PoolDepth / 2.0};
+static const Vector3d s_InEastPool{s_PoolHalfWidth / 2.0, 0.0, -s_PoolDepth / 2.0};
+static const Vector3d s_OverPool{0.0, 0.0, s_PoolDepth / 2.0};
+constexpr std::size_t s_PoolCells = 1;
+
 //A brush water entity's model: a box s_BrushHalfWidth around its origin, placed at the pool's center, where it sticks
 //out of the water.
 constexpr float         s_BrushHalfWidth = 4.0f;
@@ -81,6 +88,16 @@ constexpr std::size_t   s_NoHalfSpaces = 0;
 //A brush water entity's model under the pool's surface, at its center: its water lies wholly in the pool's.
 constexpr float s_SubmergedTop    = -4.0f;
 constexpr float s_SubmergedBottom = -12.0f;
+
+//How many of the cells hold the point: it is behind every plane of the cell.
+static std::size_t CountCellsHolding(const std::vector<BSPWaterVolumeCell>& cells, const Vector3d& point)
+{
+    const auto IsBehindAll = [&point](const BSPWaterVolumeCell& cell) {
+        return std::all_of(cell.planes.begin(), cell.planes.end(), [&point](const BSPWaterPlane& plane) { return Dot(plane.normal, point) <= plane.dist; });
+    };
+
+    return static_cast<std::size_t>(std::count_if(cells.begin(), cells.end(), IsBehindAll));
+}
 
 //Adds a node splitting by the plane to the hull, its children front and back, and returns its index.
 static std::int32_t AddNode(BSPPointHull& hull, const BSPRawPlane& plane, std::int32_t front, std::int32_t back)
@@ -283,6 +300,11 @@ static void TestPoolIsVolume()
     Require(group.bodyCount == 1 && body.group == s_FirstGroup && body.contents == BSPContentsWater, "the group counts the pool, of water");
     Require(body.mesh.result == BSPWaterMeshResult::Closed && !body.mesh.triangles.empty(), "the volume keeps its closed mesh");
     Require(body.surface.size() == 1 && body.surface.front().face == s_TopFace, "the volume keeps the face of its surface");
+    Require(group.material == s_WaterMaterial, "the group is drawn with its surface's material");
+
+    Require(body.cells.size() == s_PoolCells && CountCellsHolding(body.cells, s_InWestPool) == 1 && CountCellsHolding(body.cells, s_InEastPool) == 1,
+            "the volume keeps the pool's cell, its planes facing out of it");
+    Require(CountCellsHolding(body.cells, s_OverPool) == 0, "no cell holds the air over the pool");
 }
 
 //A pool whose surface is two faces of one material is a volume.
@@ -406,6 +428,52 @@ static void TestHidingWaterJoins()
     Require(pool.front().group == beside.front().group && volumes.groups.size() == 1, "the water hiding the box's pushed face joins it to the pool");
 }
 
+//Counts the air triangles of a body's mesh, and of them those on its water surface.
+static std::pair<std::size_t, std::size_t> CountAirTriangles(const BSPWaterVolumeBody& body)
+{
+    std::size_t air     = 0;
+    std::size_t surface = 0;
+
+    for (const auto& triangle : body.mesh.triangles)
+    {
+        if (triangle.kind != BSPWaterFaceKind::Air)
+            continue;
+
+        ++air;
+
+        if (IsWaterVolumeSurfaceTriangle(body, triangle))
+            ++surface;
+    }
+
+    return {air, surface};
+}
+
+//The box beside the pool without turbulent faces joins the pool's volume. The pool's air triangles lie on its water
+//surface; the box's, whose water the engine does not draw, close the volume and are not on a surface.
+static void TestInvisibleBodyHasNoSurface()
+{
+    std::uint32_t topPlane = 0;
+    const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetBesideBoxMins(), GetBesideBoxMaxs(), topPlane);
+
+    auto beside = MakeBesideSource(topPlane, s_WaterMaterial);
+    beside.faces.clear();
+    beside.materials.clear();
+
+    const auto volumes = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), beside});
+
+    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::None, "the pool and the invisible box are one volume");
+
+    const auto& pool = volumes.models[s_WorldSource].bodies;
+    const auto& box  = volumes.models[s_BrushSource].bodies;
+    Require(pool.size() == 1 && box.size() == 1, "the pool and the box are a body each");
+
+    const auto [poolAir, poolSurface] = CountAirTriangles(pool.front());
+    Require(poolAir > 0 && poolSurface == poolAir, "the pool's air triangles lie on its water surface");
+
+    const auto [boxAir, boxSurface] = CountAirTriangles(box.front());
+    Require(boxAir > 0 && boxSurface == 0, "the invisible box's air triangles close the volume, on no surface");
+}
+
 //The box beside the pool, its surface of another material than the pool's, makes their group thin water; the box,
 //the first body of the group to bring the other material, gives the reason.
 static void TestGroupOfTwoMaterials()
@@ -418,6 +486,9 @@ static void TestGroupOfTwoMaterials()
 
     const auto& group = volumes.groups.front();
     Require(group.block == BSPWaterVolumeBlock::SeveralMaterials && group.model == s_BrushSource && group.body == s_FirstBody, "two materials across the group's sources make it no volume, for the box");
+
+    const auto& pool = volumes.models[s_WorldSource].bodies.front();
+    Require(pool.mesh.triangles.empty() && pool.surface.empty() && pool.cells.empty(), "thin water keeps no mesh, surface or cells");
 }
 
 //A box of water under the pool's surface meets the pool's water from its own side only. When its later steps exceed
@@ -490,6 +561,7 @@ int main()
     TestOutOfBudgetAfterBodies();
     TestMixedLiquid();
     TestHidingWaterJoins();
+    TestInvisibleBodyHasNoSurface();
     TestGroupOfTwoMaterials();
     TestNeighborsKeptOutOfBudget();
     TestRotatedBrushIsNotPlaced();

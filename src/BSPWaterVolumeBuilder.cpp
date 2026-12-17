@@ -46,6 +46,38 @@ static BSPModelWater FindSourceWater(const BSPPointHull& hull, const BSPWaterPla
     return FindBrushWater(hull, placement.model, placement.mins, placement.maxs, placement.contents, budget);
 }
 
+//The plane of a node on a cell's BSP path, facing out of the cell, which lies on the half-space's side of it.
+static BSPWaterPlane MakeOutwardCellPlane(const BSPRawPlane& raw, const BSPCellHalfSpace& halfSpace)
+{
+    const auto plane = MakeWaterPlane(raw);
+
+    if (!halfSpace.bFront)
+        return plane;
+
+    return {plane.normal * -1.0, -plane.dist, plane.rawNormal * -1.0, -plane.rawDist, plane.rawScale};
+}
+
+//The cells of a body of the model's water, each with the planes of its BSP path facing out of it.
+static std::vector<BSPWaterVolumeCell> MakeBodyCells(const BSPPointHull& hull, const BSPModelWater& water, const BSPWaterBody& body)
+{
+    std::vector<BSPWaterVolumeCell> cells;
+
+    for (const auto index : body.cells)
+    {
+        const auto& waterCell = water.cells[index];
+
+        BSPWaterVolumeCell cell;
+        cell.leaf = waterCell.leaf;
+
+        for (const auto& halfSpace : waterCell.halfSpaces)
+            cell.planes.push_back(MakeOutwardCellPlane(hull.planes[halfSpace.plane], halfSpace));
+
+        cells.push_back(std::move(cell));
+    }
+
+    return cells;
+}
+
 //A body as RelateWaterBodies takes it before its mesh is built: Unmatched, without neighbors, with its liquid and the
 //reason the source gives against volumes.
 static BSPPlacedWaterBody MakeUnmeshedBody(const BSPWaterBody& body, BSPWaterVolumeBlock block)
@@ -164,6 +196,7 @@ private:
 
             BSPWaterVolumeBody volumeBody;
             volumeBody.contents = body.contents;
+            volumeBody.cells    = MakeBodyCells(m_Hull, water, body);
             volume.bodies.push_back(std::move(volumeBody));
         }
 
@@ -314,19 +347,25 @@ private:
         return groupMaterials;
     }
 
-    //Makes the volume groups without a surface NoSurface, groupMaterials being MarkSeveralMaterialGroups'.
+    //Makes the volume groups without a surface NoSurface, and gives the others the material of their surfaces,
+    //groupMaterials being MarkSeveralMaterialGroups'.
     void MarkNoSurfaceGroups(const std::vector<std::uint32_t>& groupMaterials)
     {
         auto& groups = m_Volumes.groups;
 
         for (std::size_t group = 0; group < groups.size(); ++group)
         {
-            if (groups[group].block == BSPWaterVolumeBlock::None && groupMaterials[group] == s_NoMaterial)
+            if (groups[group].block != BSPWaterVolumeBlock::None)
+                continue;
+
+            if (groupMaterials[group] == s_NoMaterial)
                 groups[group].block = BSPWaterVolumeBlock::NoSurface;
+            else
+                groups[group].material = groupMaterials[group];
         }
     }
 
-    //Drops the meshes and surfaces of the bodies whose groups stay thin water.
+    //Drops the meshes, surfaces and cells of the bodies whose groups stay thin water.
     void DropThinWaterMeshes()
     {
         for (auto& model : m_Volumes.models)
@@ -338,6 +377,7 @@ private:
 
                 body.mesh    = {};
                 body.surface = {};
+                body.cells   = {};
             }
         }
     }
@@ -352,6 +392,11 @@ private:
     std::vector<BSPPlacedWaterBodies> m_Placed{};
     BSPWaterVolumes                   m_Volumes{};
 };
+
+bool IsWaterVolumeSurfaceTriangle(const BSPWaterVolumeBody& body, const BSPWaterMeshTriangle& triangle)
+{
+    return triangle.kind == BSPWaterFaceKind::Air && !body.surface.empty();
+}
 
 BSPWaterVolumes BuildWaterVolumes(const BSPPointHull& hull, const std::vector<BSPWaterVolumeSource>& sources, const BSPWaterBudget& budget)
 {

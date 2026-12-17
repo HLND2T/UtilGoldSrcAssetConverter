@@ -138,7 +138,8 @@ own coordinates:
 
 1. The group's triangles: its casters (see "What casts shadows"), and the faces that bound its solid without casting,
    the primitives of sky, sky box and water (for the static set, those of the world's sky and water meshes and those
-   among its casters' meshes; for a brush model, those of its own meshes). Zero-area triangles are dropped. A
+   among its casters' meshes; for a brush model, those of its own meshes), but for the shells of water volumes
+   (`waterVolumeShell`), which lie behind the solid they close the water against. Zero-area triangles are dropped. A
    triangle under a mirroring transform (one whose 3x3 part has a negative determinant) has its last two corners
    swapped, so that it still faces where it did.
 2. Polygons: an opaque caster's triangles are cut into BSP faces by the primitive's face records (`face`,
@@ -166,7 +167,8 @@ own coordinates:
    written once per distinct position (and texture coordinates), with 32-bit indices.
 
 A polygon is reported as flipped when, from its centroid, its front first meets the back of another oriented face (an
-opaque polygon, or a bounding face whose material is not double-sided) and its back first meets the front of one: it
+opaque polygon, or a bounding face whose material is neither double-sided nor a water volume's, with
+`KHR_materials_volume`, which has water behind it) and its back first meets the front of one: it
 faces into solid with the space it should face behind it, so its winding is wrong for its side. A polygon covered by
 an entity's brush meets that brush's back in front of it too, but has solid behind it, and is not reported. Faces a
 ray meets within a millionth of a unit of each other are met together, at the nearest of their distances, and of
