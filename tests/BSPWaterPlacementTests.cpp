@@ -37,6 +37,11 @@ constexpr std::uint32_t s_WorldModel    = 0;
 constexpr std::uint32_t s_BoxModel      = 1;
 constexpr std::uint32_t s_OtherBoxModel = 2;
 
+//The entities that place the models: the world's, one numbered as each brush model, and a twin of the box's entity
+//that places the box's model elsewhere.
+constexpr std::uint32_t s_WorldEntity   = 0;
+constexpr std::uint32_t s_TwinBoxEntity = 3;
+
 //The world's bounds, which close its water's cells.
 constexpr double s_WorldExtent = 64.0;
 
@@ -193,10 +198,10 @@ static ShellFixture FindBoxShells(const BSPPointHull& hull, const BSPWaterPlacem
     return fixture;
 }
 
-//The placement of a box model's water with its origin at x along X.
+//The placement of a box model's water by the entity numbered as the model, with its origin at x along X.
 static BSPWaterPlacement MakeBoxPlacement(std::uint32_t model, double x, std::int32_t contents = BSPContentsWater)
 {
-    return {model, {x, 0, 0}, MakeBoxMins(), MakeBoxMaxs(), contents};
+    return {model, model, {x, 0, 0}, MakeBoxMins(), MakeBoxMaxs(), contents};
 }
 
 //Places the box model's water among the brush water within the budget.
@@ -304,6 +309,25 @@ static bool AreShellsEqual(const BSPWaterBodyShell& a, const BSPWaterBodyShell& 
     return true;
 }
 
+//Whether every vertex of the shell's faces of the kind lies within [minX, maxX] along X, within the clipping's
+//rounding.
+static bool IsKindWithinX(const BSPWaterBodyShell& shell, BSPWaterFaceKind kind, double minX, double maxX)
+{
+    for (const auto& face : shell.faces)
+    {
+        if (face.kind != kind)
+            continue;
+
+        for (const auto& vertex : face.vertices)
+        {
+            if (vertex.x < minX - BSPWaterLengthEpsilon || vertex.x > maxX + BSPWaterLengthEpsilon)
+                return false;
+        }
+    }
+
+    return true;
+}
+
 //Whether every face of the shell lies on its BSP plane of the hull, in its model's coordinates.
 static bool AreFacesOnTheirPlanes(const BSPPointHull& hull, const BSPWaterBodyShell& shell)
 {
@@ -316,8 +340,8 @@ static bool AreFacesOnTheirPlanes(const BSPPointHull& hull, const BSPWaterBodySh
     return true;
 }
 
-//The work of placing the box in open air: for each face, its bounds, the world's plane's test and its two clips, and
-//the leaf's area, each its vertex count.
+//The work of placing the box in open air, or wholly in a wall: for each face, its bounds, the world's plane's test and
+//its two clips, and the leaf's area, each its vertex count.
 static std::uint64_t GetOpenBoxWork()
 {
     const std::uint64_t vertices = s_RectangleVertices;
@@ -391,6 +415,7 @@ static void TestBoxOrigin()
     const auto halfIn     = PlaceBox(middleHull, moved, {});
     Require(HasKindArea(halfIn, BSPWaterFaceKind::Solid, s_BoxArea / 2.0), "half the moved box is in the wall through its middle");
     Require(AreFacesOnTheirPlanes(middleHull, halfIn), "the moved box's pieces stay on their faces' planes");
+    Require(IsKindWithinX(halfIn, BSPWaterFaceKind::Solid, 0, s_BoxHalfWidth) && IsKindWithinX(halfIn, BSPWaterFaceKind::Air, -s_BoxHalfWidth, 0), "the moved box's pieces are in its own coordinates, its east half in the wall");
 }
 
 //A side against another brush entity's water is a boundary between two volumes: the same liquid makes it a liquid face,
@@ -411,6 +436,10 @@ static void TestBoxesSideBySide()
     const auto lava  = MakeBoxPlacement(s_OtherBoxModel, s_NextBoxX, BSPContentsLava);
     const auto mixed = PlaceBox(hull, box, {box, lava});
     Require(IsOnlyFaceOnPlaneOfKind(mixed, s_BoxEastPlane, BSPWaterFaceKind::Liquid) && mixed.bMixedLiquid, "a side against another liquid marks the body mixed");
+
+    auto twin   = MakeBoxPlacement(s_BoxModel, s_NextBoxX);
+    twin.entity = s_TwinBoxEntity;
+    Require(IsOnlyFaceOnPlaneOfKind(PlaceBox(hull, box, {box, twin}), s_BoxEastPlane, BSPWaterFaceKind::Liquid), "the side against another entity of the box's own model is a liquid face");
 }
 
 //A box of water on the world's pool: its bottom lies on the pool's surface, a liquid face, and the pool's surface under
@@ -418,7 +447,7 @@ static void TestBoxesSideBySide()
 static void TestBoxOnWorldPool()
 {
     const auto              hull = MakePlacementHull(MakePoolWorld());
-    const BSPWaterPlacement box{s_BoxModel, {0, 0, s_BoxDepth}, MakeBoxMins(), MakeBoxMaxs(), BSPContentsWater};
+    const BSPWaterPlacement box{s_BoxModel, s_BoxModel, {0, 0, s_BoxDepth}, MakeBoxMins(), MakeBoxMaxs(), BSPContentsWater};
 
     const auto placedBox = PlaceBox(hull, box, {box});
     Require(IsOnlyFaceOnPlaneOfKind(placedBox, s_BoxBottomPlane, BSPWaterFaceKind::Liquid), "the box's bottom on the pool is a liquid face");
@@ -430,7 +459,7 @@ static void TestBoxOnWorldPool()
     const auto     pool = FindShells(hull, FindModelWater(hull, s_WorldModel, worldMins, worldMaxs));
     Require(pool.shells.size() == s_OneBody, "the pool is one body");
 
-    const BSPWaterPlacement world{s_WorldModel, {}, worldMins, worldMaxs, BSPContentsWater};
+    const BSPWaterPlacement world{s_WorldEntity, s_WorldModel, {}, worldMins, worldMaxs, BSPContentsWater};
     const auto              placed = PlaceWaterBodyShells(pool.shells, pool.bodies, hull, world, {box});
     Require(placed.bWithinBudget && placed.shells.size() == s_OneBody, "the default budget places the pool");
 
@@ -486,6 +515,59 @@ static void TestFarBrushWater()
     const auto atOrigin  = MakeBoxPlacement(s_OtherBoxModel, 0);
     const auto away      = PlaceBoxWithin(hull, movedAway, {atOrigin}, {});
     Require(away.bWithinBudget && away.work == GetOpenBoxWork() + comparisons, "the faces' bounds are where the box's origin moves them");
+}
+
+//A box wholly in a wall has no air left to place against brush water: it compares no bounds, even with brush water it
+//would reach.
+static void TestBuriedBox()
+{
+    const auto hull   = MakePlacementHull(MakeWallAtX(static_cast<float>(-s_FarX)));
+    const auto box    = MakeBoxPlacement(s_BoxModel, 0);
+    const auto next   = MakeBoxPlacement(s_OtherBoxModel, s_NextBoxX);
+    const auto placed = PlaceBoxWithin(hull, box, {next}, {});
+
+    Require(placed.bWithinBudget && HasKindArea(placed.shells.front(), BSPWaterFaceKind::Solid, s_BoxArea), "a box wholly in a wall is solid");
+    Require(placed.work == GetOpenBoxWork(), "a box wholly in a wall compares no brush water's bounds");
+}
+
+//The work of placing the box in open air against brush water whose bounds are the box's, so that each face lies on a
+//side of the bounds facing out of them: for each face, a bounds comparison, then a test of each side of the bounds in
+//MakeBoxPlanes's order up to its own, two clips on each side before that, and its area, beyond the bounds. The faces'
+//own sides have every count of sides before them once.
+static std::uint64_t GetBoxOnBoundsWork()
+{
+    const std::uint64_t vertices = s_RectangleVertices;
+    const std::uint64_t perSide  = vertices + BSPNodeChildren * vertices;
+    const std::uint64_t beyond   = vertices + vertices;
+
+    std::uint64_t work = GetOpenBoxWork() + s_BoxFaces;
+
+    for (std::uint64_t sidesBefore = 0; sidesBefore < BSPBoxPlanes; ++sidesBefore)
+        work += sidesBefore * perSide + beyond;
+
+    return work;
+}
+
+//The engine looks for a brush entity's water only within its bounds: brush water whose tree does not close its brush,
+//liquid west of x = s_BoxHalfWidth however far, abuts the box only where the box touches its bounds, on the box's
+//north side. Over the box, where its bounds are the box's, it abuts none of the box's faces, which lie on the sides of
+//its bounds facing out of them.
+static void TestOpenBrushTree()
+{
+    auto hull = MakePlacementHull(MakeOpenWorld());
+    hull.nodes.push_back({s_BoxEastPlane, {GetBSPLeafChild(s_AirLeaf), GetBSPLeafChild(s_BrushLeaf)}});
+    hull.headNodes[s_OtherBoxModel] = static_cast<std::int32_t>(hull.nodes.size() - 1);
+
+    const BSPWaterPlacement north{s_OtherBoxModel, s_OtherBoxModel, {0, s_BoxWidth, 0}, MakeBoxMins(), MakeBoxMaxs(), BSPContentsWater};
+    const auto              placed = PlaceBox(hull, MakeBoxPlacement(s_BoxModel, 0), {north});
+
+    Require(IsOnlyFaceOnPlaneOfKind(placed, s_BoxNorthPlane, BSPWaterFaceKind::Liquid), "the side against the open brush water's bounds is a liquid face");
+    Require(HasKindArea(placed, BSPWaterFaceKind::Air, s_BoxArea - s_SideArea), "the open brush water's liquid beyond its bounds abuts nothing");
+
+    const BSPWaterPlacement over{s_OtherBoxModel, s_OtherBoxModel, {}, MakeBoxMins(), MakeBoxMaxs(), BSPContentsWater};
+    const auto              onBounds = PlaceBoxWithin(hull, MakeBoxPlacement(s_BoxModel, 0), {over}, {});
+    Require(onBounds.bWithinBudget && HasKindArea(onBounds.shells.front(), BSPWaterFaceKind::Air, s_BoxArea), "faces on the sides of the open brush water's bounds, facing out of them, are beyond them");
+    Require(onBounds.work == GetBoxOnBoundsWork(), "clipping the faces to the bounds spends the work counted");
 }
 
 //The work and the held vertices are exact, and the budget's boundaries exact to the unit: placing the box in open air
@@ -614,6 +696,8 @@ int main()
     TestSideAgainstSky();
     TestUnusableTrees();
     TestFarBrushWater();
+    TestBuriedBox();
+    TestOpenBrushTree();
     TestPlacementBudget();
     TestPlacedBoxMatches();
 

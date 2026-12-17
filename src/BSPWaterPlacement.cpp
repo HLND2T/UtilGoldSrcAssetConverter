@@ -4,6 +4,7 @@
 #include "BSPWaterGeometry.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace GoldSrcAssetConverter
@@ -29,6 +30,14 @@ struct BSPWaterPlacedPiece
     BSPWaterFaceKind      kind{};
     bool                  bOtherLiquid{};
     std::vector<Vector3d> polygon{};
+};
+
+//The pieces of an air face, in its own model's coordinates: those still in the air, to be checked against the next
+//model, and those a model put something else outside.
+struct BSPWaterFacePieces
+{
+    std::vector<BSPWaterPlacedPiece> air{};
+    std::vector<BSPWaterPlacedPiece> placed{};
 };
 
 //Axis-aligned bounds in the world's coordinates.
@@ -178,40 +187,90 @@ private:
         return true;
     }
 
-    //Keeps a piece that reached a leaf of the model's tree, moved back by offset into its body's model's coordinates,
-    //with what the leaf puts outside it, when it has area. False when the budget runs out.
-    bool AddLeafPiece(BSPWaterDescentPiece piece, const BSPWaterPlacement& other, const Vector3d& offset, std::int32_t bodyContents, std::vector<BSPWaterPlacedPiece>& pieces)
+    //Keeps a piece of the kind, moved back by offset into its body's model's coordinates, when it has area. False when
+    //the budget runs out.
+    bool KeepPiece(std::vector<Vector3d> polygon, BSPWaterFaceKind kind, bool bOtherLiquid, const Vector3d& offset, std::vector<BSPWaterPlacedPiece>& pieces)
     {
-        if (!m_Meter.SpendWork(piece.polygon.size()))
+        //Its area measures its vertices.
+        if (!m_Meter.SpendWork(polygon.size()))
             return false;
 
-        if (!HasPolygonArea(piece.polygon))
+        if (!HasPolygonArea(polygon))
             return true;
 
-        if (!m_Meter.HoldVertices(piece.polygon.size()))
+        if (!m_Meter.HoldVertices(polygon.size()))
             return false;
 
-        const auto leaf         = static_cast<std::uint32_t>(GetBSPChildLeaf(piece.child));
-        const auto contents     = GetLeafContents(other, leaf);
-        const auto kind         = ClassifyOutside(contents);
-        const bool bOtherLiquid = kind == BSPWaterFaceKind::Liquid && NormalizeLiquidContents(contents) != bodyContents;
-
-        BSPWaterPlacedPiece placed{kind, bOtherLiquid, OffsetPolygon(std::move(piece.polygon), offset * -1.0)};
+        BSPWaterPlacedPiece placed{kind, bOtherLiquid, OffsetPolygon(std::move(polygon), offset * -1.0)};
         pieces.push_back(std::move(placed));
 
         return true;
     }
 
-    //Pushes a piece of an air face that faces along outward down the model's tree, offset into its coordinates, into a
-    //piece per leaf it reaches, added to pieces. A piece that lies on a node's plane goes to the side outward points
-    //to. False when the budget runs out.
+    //Keeps a piece that reached a leaf of the model's tree, moved back by offset into its body's model's coordinates,
+    //with what the leaf puts outside it, when it has area. False when the budget runs out.
+    bool AddLeafPiece(BSPWaterDescentPiece piece, const BSPWaterPlacement& other, const Vector3d& offset, std::int32_t bodyContents, std::vector<BSPWaterPlacedPiece>& pieces)
+    {
+        const auto leaf         = static_cast<std::uint32_t>(GetBSPChildLeaf(piece.child));
+        const auto contents     = GetLeafContents(other, leaf);
+        const auto kind         = ClassifyOutside(contents);
+        const bool bOtherLiquid = kind == BSPWaterFaceKind::Liquid && NormalizeLiquidContents(contents) != bodyContents;
+
+        return KeepPiece(std::move(piece.polygon), kind, bOtherLiquid, offset, pieces);
+    }
+
+    //Clips a piece of an air face that faces along outward, in a brush entity's coordinates, to the entity's bounds,
+    //and keeps its parts beyond them in the air, moved back by offset: the engine looks for an entity's water only
+    //within its bounds, and a tree that does not close the entity's brushes could put liquid beyond them. A piece that
+    //lies on a side of the bounds is within them when outward points into them, as on a node's plane. False when the
+    //budget runs out.
+    bool ClipToBounds(std::vector<Vector3d>& polygon, const Vector3d& outward, const BSPWaterPlacement& other, const Vector3d& offset, std::vector<BSPWaterPlacedPiece>& pieces)
+    {
+        for (const auto& side : MakeBoxPlanes(other.mins, other.maxs))
+        {
+            if (polygon.size() < BSPMinPolygonVertices)
+                break;
+
+            if (!m_Meter.SpendWork(polygon.size()))
+                return false;
+
+            if (IsPolygonOnPlane(polygon, side))
+            {
+                if (Dot(side.normal, outward) >= 0)
+                    continue;
+
+                return KeepPiece(std::exchange(polygon, {}), BSPWaterFaceKind::Air, false, offset, pieces);
+            }
+
+            //One clip for each side.
+            if (!m_Meter.SpendWork(BSPNodeChildren * polygon.size()))
+                return false;
+
+            auto beyond = polygon;
+            ClipPolygonByPlane(beyond, side, false);
+            ClipPolygonByPlane(polygon, side, true);
+
+            if (!KeepPiece(std::move(beyond), BSPWaterFaceKind::Air, false, offset, pieces))
+                return false;
+        }
+
+        return true;
+    }
+
+    //Pushes a piece of an air face that faces along outward down the model's tree, offset into its coordinates and
+    //clipped to a brush entity's bounds, into a piece per leaf it reaches, added to pieces with its parts beyond the
+    //bounds. A piece that lies on a node's plane goes to the side outward points to. False when the budget runs out.
     bool SplitByModel(std::vector<Vector3d> polygon, const Vector3d& outward, const BSPWaterPlacement& other, std::int32_t bodyContents, std::vector<BSPWaterPlacedPiece>& pieces)
     {
-        const auto offset = m_Placement.origin - other.origin;
+        const auto offset  = m_Placement.origin - other.origin;
+        auto       inModel = OffsetPolygon(std::move(polygon), offset);
+
+        if (other.model != s_WorldModel && !ClipToBounds(inModel, outward, other, offset, pieces))
+            return false;
 
         std::vector<BSPWaterDescentPiece> stack;
 
-        if (!PushPiece(stack, {OffsetPolygon(std::move(polygon), offset), m_Hull.headNodes[other.model]}))
+        if (!PushPiece(stack, {std::move(inModel), m_Hull.headNodes[other.model]}))
             return false;
 
         while (!stack.empty())
@@ -261,27 +320,27 @@ private:
         return true;
     }
 
-    //Splits the pieces of an air face that are still in the air by what the model puts outside them, keeping the
-    //others. False when the budget runs out.
-    bool SplitAirPieces(const Vector3d& outward, const BSPWaterPlacement& other, std::int32_t bodyContents, std::vector<BSPWaterPlacedPiece>& pieces)
+    //Splits the pieces of an air face that are still in the air by what the model puts outside them. The pieces it puts
+    //something else outside join the placed ones, which are not visited again. False when the budget runs out.
+    bool SplitAirPieces(const Vector3d& outward, const BSPWaterPlacement& other, std::int32_t bodyContents, BSPWaterFacePieces& pieces)
     {
         std::vector<BSPWaterPlacedPiece> split;
 
-        for (auto& piece : pieces)
+        for (auto& piece : pieces.air)
         {
-            if (piece.kind != BSPWaterFaceKind::Air)
-            {
-                split.push_back(std::move(piece));
-                continue;
-            }
-
             m_Meter.ReleaseVertices(piece.polygon.size());
 
             if (!SplitByModel(std::move(piece.polygon), outward, other, bodyContents, split))
                 return false;
         }
 
-        pieces = std::move(split);
+        pieces.air.clear();
+
+        for (auto& piece : split)
+        {
+            auto& kept = piece.kind == BSPWaterFaceKind::Air ? pieces.air : pieces.placed;
+            kept.push_back(std::move(piece));
+        }
 
         return true;
     }
@@ -289,8 +348,11 @@ private:
     //Adds an air face to the shell as its pieces place it: whole, of their kind, when they are all of one kind (or none
     //has area), else as its pieces. A piece in another liquid sets the shell's bMixedLiquid. The faces added stay held.
     //False when the budget runs out.
-    bool AddPlacedFace(const BSPWaterBoundaryFace& face, std::vector<BSPWaterPlacedPiece>& pieces, BSPWaterBodyShell& shell)
+    bool AddPlacedFace(const BSPWaterBoundaryFace& face, BSPWaterFacePieces& facePieces, BSPWaterBodyShell& shell)
     {
+        auto& pieces = facePieces.placed;
+        std::move(facePieces.air.begin(), facePieces.air.end(), std::back_inserter(pieces));
+
         bool bOneKind = true;
 
         for (const auto& piece : pieces)
@@ -323,7 +385,7 @@ private:
     //Places an air face of a body of the given liquid in the map and adds it to the shell:
     //1. Splits it by the world's tree, unless its model is the world.
     //2. Splits the pieces still in the air by the tree of each other brush entity's water whose bounds the face
-    //   reaches.
+    //   reaches, until none is left in the air.
     //3. Adds it whole or as its pieces.
     //False when the budget runs out.
     bool PlaceAirFace(const BSPWaterBoundaryFace& face, std::int32_t bodyContents, BSPWaterBodyShell& shell)
@@ -332,9 +394,9 @@ private:
         if (!m_Meter.SpendWork(face.vertices.size()) || !m_Meter.HoldVertices(face.vertices.size()))
             return false;
 
-        std::vector<BSPWaterPlacedPiece> pieces;
-        BSPWaterPlacedPiece              whole{BSPWaterFaceKind::Air, false, face.vertices};
-        pieces.push_back(std::move(whole));
+        BSPWaterFacePieces  pieces;
+        BSPWaterPlacedPiece whole{BSPWaterFaceKind::Air, false, face.vertices};
+        pieces.air.push_back(std::move(whole));
 
         const bool bInWorld = m_Placement.model != s_WorldModel && HasModelTree(s_WorldModel);
 
@@ -345,7 +407,10 @@ private:
 
         for (const auto& other : m_BrushWater)
         {
-            if (other.model == m_Placement.model || !HasModelTree(other.model))
+            if (pieces.air.empty())
+                break;
+
+            if (other.entity == m_Placement.entity || !HasModelTree(other.model))
                 continue;
 
             if (!m_Meter.SpendWork(s_BoundsComparisonWork))

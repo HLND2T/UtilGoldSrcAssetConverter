@@ -18,13 +18,12 @@ constexpr std::uint64_t s_ClipsPerEdge = 2;
 //the faces' moved edges meet: a gap or an overhang wider than the tolerance leaves a piece as wide as the excess.
 constexpr double s_NoiseWidthPerTolerance = 1.0 / 1024;
 
-//The faces on one BSP plane: the indices of the air faces on it, in the order of their bodies; those of the bodies'
-//faces of other kinds on it, which bound the turbulent faces on the bodies but need no cover; and the largest
-//coordinate of a vertex of them or of the turbulent faces with area on the plane, which sets the plane's tolerance.
+//The faces on one BSP plane: the indices of the air faces on it, in the order of their bodies, and the largest
+//coordinate of a vertex of them, of the bodies' faces of other kinds on it or of the turbulent faces with area on it,
+//which sets the plane's tolerance.
 struct BSPWaterPlaneFaces
 {
     std::vector<std::size_t> airFaces{};
-    std::vector<std::size_t> boundFaces{};
     double                   magnitude{};
 };
 
@@ -53,13 +52,11 @@ struct BSPWaterPlaneTolerance
     double noise{};
 };
 
-//That a turbulent face lies on air faces of a body: whether it faces out of the body on the first of them, and whether
-//it faces the other way on another.
+//That a turbulent face lies on air faces of a body: whether it faces out of the body on the first of them.
 struct BSPWaterFaceContact
 {
     std::uint32_t body{};
     bool          bFacesOut{};
-    bool          bBothWays{};
 };
 
 //The indices of the turbulent faces a body takes, by their BSP planes.
@@ -67,6 +64,18 @@ using BSPWaterPlaneCovers = std::unordered_map<std::uint32_t, std::vector<std::s
 
 //The edge planes of convex polygons, one list per polygon.
 using BSPWaterEdgeLists = std::vector<const std::vector<BSPWaterPlane>*>;
+
+//A body's faces on one BSP plane with air faces, of every kind, which bound the turbulent faces on the body: the edge
+//planes of those that face the way of the first of them (outward), and of those that face the other way.
+struct BSPWaterBodyPlaneFaces
+{
+    Vector3d          outward{};
+    BSPWaterEdgeLists along{};
+    BSPWaterEdgeLists against{};
+};
+
+//A body's faces by their BSP planes.
+using BSPWaterBodyPlanes = std::unordered_map<std::uint32_t, BSPWaterBodyPlaneFaces>;
 
 //The largest absolute coordinate of the polygon's vertices.
 static double GetPolygonMagnitude(const std::vector<Vector3d>& polygon)
@@ -88,15 +97,18 @@ static BSPWaterPlaneTolerance MakePlaneTolerance(const BSPWaterPlaneFaces& plane
     return {tolerance / 2, tolerance * s_NoiseWidthPerTolerance};
 }
 
-//Adds the edge planes of the body's faces among the given ones to the lists.
-static void AddBodyFaceEdges(const std::vector<BSPWaterShellFace>& faces, const std::vector<std::size_t>& indices, std::uint32_t body, BSPWaterEdgeLists& edgeLists)
+//Adds the edge planes of the shell faces to their bodies' faces on their planes, by which way each faces.
+static void GroupBodyFaces(const std::vector<BSPWaterShellFace>& faces, std::vector<BSPWaterBodyPlanes>& bodyPlanes)
 {
-    for (const auto index : indices)
+    for (const auto& face : faces)
     {
-        const auto& face = faces[index];
+        auto& bodyFaces = bodyPlanes[face.body][face.pFace->plane];
 
-        if (face.body == body)
-            edgeLists.push_back(&face.edges);
+        if (bodyFaces.along.empty())
+            bodyFaces.outward = face.pFace->outward;
+
+        auto& sameWay = Dot(face.pFace->outward, bodyFaces.outward) > 0 ? bodyFaces.along : bodyFaces.against;
+        sameWay.push_back(&face.edges);
     }
 }
 
@@ -105,14 +117,15 @@ class CWaterSurfaceMatcher
 {
 public:
     CWaterSurfaceMatcher(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPWaterBudget& budget) :
-        m_Shells(shells), m_TurbulentFaces(turbulentFaces), m_Meter(budget), m_BodyCovers(shells.size()), m_Surfaces(shells.size())
+        m_Shells(shells), m_TurbulentFaces(turbulentFaces), m_Meter(budget), m_BodyFaces(shells.size()), m_BodyCovers(shells.size()), m_Surfaces(shells.size())
     {
     }
 
     //Matches every body's surface:
     //1. Marks the bodies invisible when the model has no turbulent faces, and stops.
     //2. Indexes the air faces, the faces of other kinds on their planes and the turbulent faces by their BSP planes,
-    //   with the planes of their edges.
+    //   with the planes of their edges, and groups each body's faces by plane and by which way they face. Indexing a
+    //   face charged more work than grouping it.
     //3. Places each turbulent face on the bodies whose air faces it lies on, and flags those it overhangs.
     //4. Checks that the faces each body takes cover its air faces.
     //False when the work or the vertices held exceed the budget, which each step checks as it spends them, before the
@@ -127,6 +140,10 @@ public:
 
         if (!IndexAirFaces() || !IndexBoundFaces() || !IndexCoverFaces())
             return false;
+
+        //The indexed faces no longer move, so the groups can point at their edge planes.
+        GroupBodyFaces(m_AirFaces, m_BodyFaces);
+        GroupBodyFaces(m_BoundFaces, m_BodyFaces);
 
         for (std::size_t coverIndex = 0; coverIndex < m_CoverFaces.size(); ++coverIndex)
         {
@@ -219,7 +236,6 @@ private:
                 if (!IndexFace(face.vertices, planeFaces, boundFace.edges))
                     return false;
 
-                planeFaces.boundFaces.push_back(m_BoundFaces.size());
                 m_BoundFaces.push_back(std::move(boundFace));
             }
         }
@@ -377,8 +393,8 @@ private:
     }
 
     //Finds the bodies whose air faces on the plane the inner polygon of a turbulent face facing along normal overlaps,
-    //each once, and which way the face faces each. The air faces on a plane are in the order of their bodies, so the
-    //contacts with a body follow one another. False when the budget runs out.
+    //each once, and which way the face faces the first of each body's. The air faces on a plane are in the order of
+    //their bodies, so the contacts with a body follow one another. False when the budget runs out.
     bool FindContacts(const std::vector<Vector3d>& inner, const BSPWaterPlaneFaces& planeFaces, const BSPWaterPlaneTolerance& tolerance, const Vector3d& normal, std::vector<BSPWaterFaceContact>& contacts)
     {
         for (const auto airFaceIndex : planeFaces.airFaces)
@@ -392,16 +408,10 @@ private:
             if (!bOverlaps)
                 continue;
 
-            const bool bFacesOut = Dot(normal, airFace.pFace->outward) > 0;
-
             if (!contacts.empty() && contacts.back().body == airFace.body)
-            {
-                auto& contact     = contacts.back();
-                contact.bBothWays = contact.bBothWays || contact.bFacesOut != bFacesOut;
                 continue;
-            }
 
-            const BSPWaterFaceContact contact{airFace.body, bFacesOut, false};
+            const BSPWaterFaceContact contact{airFace.body, Dot(normal, airFace.pFace->outward) > 0};
             contacts.push_back(contact);
         }
 
@@ -421,28 +431,30 @@ private:
         }
     }
 
-    //Whether the inner polygon of a turbulent face on one body reaches past that body's faces on the plane, of every
-    //kind: a brush entity's face, which the compile tools do not clip by the world's brushes, reaches into the wall
-    //that buries part of its side. False when the budget runs out.
-    bool FindReachesPast(const std::vector<Vector3d>& inner, const BSPWaterPlaneFaces& planeFaces, const BSPWaterPlaneTolerance& tolerance, std::uint32_t body, bool& bReachesPast)
+    //Whether the inner polygon of a turbulent face lying on one body reaches past that body's faces on its plane, of
+    //every kind, that face the way of the air faces it lies on: a brush entity's face, which the compile tools do not
+    //clip by the world's brushes, reaches into the wall that buries part of its side. The body's faces that face the
+    //other way bound it on the other side of the plane. False when the budget runs out.
+    bool FindReachesPast(const std::vector<Vector3d>& inner, const BSPWaterCoverFace& cover, const BSPWaterFaceContact& contact, const BSPWaterPlaneTolerance& tolerance, bool& bReachesPast)
     {
-        BSPWaterEdgeLists bodyFaces;
-        AddBodyFaceEdges(m_AirFaces, planeFaces.airFaces, body, bodyFaces);
-        AddBodyFaceEdges(m_BoundFaces, planeFaces.boundFaces, body, bodyFaces);
+        //The contact comes from an air face of the body on the plane, so the body has faces there.
+        const auto& bodyFaces = m_BodyFaces[contact.body].at(cover.pFace->plane);
+        const bool  bAlong    = (Dot(cover.pFace->normal, bodyFaces.outward) > 0) == contact.bFacesOut;
 
-        return FindRemainder(inner, bodyFaces, tolerance, bReachesPast);
+        return FindRemainder(inner, bAlong ? bodyFaces.along : bodyFaces.against, tolerance, bReachesPast);
     }
 
     //Flags the bodies a turbulent face overhangs: every body when it lies on more than one, as it then reaches past the
-    //faces of each; a body it faces both ways, which the volume cannot take it for the top of either way; and the one
-    //body it lies on when it reaches past that body's faces on the plane. False when the budget runs out.
-    bool FlagOverhangs(const std::vector<Vector3d>& inner, const BSPWaterPlaneFaces& planeFaces, const BSPWaterPlaneTolerance& tolerance, const std::vector<BSPWaterFaceContact>& contacts)
+    //faces of each; else the one body it lies on when it reaches past that body's faces on the plane that face the way
+    //of the first air face it lies on. A face that also lies on an air face of the body facing the other way, which
+    //the volume cannot take for the top of either way, reaches past them there. False when the budget runs out.
+    bool FlagOverhangs(const std::vector<Vector3d>& inner, const BSPWaterCoverFace& cover, const BSPWaterPlaneTolerance& tolerance, const std::vector<BSPWaterFaceContact>& contacts)
     {
         const bool bOnSeveralBodies = contacts.size() > 1;
 
         for (const auto& contact : contacts)
         {
-            if (bOnSeveralBodies || contact.bBothWays)
+            if (bOnSeveralBodies)
                 m_Surfaces[contact.body].bOverhanging = true;
         }
 
@@ -451,14 +463,14 @@ private:
         if (!bOnOneBody)
             return true;
 
-        const auto body         = contacts.front().body;
-        bool       bReachesPast = false;
+        const auto& contact      = contacts.front();
+        bool        bReachesPast = false;
 
-        if (!FindReachesPast(inner, planeFaces, tolerance, body, bReachesPast))
+        if (!FindReachesPast(inner, cover, contact, tolerance, bReachesPast))
             return false;
 
         if (bReachesPast)
-            m_Surfaces[body].bOverhanging = true;
+            m_Surfaces[contact.body].bOverhanging = true;
 
         return true;
     }
@@ -486,7 +498,7 @@ private:
 
         AddToSurfaces(coverIndex, contacts);
 
-        if (!FlagOverhangs(inner, planeFaces, tolerance, contacts))
+        if (!FlagOverhangs(inner, cover, tolerance, contacts))
             return false;
 
         m_Meter.ReleaseVertices(inner.size());
@@ -561,6 +573,7 @@ private:
     std::vector<BSPWaterShellFace>                        m_AirFaces{};
     std::vector<BSPWaterShellFace>                        m_BoundFaces{};
     std::vector<BSPWaterCoverFace>                        m_CoverFaces{};
+    std::vector<BSPWaterBodyPlanes>                       m_BodyFaces{};
     std::vector<BSPWaterPlaneCovers>                      m_BodyCovers{};
     std::vector<BSPWaterBodySurface>                      m_Surfaces{};
 };

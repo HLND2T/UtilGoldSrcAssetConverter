@@ -953,7 +953,8 @@ static void TestInvisibleWater()
 
 //A body's faces of other kinds on the plane of its air face, such as the part of a brush entity's side a wall buries,
 //need no cover, and a face on the body may reach over them without overhanging it; a face only over them lies on no air
-//face. A face over another body's faces of other kinds reaches past its own body.
+//face. A face over another body's faces of other kinds reaches past its own body, as does a face over the body's faces
+//that face the other way, which bound it on the other side of the plane.
 static void TestFacesOfOtherKinds()
 {
     const auto air      = MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, s_ModelExtent);
@@ -982,6 +983,12 @@ static void TestFacesOfOtherKinds()
 
         const auto bodies = MatchShells({MakeSurfaceShell({air}), other}, {overBoth});
         Require(bodies.front().bOverhanging && bodies.back().faces.empty(), "a face over another body's face of another kind overhangs its own");
+
+        const BSPWaterBoundaryFace underFace{kind, s_SurfacePlane, {0, 0, -1}, buried};
+
+        auto facingDown = MakeSurfaceShell({air});
+        facingDown.faces.push_back(underFace);
+        Require(MatchShells({facingDown}, {overBoth}).front().bOverhanging, "a face over the body's face of another kind that faces the other way overhangs it");
     }
 }
 

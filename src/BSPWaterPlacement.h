@@ -20,11 +20,13 @@
 //maps put no water surface.
 namespace GoldSrcAssetConverter
 {
-//Where a model's water is in the map: the model, its bounds in its own coordinates, the offset of its coordinates in
-//the world's (a brush entity's origin, zero for the world) and its liquid (a brush entity's skin contents; the world's
-//water has the contents of its leaves). A brush entity the engine draws rotated cannot be placed by an offset.
+//Where a model's water is in the map: the entity that places it (an index into the entity lump, 0 for the world), the
+//model, its bounds in its own coordinates, the offset of its coordinates in the world's (a brush entity's origin, zero
+//for the world) and its liquid (a brush entity's skin contents; the world's water has the contents of its leaves).
+//Several entities may place the same model. A brush entity the engine draws rotated cannot be placed by an offset.
 struct BSPWaterPlacement
 {
+    std::uint32_t entity{};
     std::uint32_t model{};
     Vector3d      origin{};
     Vector3d      mins{};
@@ -45,19 +47,22 @@ struct BSPPlacedWaterShells
 
 //Places the shells of a model's bodies in the map: pushes each air face, offset into the other model's coordinates,
 //down the tree of the world (unless the model is the world) and then of each other brush entity's water whose bounds
-//it reaches, and classifies each piece by what that model puts outside it:
+//it reaches, clipped to those bounds, as long as some of it is still in the air, and classifies each piece by what
+//that model puts outside it:
 //- Empty: the piece stays air, to be checked against the next model.
 //- Liquid: a Liquid face, which needs no surface. Another liquid than the body's also sets bMixedLiquid, as within a
 //  model. A brush entity's non-empty leaves are its skin's liquid, whatever their compiled contents.
 //- Sky: a Sky face; any other contents: a Solid face.
 //A face whose pieces are all of one kind keeps its polygon whole; the pieces of the others replace it. Pieces without
 //area (HasPolygonArea) are dropped. A piece that lies on a node's plane (IsPolygonOnPlane) goes to the side its outward
-//normal points to, where what is outside it is: a brush's side against the face of a wall is in the wall. The faces of
-//other kinds are kept as they are. A model whose tree cannot be used places nothing in the others.
-//The work counts as FindWaterFragments counts it, and comparing a face's bounds with a model's costs one; the held
-//vertices are the pieces on their way down and the air faces placed. shells must be FindWaterBodyShells of bodies, of
-//the water of placement's model in hull, and brushWater the placements of the map's brush entity water, which may
-//include placement's own.
+//normal points to, where what is outside it is: a brush's side against the face of a wall is in the wall. A piece on a
+//side of a brush entity's bounds is likewise within them when its outward normal points into them. The faces of other
+//kinds are kept as they are. A model whose tree cannot be used places nothing in the others.
+//The work counts as FindWaterFragments counts it, clipping to a side of the bounds as a node, and comparing a face's
+//bounds with a model's costs one; the held vertices are the pieces on their way down and the air faces placed. shells
+//must be FindWaterBodyShells of bodies, of the water of placement's model in hull, and brushWater the placements of the
+//map's brush entity water, which may include placement's own entity; another entity of the same model is placed against
+//like any other.
 BSPPlacedWaterShells PlaceWaterBodyShells(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBody>& bodies, const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 
