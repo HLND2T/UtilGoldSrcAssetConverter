@@ -5,6 +5,7 @@
 #        pragma once
 #    endif
 
+#    include "BSPWaterGeometry.h"
 #    include "BSPWaterShell.h"
 #    include "BSPWaterSurface.h"
 #    include "BSPWaterVolume.h"
@@ -19,9 +20,6 @@
 //of its shell that the top does not cover, welded where they meet.
 namespace GoldSrcAssetConverter
 {
-//The corners of a triangle.
-constexpr std::size_t BSPTriangleCorners = 3;
-
 //How many tolerances apart along an axis two vertices of one point may be, as WeldWaterBodyMeshes welds them.
 constexpr double BSPWaterWeldTolerances = 4;
 
@@ -46,16 +44,21 @@ enum class BSPWaterMeshResult : std::uint32_t
     NonManifoldEdge, //an edge's triangles do not pair up: more run along it one way than back, or, where more than two
                      //share it, they do not alternate around it, two leave it the same way, or they pair but its ends
                      //join its sides
-    InwardFacing     //the triangles enclose a volume that is not positive: they face into the body
+    InwardFacing,    //the triangles enclose a volume that is not positive: they face into the body
+    Exposed          //PushWaterBodyMeshes cannot push its solid faces into the solid at any distance it tries
 };
 
 //The mesh of one body, its triangles indexing its vertices. A mesh that is not closed keeps what was built, for
-//diagnostics; an unmatched body's is empty.
+//diagnostics; an unmatched body's is empty. pushDistance is how far PushWaterBodyMeshes pushed its solid faces into
+//the solid, 0 before or when it could not; bSlopedWaterline is whether their strips along the waterline slope down
+//into the solid instead of continuing the water surface.
 struct BSPWaterBodyMesh
 {
     BSPWaterMeshResult                result{};
     std::vector<Vector3d>             vertices{};
     std::vector<BSPWaterMeshTriangle> triangles{};
+    double                            pushDistance{};
+    bool                              bSlopedWaterline{};
 };
 
 //The meshes of a model's bodies, and what welding them took: the work, and the most vertices held at once, as

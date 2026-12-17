@@ -140,6 +140,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPWaterFragments.cpp
   src/BSPWaterPlacement.cpp
   src/BSPWaterMesh.cpp
+  src/BSPWaterPush.cpp
   src/BSPWaterShell.cpp
   src/BSPWaterSurface.cpp
   src/BSPWaterVolume.cpp
@@ -285,6 +286,14 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
     target_compile_options(UtilGoldSrcAssetConverterBSPWaterMeshTests PRIVATE /bigobj /utf-8)
   endif()
   add_test(NAME UtilGoldSrcAssetConverter.BSPWaterMesh COMMAND UtilGoldSrcAssetConverterBSPWaterMeshTests)
+
+  add_executable(UtilGoldSrcAssetConverterBSPWaterPushTests tests/BSPWaterPushTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterBSPWaterPushTests PRIVATE UtilGoldSrcAssetConverterCore)
+  target_include_directories(UtilGoldSrcAssetConverterBSPWaterPushTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterBSPWaterPushTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.BSPWaterPush COMMAND UtilGoldSrcAssetConverterBSPWaterPushTests)
 
   # The DLL through its published interface only, loaded from the path given.
   add_executable(UtilGoldSrcAssetConverterDllTests

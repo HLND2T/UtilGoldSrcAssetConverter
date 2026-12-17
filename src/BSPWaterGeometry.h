@@ -12,6 +12,7 @@
 #    include <array>
 #    include <cmath>
 #    include <cstddef>
+#    include <limits>
 #    include <utility>
 #    include <vector>
 
@@ -26,6 +27,9 @@ constexpr double BSPWaterLengthEpsilon = 1.0 / 1024.0;
 
 //The fewest vertices of a polygon with area.
 constexpr std::size_t BSPMinPolygonVertices = 3;
+
+//The corners of a triangle.
+constexpr std::size_t BSPTriangleCorners = 3;
 
 //The planes of a box, one per side.
 constexpr std::size_t BSPBoxPlanes = 6;
@@ -308,6 +312,91 @@ inline Vector3d MakePerpendicularUnit(const Vector3d& n)
     const Vector3d u = std::fabs(n.x) < s_BasisAxisThreshold ? Cross(n, {1, 0, 0}) : Cross(n, {0, 1, 0});
 
     return u * (1.0 / Length(u));
+}
+
+//The vector scaled to unit length, or the zero vector when it has none.
+inline Vector3d MakeUnitVector(const Vector3d& vector)
+{
+    const double length = Length(vector);
+
+    return length > 0 ? vector * (1.0 / length) : Vector3d{};
+}
+
+//Whether the triangle has corners farther than BSPWaterLengthEpsilon on both sides of a plane, given their distances.
+inline bool StraddlesPlane(const std::array<double, BSPTriangleCorners>& distances)
+{
+    const double lowest  = std::min({distances[0], distances[1], distances[2]});
+    const double highest = std::max({distances[0], distances[1], distances[2]});
+
+    return lowest < -BSPWaterLengthEpsilon && highest > BSPWaterLengthEpsilon;
+}
+
+//The corners' distances from the plane through origin with the unit normal.
+inline std::array<double, BSPTriangleCorners> GetPlaneDistances(const std::array<Vector3d, BSPTriangleCorners>& corners, const Vector3d& origin, const Vector3d& normal)
+{
+    return {Dot(corners[0] - origin, normal), Dot(corners[1] - origin, normal), Dot(corners[2] - origin, normal)};
+}
+
+//The span, from low to high as positions along direction, of the segment where the triangle crosses a plane, given its
+//corners' distances from the plane.
+inline std::pair<double, double> GetCrossingSpan(const std::array<Vector3d, BSPTriangleCorners>& corners, const std::array<double, BSPTriangleCorners>& distances, const Vector3d& direction)
+{
+    //Each edge meets the plane at most at its first corner and at one point inside it.
+    constexpr std::size_t s_EdgeMeetings = 2;
+
+    double low  = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+
+    for (std::size_t i = 0; i < BSPTriangleCorners; ++i)
+    {
+        const std::size_t j = (i + 1) % BSPTriangleCorners;
+        const double      a = distances[i];
+        const double      b = distances[j];
+
+        std::array<Vector3d, s_EdgeMeetings> points{};
+        std::size_t                          count = 0;
+
+        //The edge's first corner on the plane.
+        if (a == 0)
+            points[count++] = corners[i];
+
+        //The edge crossing the plane between its corners.
+        if ((a < 0 && b > 0) || (a > 0 && b < 0))
+            points[count++] = corners[i] + (corners[j] - corners[i]) * (a / (a - b));
+
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            const double along = Dot(points[k], direction);
+            low                = std::min(low, along);
+            high               = std::max(high, along);
+        }
+    }
+
+    return {low, high};
+}
+
+//Whether two triangles cross: each has corners farther than BSPWaterLengthEpsilon on both sides of the other's plane,
+//and the parts of the line where their planes meet that they cover overlap by more than it. Triangles that only touch,
+//or lie in one plane, do not cross.
+inline bool DoTrianglesCross(const std::array<Vector3d, BSPTriangleCorners>& a, const std::array<Vector3d, BSPTriangleCorners>& b)
+{
+    const auto aNormal = MakeUnitVector(Cross(a[1] - a[0], a[2] - a[0]));
+    const auto bNormal = MakeUnitVector(Cross(b[1] - b[0], b[2] - b[0]));
+    const auto line    = MakeUnitVector(Cross(aNormal, bNormal));
+
+    if (Dot(line, line) == 0)
+        return false;
+
+    const auto bDistances = GetPlaneDistances(b, a[0], aNormal);
+    const auto aDistances = GetPlaneDistances(a, b[0], bNormal);
+
+    if (!StraddlesPlane(bDistances) || !StraddlesPlane(aDistances))
+        return false;
+
+    const auto aSpan = GetCrossingSpan(a, aDistances, line);
+    const auto bSpan = GetCrossingSpan(b, bDistances, line);
+
+    return std::min(aSpan.second, bSpan.second) - std::max(aSpan.first, bSpan.first) > BSPWaterLengthEpsilon;
 }
 
 //A square on the plane, centered on the projection of center onto it and large enough to contain the plane's
