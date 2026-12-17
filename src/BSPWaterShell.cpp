@@ -50,8 +50,17 @@ std::vector<BSPWaterBodyShell> FindWaterBodyShells(const std::vector<BSPWaterBod
 
         if (fragment.otherCell != BSPNoWaterCell)
         {
+            //A boundary between liquids marks both bodies: a face that lies on a nearly parallel plane is routed across
+            //it, so the boundary may be found from one side only.
             if (NormalizeLiquidContents(water.cells[fragment.otherCell].contents) != bodies[bodyIndex].contents)
+            {
                 shell.bMixedLiquid = true;
+
+                const auto otherBodyIndex = cellBodies[fragment.otherCell];
+
+                if (otherBodyIndex != s_NoWaterBody)
+                    shells[otherBodyIndex].bMixedLiquid = true;
+            }
 
             continue;
         }

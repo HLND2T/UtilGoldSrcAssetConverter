@@ -8,6 +8,7 @@
 #    include "BSPWaterVolume.h"
 #    include "Vector3d.h"
 
+#    include <cstddef>
 #    include <cstdint>
 #    include <limits>
 #    include <vector>
@@ -29,23 +30,27 @@ struct BSPWaterFragment
     std::vector<Vector3d> vertices{};
 };
 
-//The fragments of a model's water. bWithinBudget is false, and fragments empty, when finding them takes more clips or
-//fragments than the budget allows.
+//The fragments of a model's water, and what finding them took: the work, and the most vertices held at once, as
+//BSPWaterBudget counts them. bWithinBudget is false, and fragments empty, when finding them takes more of either than
+//the budget allows; work and peakHeldVertices then tell how far it got.
 struct BSPWaterFragments
 {
     bool                          bWithinBudget{};
     std::vector<BSPWaterFragment> fragments{};
+    std::uint64_t                 work{};
+    std::size_t                   peakHeldVertices{};
 };
 
 //Finds the fragments of every cell of water: the cell's face on each plane of its BSP path (the plane clipped by the
-//model's bounds and the cell's other half-spaces) pushed down the sibling subtree, across the plane, into a fragment per
-//leaf it reaches. Faces and fragments without area (HasPolygonArea) are dropped. Planes are taken as the engine tests
-//points against them (MakeWaterPlane). A fragment that lies on a plane of the subtree (IsPolygonOnPlane), as on a plane
-//a malformed tree repeats or on a nearly parallel one that stays within BSPWaterLengthEpsilon of it, goes to the side
-//across the face: a gap narrower than the tolerance is no gap. For a malformed tree also: a half-space that coincides
-//with the face's plane, which the path repeats, does not clip the face, and the face is found once, at its first node;
-//a cell between the two sides of one plane has no faces. The water and the hull must be usable, as FindModelWater
-//requires.
+//model's bounds and the cell's other half-spaces) pushed down the sibling subtree, across the plane, into a fragment
+//per leaf it reaches. Faces and fragments without area (HasPolygonArea) are dropped. Planes are taken as the engine
+//tests points against them (MakeWaterPlane); a plane without a normal is a constant, which sends every piece to one
+//side. A fragment that lies on a plane of the subtree (IsPolygonOnPlane), as on a plane a malformed tree repeats or on
+//a nearly parallel one that stays within BSPWaterLengthEpsilon of it, goes to the side across the face: a gap narrower
+//than the tolerance is no gap. For a malformed tree also: a half-space whose boundary stays within the tolerance of the
+//face's over the model's bounds, as a repeated plane's does, does not clip the face, and the face is found once, at its
+//first node; a cell between the two sides of such a pair has no faces. The water and the hull must be usable, as
+//FindModelWater requires.
 BSPWaterFragments FindWaterFragments(const BSPModelWater& water, const BSPPointHull& hull, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 

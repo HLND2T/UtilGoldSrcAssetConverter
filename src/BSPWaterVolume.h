@@ -39,23 +39,24 @@ const char* GetLiquidContentsType(std::int32_t contents);
 //BSPContentsNotLiquid for contents that are not liquid. Currents compare equal to water, as the engine treats them.
 std::int32_t NormalizeLiquidContents(std::int32_t contents);
 
-//The default limits of BSPWaterBudget.
-constexpr std::size_t   BSPMaxWaterCells      = 1024;
-constexpr std::size_t   BSPMaxWaterHalfSpaces = std::size_t{1} << 18;
-constexpr std::uint64_t BSPMaxWaterClips      = std::uint64_t{1} << 24;
-constexpr std::size_t   BSPMaxWaterFragments  = std::size_t{1} << 16;
+//The default limits of BSPWaterBudget, generous estimates not yet calibrated on real maps.
+constexpr std::size_t   BSPMaxWaterCells        = 1024;                   //cells of one model
+constexpr std::size_t   BSPMaxWaterHalfSpaces   = std::size_t{1} << 18;   //half-spaces of their paths, 2 MiB of them
+constexpr std::uint64_t BSPMaxWaterWork         = std::uint64_t{1} << 26; //units of work, as BSPWaterBudget counts them
+constexpr std::size_t   BSPMaxWaterHeldVertices = std::size_t{1} << 20;   //vertices held at once, 24 MiB of them
 
 //The work the water volume generator spends on one model's water, beyond which it declines that water whole, which the
 //converter then keeps as thin walls: a pathological BSP must not exhaust the converter's memory or time. The cells and
-//their half-spaces bound the memory of the cells; the clips (a polygon clipped by one plane, or tested against one) and
-//the fragments the time and memory of their faces. The defaults are generous estimates, not yet calibrated on real
-//maps.
+//their half-spaces bound the memory of the cells. The work bounds the time of their faces: clipping a polygon by a
+//plane, testing it against one, or measuring its area costs its vertex count, and comparing two half-spaces of a path
+//costs one. The held vertices bound the memory of the faces: the vertices of the fragments found and of the pieces
+//still to split, at the most at any moment (the shells copy at most the fragments').
 struct BSPWaterBudget
 {
     std::size_t   maxCells{BSPMaxWaterCells};
     std::size_t   maxHalfSpaces{BSPMaxWaterHalfSpaces};
-    std::uint64_t maxClips{BSPMaxWaterClips};
-    std::size_t   maxFragments{BSPMaxWaterFragments};
+    std::uint64_t maxWork{BSPMaxWaterWork};
+    std::size_t   maxHeldVertices{BSPMaxWaterHeldVertices};
 };
 
 //A half-space of a convex cell: the plane of a node on the cell's BSP path, and whether the cell is on its front side.
@@ -64,6 +65,18 @@ struct BSPCellHalfSpace
     std::uint32_t plane{};
     bool          bFront{};
 };
+
+//The child of the half-space's node on the half-space's side.
+constexpr std::size_t GetHalfSpaceChild(const BSPCellHalfSpace& halfSpace)
+{
+    return halfSpace.bFront ? BSPFrontChild : BSPBackChild;
+}
+
+//The child of the half-space's node across its plane.
+constexpr std::size_t GetHalfSpaceSibling(const BSPCellHalfSpace& halfSpace)
+{
+    return halfSpace.bFront ? BSPBackChild : BSPFrontChild;
+}
 
 //A leaf whose contents is liquid, as the convex cell its BSP path cuts from the model's bounds. The leaf's parent node
 //and the side its last half-space names place it in the tree, where a malformed BSP may name one leaf twice.

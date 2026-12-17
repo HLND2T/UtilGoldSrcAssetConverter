@@ -55,8 +55,8 @@ constexpr std::uint32_t s_UnknownModel  = 2;
 constexpr double s_ModelMin = 0.0;
 constexpr double s_ModelMax = 128.0;
 
-//The test hull's liquid cells, and the half-spaces of their paths: two on the water's, three on the slime's and three on
-//the lava's.
+//The test hull's liquid cells, and the half-spaces of their paths: two on the water's, three on the slime's and three
+//on the lava's.
 constexpr std::size_t s_TestHullCells      = 3;
 constexpr std::size_t s_TestHullHalfSpaces = 8;
 
@@ -65,8 +65,8 @@ constexpr std::int32_t s_ClipContents        = -8;
 constexpr std::int32_t s_TranslucentContents = -15;
 
 //A hull 0 whose floor's back side holds backContents and whose front holds the water, slime and lava: below z = 0 is
-//backContents, at z >= 64 is water, and between them x >= 64 is slime and x < 64 is lava. The world model has this tree;
-//the second model's tree is not known.
+//backContents, at z >= 64 is water, and between them x >= 64 is slime and x < 64 is lava. The world model has this
+//tree; the second model's tree is not known.
 static BSPPointHull MakeTestHull(std::int32_t backContents = BSPContentsSolid)
 {
     BSPPointHull hull;
@@ -161,8 +161,9 @@ static void TestFindWaterSharedSubtree()
         {{0, 0, 1}, s_WaterTopHeight, s_PlaneZ},
     };
 
-    //Both children of the floor node are the water top node, which is so reached twice and its subtree shared (both of
-    //its own children are the same leaf); a tree that shares a node is not a usable partition and has no cells.
+    //Both children of the floor node are the water top node, which is therefore reached twice, so its subtree is shared
+    //(both of its own children are the same leaf); a tree that shares a node is not a usable partition and has no
+    //cells.
     hull.nodes = {
         {s_FloorPlane, {s_WaterTopNode, s_WaterTopNode}},
         {s_WaterTopPlane, {GetBSPLeafChild(s_BackLeaf), GetBSPLeafChild(s_BackLeaf)}},
@@ -213,12 +214,13 @@ static void TestFindWaterBudget()
     --fewerHalfSpaces.maxHalfSpaces;
     Require(FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs(), fewerHalfSpaces).cells.empty(), "water of more half-spaces than the budget has no cells");
 
-    //A brush's water holds every leaf that is not empty, the solid below the floor too: a cell more than the liquid leaves.
+    //A brush's water holds every leaf that is not empty, the solid below the floor too, so it has one cell more than
+    //the liquid leaves.
     Require(FindBrushWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs(), BSPContentsWater, budget).cells.empty(), "a brush's water takes the budget too");
 }
 
-//A complete tree of depth levels whose leaves are all water: 2^depth cells, each with depth half-spaces. The nodes share
-//one plane, which extraction does not look at.
+//A complete tree of depth levels whose leaves are all water: 2^depth cells, each with depth half-spaces. The nodes
+//share one plane, which extraction does not look at.
 static BSPPointHull MakeCompleteWaterHull(std::size_t depth)
 {
     const std::size_t nodes = (std::size_t{1} << depth) - 1;
