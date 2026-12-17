@@ -77,11 +77,11 @@ static double GetPolygonMagnitude(const std::vector<Vector3d>& polygon)
     return magnitude;
 }
 
-//The tolerance of the faces on a plane: BSPWaterLengthEpsilon, or BSPWaterRoundingPerUnit of their largest coordinate
+//The tolerance of the faces on a plane: BSPWaterVertexRounding, or BSPWaterRoundingPerUnit of their largest coordinate
 //when that is more.
 static BSPWaterPlaneTolerance MakePlaneTolerance(const BSPWaterPlaneFaces& planeFaces)
 {
-    const double tolerance = std::max(BSPWaterLengthEpsilon, planeFaces.magnitude * BSPWaterRoundingPerUnit);
+    const double tolerance = std::max(BSPWaterVertexRounding, planeFaces.magnitude * BSPWaterRoundingPerUnit);
 
     return {tolerance / 2, tolerance * s_NoiseWidthPerTolerance};
 }

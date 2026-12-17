@@ -96,12 +96,12 @@ constexpr float s_BoxHalfWidth = 16.0f;
 constexpr float s_BoxDepth     = 16.0f;
 
 //Strips narrower and wider than the tolerance, along an edge of the surface.
-constexpr double s_NarrowStrip = BSPWaterLengthEpsilon / 2.0;
-constexpr double s_WideStrip   = BSPWaterLengthEpsilon * 2.0;
+constexpr double s_NarrowStrip = BSPWaterVertexRounding / 2.0;
+constexpr double s_WideStrip   = BSPWaterVertexRounding * 2.0;
 
 //A gap or an overhang wider than the tolerance by a narrow strip, which a split can cut into two strips each narrower
 //than the tolerance, s_SplitStrip wide.
-constexpr double s_SplitGap   = BSPWaterLengthEpsilon + s_NarrowStrip;
+constexpr double s_SplitGap   = BSPWaterVertexRounding + s_NarrowStrip;
 constexpr double s_SplitStrip = s_SplitGap / 2.0;
 
 //The noisy apex fixture: water below the surface in a wedge between x + y = s_ApexX and x - y = s_ApexX, closed below
@@ -117,7 +117,7 @@ constexpr double s_FarEdgeRise = 0.75;
 constexpr double s_TJunctionX  = 3.0;
 
 //The far pool fixture: a square air face s_ModelExtent to each side of (s_FarPoolX, 0) on the surface.
-constexpr double s_FarPoolX = 16384.0;
+constexpr double s_FarPoolX = 262144.0;
 
 //The tolerance boundary fixture: a square air face turned by each of s_BoundaryTurns steps of a quarter turn, whose
 //slanted edges make the clipping round.
@@ -714,7 +714,7 @@ static void TestSurfaceTolerance()
 }
 
 //Far from the origin the tolerance grows with the coordinates, as their float rounding does: a gap or an overhang
-//wider than BSPWaterLengthEpsilon is within it there.
+//wider than BSPWaterVertexRounding is within it there.
 static void TestFarSurfaceTolerance()
 {
     const double minX      = s_FarPoolX - s_ModelExtent;
@@ -722,7 +722,7 @@ static void TestFarSurfaceTolerance()
     const double tolerance = maxX * BSPWaterRoundingPerUnit;
     const double narrow    = tolerance / 2.0;
     const double wide      = tolerance * 2.0;
-    Require(narrow > BSPWaterLengthEpsilon, "half the far pool's tolerance is wider than the tolerance near the origin");
+    Require(narrow > BSPWaterVertexRounding, "half the far pool's tolerance is wider than the tolerance near the origin");
 
     const auto shell = MakeSurfaceShell({MakeSurfaceRectangle(minX, maxX, -s_ModelExtent, s_ModelExtent)});
 
@@ -808,7 +808,7 @@ static void TestThinAirFace()
 static void TestReachPastStrip()
 {
     const auto water = MakeSurfaceShell({MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, s_ModelExtent)});
-    const auto next  = MakeSurfaceShell({MakeSurfaceRectangle(BSPWaterLengthEpsilon, s_ModelExtent, -s_ModelExtent, s_ModelExtent)});
+    const auto next  = MakeSurfaceShell({MakeSurfaceRectangle(BSPWaterVertexRounding, s_ModelExtent, -s_ModelExtent, s_ModelExtent)});
     const auto face  = MakeUpFace(s_FirstFace, MakeSurfaceRectangle(-s_ModelExtent, s_SplitGap, -s_ModelExtent, s_ModelExtent));
 
     const auto bodies = MatchShells({water, next}, {face});
@@ -855,7 +855,7 @@ static void TestToleranceBoundary()
         const Vector3d across{std::cos(angle), std::sin(angle), 0};
         const Vector3d u = across * halfWidth;
         const Vector3d v{-u.y, u.x, 0};
-        const Vector3d moved = across * BSPWaterLengthEpsilon;
+        const Vector3d moved = across * BSPWaterVertexRounding;
 
         const auto shell     = MakeSurfaceShell({{u * -1.0 - v, u - v, u + v, u * -1.0 + v}});
         const auto gapFace   = MakeUpFace(s_FirstFace, {u * -1.0 - v, u - moved - v, u - moved + v, u * -1.0 + v});

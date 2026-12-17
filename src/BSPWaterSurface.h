@@ -17,10 +17,17 @@
 //faces. The volume takes them for its top, so they must cover that boundary, and only it.
 namespace GoldSrcAssetConverter
 {
+//How far a map's faces can be from where their planes put them near the origin: Valve's compile tools round many
+//vertices to a grid of 0.01 units, up to 0.005 off in each coordinate, which moves an edge up to 0.005 * sqrt(3)
+//across. The smallest power of two above that; on the maps of Half-Life it lets the surfaces of 258 of 273 bodies
+//match, against 229 with BSPWaterLengthEpsilon. The bodies a wider tolerance would match have gaps of 0.04 units or
+//more, which are in the map.
+constexpr double BSPWaterVertexRounding = 1.0 / 64;
+
 //How far, per unit of distance from the origin, a map's faces can be from where the compile tools computed them: the
 //BSP stores vertices and planes as floats, which round to within 2^-24 of a coordinate, and a vertex's three
-//coordinates and its plane's normal and distance add their roundings up. At 4096 units it equals BSPWaterLengthEpsilon.
-//An estimate, not yet calibrated on real maps.
+//coordinates and its plane's normal and distance add their roundings up. It exceeds BSPWaterVertexRounding past 65536
+//units.
 constexpr double BSPWaterRoundingPerUnit = 1.0 / (1 << 22);
 
 //A face the engine draws as turbulence (its texture's name starts with '!', "laser" or "water"), as the matching takes
@@ -68,7 +75,7 @@ struct BSPWaterSurfaces
 };
 
 //Matches the model's turbulent faces with the air faces of its bodies' shells, on each BSP plane within the plane's
-//tolerance: BSPWaterLengthEpsilon, or BSPWaterRoundingPerUnit of the largest coordinate of the air faces and the
+//tolerance: BSPWaterVertexRounding, or BSPWaterRoundingPerUnit of the largest coordinate of the air faces and the
 //turbulent faces on the plane when that is more. A polygon's part wider than the tolerance is its inner polygon, what
 //is left inside its edges moved inward by half the tolerance; a polygon covers what its edges moved outward by half
 //the tolerance enclose. A gap or an overhang then counts when it is wider than the tolerance, however the faces beside
