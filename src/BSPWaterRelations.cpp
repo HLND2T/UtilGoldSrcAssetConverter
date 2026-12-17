@@ -36,7 +36,7 @@ std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> MapWaterLeavesToBo
 }
 
 //Keeps the first reason a body cannot be a volume.
-static void Block(BSPWaterVolumeBlock& block, BSPWaterVolumeBlock reason)
+static void KeepFirstBlock(BSPWaterVolumeBlock& block, BSPWaterVolumeBlock reason)
 {
     if (block == BSPWaterVolumeBlock::None)
         block = reason;
@@ -45,15 +45,15 @@ static void Block(BSPWaterVolumeBlock& block, BSPWaterVolumeBlock reason)
 //The reason a body knows of itself, before its neighbors: the caller's, its model moving, or its mesh not closed.
 static BSPWaterVolumeBlock GetOwnBlock(const BSPPlacedWaterBodies& placed, const BSPPlacedWaterBody& body)
 {
-    const bool bMesh = body.result == BSPWaterMeshResult::Closed || body.result == BSPWaterMeshResult::Exposed;
-
     if (body.block != BSPWaterVolumeBlock::None)
         return body.block;
 
     if (placed.bMoves)
         return BSPWaterVolumeBlock::Moves;
 
-    return bMesh ? BSPWaterVolumeBlock::None : BSPWaterVolumeBlock::NotClosed;
+    const bool bMeshClosesBody = body.result == BSPWaterMeshResult::Closed || body.result == BSPWaterMeshResult::Exposed;
+
+    return bMeshClosesBody ? BSPWaterVolumeBlock::None : BSPWaterVolumeBlock::NotClosed;
 }
 
 //Relates the bodies of the map's models, as RelateWaterBodies describes, numbering the bodies of all the models in
@@ -171,12 +171,12 @@ private:
 
             if (!pBodies)
             {
-                Block(m_Blocks[index], BSPWaterVolumeBlock::UnknownNeighbor);
+                KeepFirstBlock(m_Blocks[index], BSPWaterVolumeBlock::UnknownNeighbor);
                 continue;
             }
 
             if (pBodies->size() > 1)
-                Block(m_Blocks[index], BSPWaterVolumeBlock::AmbiguousNeighbor);
+                KeepFirstBlock(m_Blocks[index], BSPWaterVolumeBlock::AmbiguousNeighbor);
 
             for (const auto other : *pBodies)
                 JoinNeighborBody(index, body, model, other);
@@ -191,17 +191,17 @@ private:
 
         if (other >= bodies.size())
         {
-            Block(m_Blocks[index], BSPWaterVolumeBlock::UnknownNeighbor);
+            KeepFirstBlock(m_Blocks[index], BSPWaterVolumeBlock::UnknownNeighbor);
             return;
         }
 
         const auto& otherBody = bodies[other];
 
         if (otherBody.liquid != body.liquid)
-            Block(m_Blocks[index], BSPWaterVolumeBlock::OtherLiquid);
+            KeepFirstBlock(m_Blocks[index], BSPWaterVolumeBlock::OtherLiquid);
 
         if (body.bLiquidStays && otherBody.bLiquidStays)
-            Block(m_Blocks[index], BSPWaterVolumeBlock::BothStay);
+            KeepFirstBlock(m_Blocks[index], BSPWaterVolumeBlock::BothStay);
 
         const auto root      = FindGroupRoot(m_Links, index);
         const auto otherRoot = FindGroupRoot(m_Links, m_FirstBodies[model] + other);

@@ -423,22 +423,25 @@ liquid contents and whose model is an inline submodel: the non-empty leaves of t
 there the skin). The connected cells of one liquid of a model are a body. Each body's boundary is matched with the
 water faces the converter exports for its model, welded into a mesh, and its faces on walls and floors pushed into the
 solid behind them, and those against other water into that water. Bodies whose boundaries meet another model's water
-join a group: a group is one volume or none. A group is none, its water staying thin, for the first reason found:
+join a group: a group is one volume or none. A group is no volume, its water staying thin, for the first reason
+found:
 
-- an entity rotates its model, or more than one entity shows the model (one mesh would serve all of them);
+- an entity rotates its model (the generator does not place rotated water, and other water does not meet it), or
+  more than one entity shows the model (one mesh would serve all of them);
 - finding a model's water takes more than the generator's budget;
-- a body borders water of another liquid of its model, or meets another model's water of another liquid;
+- a body borders water of another liquid;
 - an entity may move: it has a `targetname`, is a door that starts open, or is of a class that moves by itself;
 - a body's surface does not close it, or no body of the group is closed;
-- a body meets water the generator does not place (a rotated entity's), or a leaf of more than one body;
+- a body meets water it cannot name: an entity no water source is placed by, a leaf no body holds, or a leaf of
+  more than one body;
 - two bodies meet face to face, the liquid faces of both staying where they are;
 - the water faces of the group have more than one texture, or the group has none, so there is no one material to
   draw it with.
 
-Each group that is none is an `Info` diagnostic `WaterVolumeDegraded` naming the group, its bodies, the reason and the
-body it comes from; so is a model whose water exceeds the budget before it has bodies, and the map's water when its
-hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the bodies (`waterBodyCount`), the groups that are
-volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`), and the groups that stay thin water
+Each group that is no volume is an `Info` diagnostic `WaterVolumeDegraded` naming the group, its bodies, the reason
+and the body it comes from; so is a model whose water exceeds the budget before it has bodies, and the map's water
+when its hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the bodies (`waterBodyCount`), the groups
+that are volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`), and the groups that stay thin water
 (`degradedWaterGroupCount`); all are 0 when the options export no volumes.
 
 ## Shadow proxy

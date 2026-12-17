@@ -2,9 +2,12 @@
 //volumes, and why the others stay thin water.
 #include "BSPWaterVolumeBuilder.h"
 
+#include "BSPWaterBodies.h"
 #include "BSPWaterFragments.h"
+#include "BSPWaterShell.h"
 #include "BSPWaterTreeSplitter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -69,8 +72,15 @@ constexpr std::size_t s_BrushSource = 1;
 constexpr std::size_t s_FirstBody  = 0;
 constexpr std::size_t s_FirstGroup = 0;
 
-//A budget of work that finding the fragments of the pool's cell exceeds.
-constexpr std::uint64_t s_TinyWork = 1;
+//A budget of work that finding the fragments of the pool's cell exceeds, and budgets of cells and half-spaces that
+//finding the pool's cell does.
+constexpr std::uint64_t s_TinyWork     = 1;
+constexpr std::size_t   s_NoCells      = 0;
+constexpr std::size_t   s_NoHalfSpaces = 0;
+
+//A brush water entity's model under the pool's surface, at its center: its water lies wholly in the pool's.
+constexpr float s_SubmergedTop    = -4.0f;
+constexpr float s_SubmergedBottom = -12.0f;
 
 //Adds a node splitting by the plane to the hull, its children front and back, and returns its index.
 static std::int32_t AddNode(BSPPointHull& hull, const BSPRawPlane& plane, std::int32_t front, std::int32_t back)
@@ -117,23 +127,25 @@ static std::int32_t AddBoxTree(BSPPointHull& hull, const Vector3d& mins, const V
     return AddNode(hull, {{1, 0, 0}, static_cast<float>(maxs.x), s_PlaneX}, empty, west);
 }
 
-//The bounds of the brush model at the pool's center.
+//The lower bounds of the brush model at the pool's center.
 static Vector3d GetCenterBoxMins()
 {
     return {-s_BrushHalfWidth, -s_BrushHalfWidth, -s_BrushHalfWidth};
 }
 
+//The upper bounds of the brush model at the pool's center.
 static Vector3d GetCenterBoxMaxs()
 {
     return {s_BrushHalfWidth, s_BrushHalfWidth, s_BrushHalfWidth};
 }
 
-//The bounds of the brush model beside the pool.
+//The lower bounds of the brush model beside the pool.
 static Vector3d GetBesideBoxMins()
 {
     return {s_PoolHalfWidth + s_WallGap, -s_BesideHalfY, -s_BesideDepth};
 }
 
+//The upper bounds of the brush model beside the pool.
 static Vector3d GetBesideBoxMaxs()
 {
     return {s_BesideEastEdge, s_BesideHalfY, 0};
@@ -176,9 +188,9 @@ static std::uint32_t GetTopPlane(const BSPPointHull& hull)
 //A turbulent face over the part [minX, maxX] of the pool's surface, facing up.
 static BSPTurbulentFace MakeTopFace(const BSPPointHull& hull, std::uint32_t face, double minX, double maxX)
 {
-    const double c = s_PoolHalfWidth;
+    const double halfWidth = s_PoolHalfWidth;
 
-    return {face, GetTopPlane(hull), {0, 0, 1}, {{minX, -c, 0}, {maxX, -c, 0}, {maxX, c, 0}, {minX, c, 0}}};
+    return {face, GetTopPlane(hull), {0, 0, 1}, {{minX, -halfWidth, 0}, {maxX, -halfWidth, 0}, {maxX, halfWidth, 0}, {minX, halfWidth, 0}}};
 }
 
 //The world's water, without turbulent faces.
@@ -221,8 +233,20 @@ static BSPWaterVolumeSource MakeBrushSource(BSPWaterVolumeBlock block)
     return source;
 }
 
-//The brush water entity beside the pool, its top a turbulent face of the pool's material on the plane topPlane.
-static BSPWaterVolumeSource MakeBesideSource(std::uint32_t topPlane)
+//The lower bounds of the brush model under the pool's surface.
+static Vector3d GetSubmergedBoxMins()
+{
+    return {-s_BrushHalfWidth, -s_BrushHalfWidth, s_SubmergedBottom};
+}
+
+//The upper bounds of the brush model under the pool's surface.
+static Vector3d GetSubmergedBoxMaxs()
+{
+    return {s_BrushHalfWidth, s_BrushHalfWidth, s_SubmergedTop};
+}
+
+//The brush water entity beside the pool, its top a turbulent face of the material on the plane topPlane.
+static BSPWaterVolumeSource MakeBesideSource(std::uint32_t topPlane, std::uint32_t material)
 {
     const auto mins = GetBesideBoxMins();
     const auto maxs = GetBesideBoxMaxs();
@@ -230,11 +254,21 @@ static BSPWaterVolumeSource MakeBesideSource(std::uint32_t topPlane)
     BSPWaterVolumeSource source;
     source.placement = {s_BrushEntity, s_BrushModel, {}, mins, maxs, BSPContentsWater};
     source.faces     = {{s_BesideTopFace, topPlane, {0, 0, 1}, {{mins.x, mins.y, maxs.z}, {maxs.x, mins.y, maxs.z}, {maxs.x, maxs.y, maxs.z}, {mins.x, maxs.y, maxs.z}}}};
-    source.materials = {s_WaterMaterial};
+    source.materials = {material};
 
     return source;
 }
 
+//The brush water entity under the pool's surface, without turbulent faces.
+static BSPWaterVolumeSource MakeSubmergedSource()
+{
+    BSPWaterVolumeSource source;
+    source.placement = {s_BrushEntity, s_BrushModel, {}, GetSubmergedBoxMins(), GetSubmergedBoxMaxs(), BSPContentsWater};
+
+    return source;
+}
+
+//A pool whose surface is one face is a volume that keeps its closed mesh and its surface.
 static void TestPoolIsVolume()
 {
     const auto hull    = MakeHull();
@@ -251,6 +285,7 @@ static void TestPoolIsVolume()
     Require(body.surface.size() == 1 && body.surface.front().face == s_TopFace, "the volume keeps the face of its surface");
 }
 
+//A pool whose surface is two faces of one material is a volume.
 static void TestPoolOfOneMaterialInTwoFaces()
 {
     const auto hull    = MakeHull();
@@ -260,6 +295,7 @@ static void TestPoolOfOneMaterialInTwoFaces()
     Require(volumes.models.front().bodies.front().surface.size() == 2, "the volume keeps both faces of its surface");
 }
 
+//A pool whose surface is two faces of two materials stays thin water, the pool's surface giving the reason.
 static void TestPoolOfTwoMaterials()
 {
     const auto hull    = MakeHull();
@@ -269,19 +305,21 @@ static void TestPoolOfTwoMaterials()
 
     const auto& group = volumes.groups.front();
     const auto& body  = volumes.models.front().bodies.front();
-    Require(group.block == BSPWaterVolumeBlock::SeveralMaterials && group.model == s_WorldSource && group.body == s_FirstBody, "a surface of two materials is none, for the pool");
+    Require(group.block == BSPWaterVolumeBlock::SeveralMaterials && group.model == s_WorldSource && group.body == s_FirstBody, "a surface of two materials is no volume, for the pool");
     Require(body.block == BSPWaterVolumeBlock::None, "the body itself could be a volume");
-    Require(body.mesh.triangles.empty() && body.surface.empty(), "a body that is none keeps no mesh");
+    Require(body.mesh.triangles.empty() && body.surface.empty(), "a body that stays thin water keeps no mesh");
 }
 
+//A pool without turbulent faces has no material to draw its volume with: it stays thin water.
 static void TestPoolWithoutSurface()
 {
     const auto hull    = MakeHull();
     const auto volumes = BuildWaterVolumes(hull, {MakeWorldSource()});
 
-    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::NoSurface, "a pool without turbulent faces has no material: none");
+    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::NoSurface, "a pool without turbulent faces has no material: no volume");
 }
 
+//A world without liquid leaves has no bodies and no groups.
 static void TestWithoutWater()
 {
     const auto hull    = MakeHull(BSPContentsEmpty);
@@ -291,6 +329,7 @@ static void TestWithoutWater()
     Require(volumes.groups.empty(), "nor groups");
 }
 
+//Water whose fragments exceed the budget has no bodies: the model is out of the budget.
 static void TestOutOfBudget()
 {
     const auto hull = MakeHull();
@@ -302,6 +341,24 @@ static void TestOutOfBudget()
 
     Require(volumes.models.front().bOutOfBudget && volumes.models.front().bodies.empty(), "water whose fragments exceed the budget has no bodies");
     Require(volumes.groups.empty(), "nor groups");
+}
+
+//Water whose cells, or their half-spaces, exceed the budget has no bodies: the model is out of the budget.
+static void TestCellsOutOfBudget()
+{
+    const auto hull = MakeHull();
+
+    BSPWaterBudget cellBudget;
+    cellBudget.maxCells = s_NoCells;
+
+    BSPWaterBudget halfSpaceBudget;
+    halfSpaceBudget.maxHalfSpaces = s_NoHalfSpaces;
+
+    for (const auto& budget : {cellBudget, halfSpaceBudget})
+    {
+        const auto volumes = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial)}, budget);
+        Require(volumes.models.front().bOutOfBudget && volumes.models.front().bodies.empty() && volumes.groups.empty(), "water whose cells exceed the budget has no bodies, out of the budget");
+    }
 }
 
 //A budget that lets the pool's fragments through, the work and held vertices of finding them, leaves the later steps
@@ -319,7 +376,7 @@ static void TestOutOfBudgetAfterBodies()
     const auto  volumes = BuildWaterVolumes(hull, {world}, budget);
     const auto& model   = volumes.models.front();
     Require(model.bOutOfBudget && model.bodies.size() == 1, "the pool is a body whose later steps exceed the budget");
-    Require(model.bodies.front().block == BSPWaterVolumeBlock::OutOfBudget && volumes.groups.front().block == BSPWaterVolumeBlock::OutOfBudget, "it is none for the budget");
+    Require(model.bodies.front().block == BSPWaterVolumeBlock::OutOfBudget && volumes.groups.front().block == BSPWaterVolumeBlock::OutOfBudget, "it is no volume for the budget");
 }
 
 //A pool of water and slime side by side: each body borders the other liquid of its model.
@@ -341,7 +398,7 @@ static void TestHidingWaterJoins()
 {
     std::uint32_t topPlane = 0;
     const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetBesideBoxMins(), GetBesideBoxMaxs(), topPlane);
-    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSource(topPlane)});
+    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSource(topPlane, s_WaterMaterial)});
 
     const auto& pool   = volumes.models[s_WorldSource].bodies;
     const auto& beside = volumes.models[s_BrushSource].bodies;
@@ -349,6 +406,50 @@ static void TestHidingWaterJoins()
     Require(pool.front().group == beside.front().group && volumes.groups.size() == 1, "the water hiding the box's pushed face joins it to the pool");
 }
 
+//The box beside the pool, its surface of another material than the pool's, makes their group thin water; the box,
+//the first body of the group to bring the other material, gives the reason.
+static void TestGroupOfTwoMaterials()
+{
+    std::uint32_t topPlane = 0;
+    const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetBesideBoxMins(), GetBesideBoxMaxs(), topPlane);
+    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSource(topPlane, s_OtherWaterMaterial)});
+
+    Require(volumes.groups.size() == 1, "the pool and the box are one group");
+
+    const auto& group = volumes.groups.front();
+    Require(group.block == BSPWaterVolumeBlock::SeveralMaterials && group.model == s_BrushSource && group.body == s_FirstBody, "two materials across the group's sources make it no volume, for the box");
+}
+
+//A box of water under the pool's surface meets the pool's water from its own side only. When its later steps exceed
+//the budget, it keeps the neighbors its placement found, so the pool stays in its group, no volume.
+static void TestNeighborsKeptOutOfBudget()
+{
+    std::uint32_t topPlane = 0;
+    const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetSubmergedBoxMins(), GetSubmergedBoxMaxs(), topPlane);
+    const auto    world    = MakeWorldSource(hull, s_WaterMaterial);
+    const auto    brush    = MakeSubmergedSource();
+
+    //The budget is what finding the pool's and the box's fragments and placing the box's shell take.
+    const auto& placement      = brush.placement;
+    const auto  worldFragments = FindWaterFragments(FindModelWater(hull, BSPWorldModel, world.placement.mins, world.placement.maxs), hull);
+    const auto  brushWater     = FindBrushWater(hull, placement.model, placement.mins, placement.maxs, placement.contents);
+    const auto  brushFragments = FindWaterFragments(brushWater, hull);
+    const auto  brushBodies    = FindWaterBodies(brushWater, brushFragments);
+    const auto  placed         = PlaceWaterBodyShells(FindWaterBodyShells(brushBodies, brushWater, hull, brushFragments), brushBodies, hull, placement, {placement});
+    Require(placed.bWithinBudget && placed.neighbors.size() == 1 && !placed.neighbors.front().empty(), "the box's placement finds the pool");
+
+    BSPWaterBudget budget;
+    budget.maxWork         = std::max({worldFragments.work, brushFragments.work, placed.work});
+    budget.maxHeldVertices = std::max({worldFragments.peakHeldVertices, brushFragments.peakHeldVertices, placed.peakHeldVertices});
+
+    const auto  volumes = BuildWaterVolumes(hull, {world, brush}, budget);
+    const auto& pool    = volumes.models[s_WorldSource].bodies;
+    const auto& box     = volumes.models[s_BrushSource];
+    Require(box.bOutOfBudget && box.bodies.size() == 1 && pool.size() == 1, "the box's later steps exceed the budget, both bodies found");
+    Require(pool.front().group == box.bodies.front().group && volumes.groups[pool.front().group].block != BSPWaterVolumeBlock::None, "the box's neighbor keeps the pool in its group, no volume");
+}
+
+//A rotated brush's water stays thin water, and the pool, which does not meet it, stays a volume.
 static void TestRotatedBrushIsNotPlaced()
 {
     const auto hull    = MakeHull();
@@ -356,11 +457,12 @@ static void TestRotatedBrushIsNotPlaced()
 
     const auto& pool  = volumes.models[s_WorldSource].bodies.front();
     const auto& brush = volumes.models[s_BrushSource].bodies;
-    Require(brush.size() == 1 && brush.front().block == BSPWaterVolumeBlock::RotatedEntity, "the rotated brush's body is none for its rotation");
-    Require(volumes.groups[brush.front().group].block == BSPWaterVolumeBlock::RotatedEntity, "its group is none for its rotation");
+    Require(brush.size() == 1 && brush.front().block == BSPWaterVolumeBlock::RotatedEntity, "the rotated brush's body is no volume for its rotation");
+    Require(volumes.groups[brush.front().group].block == BSPWaterVolumeBlock::RotatedEntity, "its group is no volume for its rotation");
     Require(pool.group != brush.front().group && volumes.groups[pool.group].block == BSPWaterVolumeBlock::None, "the pool does not meet the rotated brush's water: it stays a volume");
 }
 
+//A shared brush whose water the pool's surface meets joins the pool's group, which stays thin water.
 static void TestSharedBrushJoinsPool()
 {
     const auto hull    = MakeHull();
@@ -368,11 +470,11 @@ static void TestSharedBrushJoinsPool()
 
     const auto& pool  = volumes.models[s_WorldSource].bodies.front();
     const auto& brush = volumes.models[s_BrushSource].bodies;
-    Require(brush.size() == 1 && brush.front().block == BSPWaterVolumeBlock::SharedModel, "the shared brush's body is none for its sharing");
+    Require(brush.size() == 1 && brush.front().block == BSPWaterVolumeBlock::SharedModel, "the shared brush's body is no volume for its sharing");
     Require(pool.group == brush.front().group && volumes.groups.size() == 1, "the pool's surface meets the shared brush's water: one group");
 
     const auto& group = volumes.groups.front();
-    Require(group.block != BSPWaterVolumeBlock::None && group.bodyCount == 2, "the group of both is none");
+    Require(group.block != BSPWaterVolumeBlock::None && group.bodyCount == 2, "the group of both is no volume");
     Require(pool.mesh.triangles.empty(), "the pool keeps no mesh");
 }
 
@@ -384,9 +486,12 @@ int main()
     TestPoolWithoutSurface();
     TestWithoutWater();
     TestOutOfBudget();
+    TestCellsOutOfBudget();
     TestOutOfBudgetAfterBodies();
     TestMixedLiquid();
     TestHidingWaterJoins();
+    TestGroupOfTwoMaterials();
+    TestNeighborsKeptOutOfBudget();
     TestRotatedBrushIsNotPlaced();
     TestSharedBrushJoinsPool();
 

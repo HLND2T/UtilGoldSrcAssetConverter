@@ -17,13 +17,14 @@
 
 //Runs the water volume generator over the water a map places: finds the bodies of each model's water, their shells,
 //surfaces and meshes, relates the bodies of all the models into groups and decides which groups are volumes. The water
-//of a group that is none stays the thin water faces the converter exports anyway.
+//of a group that is no volume stays the thin water faces the converter exports anyway.
 namespace GoldSrcAssetConverter
 {
 //A model's water as the map places it: where (the world's placement of model 0, or a brush water entity's), whether it
 //may move (BSPBrushWaterEntity::bMoves), why none of its bodies can be a volume whatever they are (RotatedEntity,
 //SharedModel), None when there is no such reason, and the turbulent faces the converter exports as its water, each with
-//the material that draws it. A rotated entity's water is not placed: the other models' water does not meet it.
+//the material that draws it; a source with such a reason needs no faces. A rotated entity's water is not placed: the
+//other models' water does not meet it.
 struct BSPWaterVolumeSource
 {
     BSPWaterPlacement             placement{};
@@ -46,7 +47,8 @@ struct BSPWaterVolumeBody
 };
 
 //The bodies of a model's water. bOutOfBudget is true when a step of the generator took more than the budget on the
-//water: its bodies cannot be volumes (OutOfBudget), and it has none when finding the fragments of its cells did.
+//water: its bodies cannot be volumes (OutOfBudget), and it has no bodies when finding its cells, or their fragments,
+//did.
 struct BSPWaterVolumeModel
 {
     bool                            bOutOfBudget{};

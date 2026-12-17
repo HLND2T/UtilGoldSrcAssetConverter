@@ -70,7 +70,7 @@ struct BSPPlacedWaterBodies
 
 //What a body is in the map's volumes: whether it is one, the group of bodies its neighbors join it to, numbered from 0
 //in the order of the models and bodies of the first body of each, and why the body itself cannot be one (the first
-//reason found), None when it could: a body that could is none when another of its group cannot be.
+//reason found), None when it could: a body that could is no volume when another of its group cannot be.
 struct BSPWaterBodyRelation
 {
     bool                bVolume{};
@@ -79,18 +79,18 @@ struct BSPWaterBodyRelation
 };
 
 //Joins the bodies of the map's models into groups through their neighbors (a neighbor joins both ways), and decides
-//which groups are volumes. A group is none when one of its bodies cannot be:
+//which groups are volumes. A group is no volume when one of its bodies cannot be:
 //- its caller gives a reason (BSPPlacedWaterBody::block);
 //- its model may move, and its shell would leave what hides it, or its neighbors' shells would lie against air;
 //- its mesh is neither Closed nor Exposed: it is not closed;
 //- a neighbor is an entity none of models places, or a leaf no body of that model holds or more than one does: the
-//  body joins each of those, so they are none with it, whichever its water meets;
+//  body joins each of those, so they are no volumes with it, whichever its water meets;
 //- a neighbor holds another liquid: the shells overlap where a ray would cross between liquids, which the generator
 //  does not support;
 //- a Liquid triangle of it and one of a neighbor both stay on the boundary: neither may have moved over the other, and
 //  their shells may meet face to face, where a ray may leave one before it enters the other.
 //Otherwise a group with a Closed body is a volume, its Exposed bodies as welded, the shell on their walls; a group of
-//Exposed bodies only is none. relations[i][j] is for models[i].bodies[j].
+//Exposed bodies only is no volume. relations[i][j] is for models[i].bodies[j].
 std::vector<std::vector<BSPWaterBodyRelation>> RelateWaterBodies(const std::vector<BSPPlacedWaterBodies>& models);
 } // namespace GoldSrcAssetConverter
 
