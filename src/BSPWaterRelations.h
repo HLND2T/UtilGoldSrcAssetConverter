@@ -19,12 +19,9 @@
 //joined are volumes together or not at all.
 namespace GoldSrcAssetConverter
 {
-//The body of a leaf no body of the model holds, or that a malformed tree gives two bodies.
-constexpr std::uint32_t BSPUnknownWaterBody = 0xFFFFFFFFu;
-
-//The body of each leaf of a model's water: the leaves of the cells of each body. A leaf two bodies' cells name has
-//BSPUnknownWaterBody.
-std::unordered_map<std::uint32_t, std::uint32_t> MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies);
+//The bodies of each leaf of a model's water: the leaves of the cells of each body, the bodies in order, unique. A leaf
+//has more than one where the bodies' cells share it: brush entities' trees may share one solid leaf.
+std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies);
 
 //A body of a model as the map places it: its mesh's result and whether a Liquid triangle of it stays on the boundary
 //(BSPWaterBodyMesh::bLiquidStays) after PushWaterBodyMeshes, its liquid (BSPWaterBody::contents), and its neighbors:
@@ -39,17 +36,17 @@ struct BSPPlacedWaterBody
 };
 
 //A model's water bodies as the map places them: the entity placing the model (0 for the world), whether it may move
-//(BSPBrushWaterEntity::bMoves), the body of each leaf of its water (MapWaterLeavesToBodies), and its bodies.
+//(BSPBrushWaterEntity::bMoves), the bodies of each leaf of its water (MapWaterLeavesToBodies), and its bodies.
 struct BSPPlacedWaterBodies
 {
-    std::uint32_t                                    entity{};
-    bool                                             bMoves{};
-    std::unordered_map<std::uint32_t, std::uint32_t> leafBodies{};
-    std::vector<BSPPlacedWaterBody>                  bodies{};
+    std::uint32_t                                                 entity{};
+    bool                                                          bMoves{};
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> leafBodies{};
+    std::vector<BSPPlacedWaterBody>                               bodies{};
 };
 
-//What a body is in the map's volumes: whether it is one, its mesh as PushWaterBodyMeshes left it, and the group of
-//bodies its neighbors join it to, numbered from 0 in the order of the models and bodies of the first body of each.
+//What a body is in the map's volumes: whether it is one, and the group of bodies its neighbors join it to, numbered
+//from 0 in the order of the models and bodies of the first body of each.
 struct BSPWaterBodyRelation
 {
     bool          bVolume{};
@@ -60,7 +57,8 @@ struct BSPWaterBodyRelation
 //which groups are volumes. A group is none when one of its bodies cannot be:
 //- its model may move, and its shell would leave what hides it, or its neighbors' shells would lie against air;
 //- its mesh is neither Closed nor Exposed: it is not closed;
-//- a neighbor is an entity none of models places, or a leaf no body of that model holds;
+//- a neighbor is an entity none of models places, or a leaf no body of that model holds or more than one does: the
+//  body joins each of those, so they are none with it, whichever its water meets;
 //- a neighbor holds another liquid: the shells overlap where a ray would cross between liquids, which the generator
 //  does not support;
 //- a Liquid triangle of it and one of a neighbor both stay on the boundary: neither may have moved over the other, and

@@ -35,6 +35,10 @@ constexpr double s_Depth     = 16.0;
 
 //Where the pool's walls and bottom are pushed the full distance to.
 constexpr double s_PushedHalfWidth = s_HalfWidth + BSPWaterPushDistance;
+constexpr double s_PushedBottom    = -s_Depth - BSPWaterPushDistance;
+
+//The count of one body pushed, or of one leaf of water hiding it.
+constexpr std::size_t s_One = 1;
 
 //The plane types of the axial planes along X, Y and Z, and of a plane nearest Z but not axial.
 constexpr std::int32_t s_PlaneX    = 0;
@@ -294,7 +298,7 @@ static BSPWaterBodyMesh PushPool(const BSPWaterBodyShell& shell, const BSPPointH
 {
     const auto top    = MakeTopFace();
     auto       pushed = WeldAndPush(shell, MakeSurface(top), {top}, hull, placement, brushWater, {}).pushed;
-    Require(pushed.bWithinBudget && pushed.bodies.size() == 1, "the default budget pushes the body");
+    Require(pushed.bWithinBudget && pushed.bodies.size() == s_One, "the default budget pushes the body");
 
     return std::move(pushed.bodies.front());
 }
@@ -309,7 +313,7 @@ static BSPWaterBodyMesh PushPool(const BSPWaterBodyShell& shell, const BSPPointH
 static BSPWaterBodyMesh PushInvisible(const BSPWaterBodyShell& shell, const BSPPointHull& hull)
 {
     auto pushed = WeldAndPush(shell, MakeInvisibleSurface(), {}, hull, {}).pushed;
-    Require(pushed.bWithinBudget && pushed.bodies.size() == 1, "the default budget pushes the body");
+    Require(pushed.bWithinBudget && pushed.bodies.size() == s_One, "the default budget pushes the body");
 
     return std::move(pushed.bodies.front());
 }
@@ -331,7 +335,7 @@ static bool HasVertex(const BSPWaterBodyMesh& mesh, const Vector3d& point)
 //Whether the water hiding the mesh is the one leaf of the entity's model.
 static bool IsOnlyHidingWater(const BSPWaterBodyMesh& mesh, std::uint32_t entity, std::int32_t leaf)
 {
-    return mesh.hidingWater.size() == 1 && mesh.hidingWater.front().entity == entity && mesh.hidingWater.front().leaf == static_cast<std::uint32_t>(leaf);
+    return mesh.hidingWater.size() == s_One && mesh.hidingWater.front().entity == entity && mesh.hidingWater.front().leaf == static_cast<std::uint32_t>(leaf);
 }
 
 //Whether the mesh has a vertex near each of the four corners (+-reach, +-reach) at height z.
@@ -359,7 +363,22 @@ static void TestPool()
     Require(mesh.vertices.size() == s_PushedVertices && mesh.triangles.size() == s_PushedTriangles, "the waterline's vertices get copies, and each of the top's edges a strip");
     Require(HasCorners(mesh, s_HalfWidth, 0), "the top's corners stay");
     Require(HasCorners(mesh, s_PushedHalfWidth, 0), "the waterline's copies move straight back, level with the top");
-    Require(HasCorners(mesh, s_PushedHalfWidth, -s_Depth - BSPWaterPushDistance), "the bottom's corners move to the mitre of the walls and the bottom");
+    Require(HasCorners(mesh, s_PushedHalfWidth, s_PushedBottom), "the bottom's corners move to the mitre of the walls and the bottom");
+}
+
+//A pool whose top's east half is a Liquid face, which the turbulent face over the top covers: welding leaves that part
+//in the top, staying, and the push of the solid keeps it so, though it moves no Liquid triangle.
+static void TestCoveredLiquidTop()
+{
+    const double c     = s_HalfWidth;
+    auto         shell = MakePoolShell();
+
+    shell.faces.front() = MakeFlatFace(BSPWaterFaceKind::Air, s_TopPlane, {0, 0, 1}, {-c, -c, 0}, {0, c, 0});
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Liquid, s_TopPlane, {0, 0, 1}, {0, -c, 0}, {c, c, 0}));
+
+    const auto mesh = PushPool(shell, MakePoolHull(s_WallTop, 0));
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance && mesh.bLiquidStays, "a pool whose top covers a liquid face is pushed, the covered part staying");
+    Require(!PushPool(MakePoolShell(), MakePoolHull(s_WallTop, 0)).bLiquidStays, "a pool without liquid faces has no liquid part staying");
 }
 
 //A pool whose ground is level with the water: no solid rises over the level strips, so the strips slope down at 45
@@ -440,19 +459,26 @@ static BSPWaterBodyShell MakeLiquidSideShell()
     return shell;
 }
 
-//The pool's hull with the world's leaf beside the liquid part of its east side, from the pool's bottom up to the wall's
-//top, beyond, and solid elsewhere around the pool.
-static BSPPointHull MakeLiquidSideHull(std::int32_t beyond)
+//Makes the pool's hull east of the pool the child beside the liquid part of its east side, from the pool's bottom up
+//to the wall's top, and solid elsewhere.
+static void SetLiquidSideBeyond(BSPPointHull& hull, std::int32_t child)
 {
     const float c     = static_cast<float>(s_HalfWidth);
     const auto  solid = GetBSPLeafChild(s_SolidLeaf);
 
-    auto       hull       = MakePoolHull(s_WallTop, 0);
-    const auto aboveFloor = AddNode(hull, {{0, 0, 1}, static_cast<float>(-s_Depth), s_PlaneZ}, GetBSPLeafChild(beyond), solid);
+    const auto aboveFloor = AddNode(hull, {{0, 0, 1}, static_cast<float>(-s_Depth), s_PlaneZ}, child, solid);
     const auto southOfEnd = AddNode(hull, {{0, 1, 0}, c, s_PlaneY}, solid, aboveFloor);
     const auto northOfMid = AddNode(hull, {{0, 1, 0}, 0, s_PlaneY}, southOfEnd, solid);
 
     hull.nodes[s_EastNode].children[BSPFrontChild] = northOfMid;
+}
+
+//The pool's hull with the world's leaf beside the liquid part of its east side, from the pool's bottom up to the wall's
+//top, beyond, and solid elsewhere around the pool.
+static BSPPointHull MakeLiquidSideHull(std::int32_t beyond)
+{
+    auto hull = MakePoolHull(s_WallTop, 0);
+    SetLiquidSideBeyond(hull, GetBSPLeafChild(beyond));
 
     return hull;
 }
@@ -478,23 +504,21 @@ static bool IsEastSidePushed(const BSPWaterBodyMesh& mesh)
 {
     const double halfWidth = s_HalfWidth;
     const auto   reach     = s_PushedHalfWidth;
-    const auto   bottom    = -s_Depth - BSPWaterPushDistance;
 
     const bool bPushed = mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance;
 
-    return bPushed && !mesh.bLiquidStays && HasVertex(mesh, {halfWidth, 0, 0}) && HasVertex(mesh, {reach, 0, 0}) && HasVertex(mesh, {reach, reach, 0}) && HasVertex(mesh, {reach, 0, bottom}) && HasVertex(mesh, {reach, reach, bottom});
+    return bPushed && !mesh.bLiquidStays && HasVertex(mesh, {halfWidth, 0, 0}) && HasVertex(mesh, {reach, 0, 0}) && HasVertex(mesh, {reach, reach, 0}) && HasVertex(mesh, {reach, 0, s_PushedBottom}) && HasVertex(mesh, {reach, reach, s_PushedBottom});
 }
 
 //Whether the pool's solid moved by the full distance and its east side's liquid part stayed: the south-east corner
 //moved, the liquid part's far corner did not, pinning the solid around it.
 static bool IsLiquidPartKept(const BSPWaterBodyMesh& mesh)
 {
-    const auto reach  = s_PushedHalfWidth;
-    const auto bottom = -s_Depth - BSPWaterPushDistance;
+    const auto reach = s_PushedHalfWidth;
 
     const bool bPushed = mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance && mesh.bLiquidStays;
 
-    return bPushed && mesh.hidingWater.empty() && HasVertex(mesh, {reach, -reach, bottom}) && !HasVertex(mesh, {reach, reach, bottom});
+    return bPushed && mesh.hidingWater.empty() && HasVertex(mesh, {reach, -reach, s_PushedBottom}) && !HasVertex(mesh, {reach, reach, s_PushedBottom});
 }
 
 //Adds the tree of a brush entity's water to the hull, water wherever its bounds reach, and returns its placement by the
@@ -556,9 +580,52 @@ static void TestLiquidSideInBrushWater()
 
     //Water beside half the liquid part hides that half in the tries that push it, which fail for the other half: the
     //kept part leaves no water hiding the pool.
-    auto half   = neighbor;
-    half.maxs.y = c / 2.0;
+    auto             half        = neighbor;
+    constexpr double s_HalfShare = 0.5;
+    half.maxs.y                  = c * s_HalfShare;
     Require(IsLiquidPartKept(PushPool(shell, hull, MakeWorldPlacement(), {half})), "water beside half the liquid side hides nothing once the side stays");
+}
+
+//The world's pool whose east side's liquid part meets a brush entity's water narrower than the first distance, past
+//which the ground lies level with the water's surface: a level strip from the liquid part reaching past that water
+//would lie on the ground, with the air over it, so the strips slope down, into the water and the ground under it.
+static void TestLiquidSideBeforeLevelGround()
+{
+    //The water's width: less than the first distance.
+    constexpr double s_ThinWater = 0.3;
+
+    const double c     = s_HalfWidth;
+    const auto   empty = GetBSPLeafChild(s_EmptyLeaf);
+
+    auto       hull      = MakePoolHull(s_WallTop, 0);
+    const auto ground    = AddNode(hull, {{0, 0, 1}, 0, s_PlaneZ}, empty, GetBSPLeafChild(s_SolidLeaf));
+    const auto pastWater = AddNode(hull, {{1, 0, 0}, static_cast<float>(c + s_ThinWater), s_PlaneX}, ground, empty);
+    SetLiquidSideBeyond(hull, pastWater);
+
+    const auto neighbor = AddNeighborWater(hull, {c, 0, 0}, {0, 0, -s_Depth}, {s_ThinWater, c, 0});
+    const auto pushed   = PushPool(MakeLiquidSideShell(), hull, MakeWorldPlacement(), {neighbor});
+    const auto distance = BSPWaterPushDistance;
+
+    const bool bPushed = pushed.result == BSPWaterMeshResult::Closed && pushed.pushDistance == distance && pushed.bSlopedWaterline && !pushed.bLiquidStays;
+    Require(bPushed && HasVertex(pushed, {c + distance, c + distance, -distance}), "a liquid side before thin water and level ground slopes its strips down");
+    Require(IsOnlyHidingWater(pushed, s_NeighborEntity, s_WaterLeaf), "the thin water hides the pool");
+}
+
+//The world's pool in level ground whose east side's liquid part meets a brush entity's water: the strips slope down,
+//and where the liquid part meets the north wall, the strip from it reaches past the wall's plane into the ground. What
+//must hide the ground beyond that piece narrows to nothing at the waterline, as beyond a solid strip, so the pool is
+//pushed the full distance, its liquid part with it.
+static void TestLiquidSideInLevelGround()
+{
+    const double c    = s_HalfWidth;
+    auto         hull = MakePoolHull(0, 0);
+    SetLiquidSideBeyond(hull, GetBSPLeafChild(s_EmptyLeaf));
+
+    const auto neighbor = AddNeighborWater(hull, {c, 0, 0}, {0, 0, -s_Depth}, {s_NeighborReach, c, 0});
+    const auto pushed   = PushPool(MakeLiquidSideShell(), hull, MakeWorldPlacement(), {neighbor});
+
+    const bool bPushed = pushed.result == BSPWaterMeshResult::Closed && pushed.pushDistance == BSPWaterPushDistance && pushed.bSlopedWaterline;
+    Require(bPushed && !pushed.bLiquidStays, "a liquid side in level ground is pushed the full distance, its strips sloped");
 }
 
 //Liquid triangles that cannot move into other water, in the air: a body of Liquid sides and an Air top stays as
@@ -588,10 +655,9 @@ static void TestLiquidInTheAir()
 //over the brush entity's water at the corners, into the air, so they slope down into the water and the walls.
 static void TestSolidCornerInBrushWater()
 {
-    const double c      = s_HalfWidth;
-    const double wide   = s_HalfWidth + s_NeighborReach;
-    const auto   reach  = s_PushedHalfWidth;
-    const auto   bottom = -s_Depth - BSPWaterPushDistance;
+    const double c     = s_HalfWidth;
+    const double wide  = s_HalfWidth + s_NeighborReach;
+    const auto   reach = s_PushedHalfWidth;
 
     auto shell                    = MakePoolShell();
     shell.faces[s_EastPlane].kind = BSPWaterFaceKind::Liquid;
@@ -604,14 +670,14 @@ static void TestSolidCornerInBrushWater()
     const auto neighbor = AddNeighborWater(hull, {c, 0, 0}, {0, -wide, -s_Depth}, {s_NeighborReach, wide, 0});
     const auto pushed   = PushPool(shell, hull, MakeWorldPlacement(), {neighbor});
     Require(pushed.result == BSPWaterMeshResult::Closed && pushed.pushDistance == BSPWaterPushDistance && !pushed.bLiquidStays, "the pool pushes its side into the brush entity's water");
-    Require(HasVertex(pushed, {reach, reach, bottom}) && HasVertex(pushed, {reach, -reach, bottom}), "the walls' corners move out past their ends");
+    Require(HasVertex(pushed, {reach, reach, s_PushedBottom}) && HasVertex(pushed, {reach, -reach, s_PushedBottom}), "the walls' corners move out past their ends");
     Require(pushed.bSlopedWaterline, "the strips along the waterline slope down at the corners over the brush entity's water");
     Require(IsOnlyHidingWater(pushed, s_NeighborEntity, s_WaterLeaf), "the brush entity's water hides the side and the walls' corners");
 
     //Without the water, the side stays and pins the walls' ends.
     const auto kept = PushPool(shell, hull);
     Require(kept.result == BSPWaterMeshResult::Closed && kept.bLiquidStays && kept.hidingWater.empty(), "without the water, the side stays and the solid moves alone");
-    Require(HasVertex(kept, {-reach, reach, bottom}) && !HasVertex(kept, {reach, reach, bottom}), "the walls' far corners move, their ends at the side stay");
+    Require(HasVertex(kept, {-reach, reach, s_PushedBottom}) && !HasVertex(kept, {reach, reach, s_PushedBottom}), "the walls' far corners move, their ends at the side stay");
 }
 
 //The world's pool whose bottom lies on a brush entity's water, in the world's air under the pool: the bottom moves
@@ -619,9 +685,8 @@ static void TestSolidCornerInBrushWater()
 //triangles surround it; no liquid triangle stays.
 static void TestLiquidBottomInBrushWater()
 {
-    const double c      = s_HalfWidth;
-    const auto   reach  = s_PushedHalfWidth;
-    const auto   bottom = -s_Depth - BSPWaterPushDistance;
+    const double c     = s_HalfWidth;
+    const auto   reach = s_PushedHalfWidth;
 
     auto shell                      = MakePoolShell();
     shell.faces[s_BottomPlane].kind = BSPWaterFaceKind::Liquid;
@@ -633,7 +698,7 @@ static void TestLiquidBottomInBrushWater()
 
     const auto neighbor = AddNeighborWater(hull, {0, 0, -s_Depth}, {-c, -c, -s_NeighborReach}, {c, c, 0});
     const auto pushed   = PushPool(shell, hull, MakeWorldPlacement(), {neighbor});
-    Require(pushed.result == BSPWaterMeshResult::Closed && pushed.pushDistance == BSPWaterPushDistance && HasCorners(pushed, reach, bottom), "the pool pushes its bottom into the brush entity's water");
+    Require(pushed.result == BSPWaterMeshResult::Closed && pushed.pushDistance == BSPWaterPushDistance && HasCorners(pushed, reach, s_PushedBottom), "the pool pushes its bottom into the brush entity's water");
     Require(!pushed.bLiquidStays && IsOnlyHidingWater(pushed, s_NeighborEntity, s_WaterLeaf), "no liquid triangle stays, and the brush entity's water hides the bottom");
 }
 
@@ -889,12 +954,15 @@ static void TestPushBudget()
 int main()
 {
     TestPool();
+    TestCoveredLiquidTop();
     TestLevelGround();
     TestFallingBank();
     TestThinWall();
     TestTooThinWall();
     TestLiquidSideInWorldWater();
     TestLiquidSideInBrushWater();
+    TestLiquidSideBeforeLevelGround();
+    TestLiquidSideInLevelGround();
     TestSolidCornerInBrushWater();
     TestLiquidBottomInBrushWater();
     TestLiquidInTheAir();

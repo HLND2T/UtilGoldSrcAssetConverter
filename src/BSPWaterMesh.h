@@ -52,8 +52,9 @@ enum class BSPWaterMeshResult : std::uint32_t
 //diagnostics; an unmatched body's is empty. pushDistance is how far PushWaterBodyMeshes pushed its solid faces into
 //the solid, 0 before or when it could not; bSlopedWaterline is whether their strips along the waterline slope down
 //into the solid instead of continuing the water surface; hidingWater is the leaves of the other models' water that
-//hides what it pushed, by entity then leaf, unique; bLiquidStays is whether a Liquid triangle of a mesh it pushed or
-//left exposed stays where it was welded, on the boundary with the water beyond it.
+//hides what it pushed, by entity then leaf, unique; bLiquidStays is whether a part of a Liquid face stays where it was
+//welded, on the boundary with the water beyond it: one the top covers, which WeldWaterBodyMeshes notes, or a Liquid
+//triangle of a mesh PushWaterBodyMeshes pushed or left exposed.
 struct BSPWaterBodyMesh
 {
     BSPWaterMeshResult                result{};
@@ -84,7 +85,9 @@ struct BSPWaterMeshes
 //1. Faces: the top is the turbulent faces the body takes facing out, as their vertices are, or, for an invisible body,
 //   its air faces; a body that takes turbulent faces drops its air faces, which the matching found them to cover. The
 //   other faces of the shell are cut where a face of the top on their plane, facing their way, covers them (its edges
-//   moved outward by half the tolerance): a brush entity's turbulent face reaches over the side a wall buries.
+//   moved outward by half the tolerance): a brush entity's turbulent face reaches over the side a wall buries. When
+//   they cover a part of a Liquid face wider (IsPolygonWiderThan) than the weld distance, bLiquidStays is set: that
+//   part, in the top, is not pushed.
 //2. Welding: each vertex, the top's first, takes the place of the nearest vertex welded before within the weld
 //   distance, if any, so the top's vertices stay where they are unless two of them are that close. Corners that weld
 //   together are merged, and a face left with fewer than three is dropped.
@@ -107,16 +110,16 @@ struct BSPWaterMeshes
 //   sides around them, which leaves it shared.
 //The work counts measuring each face's coordinates, a vertex each; making the planes of a covering face's edges, once
 //for each face, n * n for n corners; cutting a face by a covering face's edge, two clips and the measure of the part
-//beyond, each its vertex count; welding a vertex, one and one for each vertex compared; finding the vertices along an
-//edge, one and one for each vertex compared; removing a face's spikes, its corners; cutting a face of n corners into
-//triangles, each three of its corners weighed, n(n - 1)(n - 2) / 6; cancelling opposed triangles, one for each
-//triangle; dropping the unused vertices, one for each vertex and each triangle's corner; and checking a triangle's
-//closure, three passes over its corners (pairing its edges, its volume and splitting its corners' fans), one for each
-//triangle around an edge more than two share, and, when there is one, another pass over the corners, checking that
-//splitting the fans split the edges. The held vertices are the planes of the covering faces' edges while the faces are
-//collected, the faces collected until welded, the welded vertices, the faces' corners until triangulated, the
-//triangles' corners and the vertices the fans split off. shells, surfaces and turbulentFaces must be those
-//MatchWaterSurfaces took and gave.
+//beyond, each its vertex count; measuring the part of a Liquid face a covering face covers, its vertex count, until one
+//is wide enough; welding a vertex, one and one for each vertex compared; finding the vertices along an edge, one and
+//one for each vertex compared; removing a face's spikes, its corners; cutting a face of n corners into triangles, each
+//three of its corners weighed, n(n - 1)(n - 2) / 6; cancelling opposed triangles, one for each triangle; dropping the
+//unused vertices, one for each vertex and each triangle's corner; and checking a triangle's closure, three passes over
+//its corners (pairing its edges, its volume and splitting its corners' fans), one for each triangle around an edge more
+//than two share, and, when there is one, another pass over the corners, checking that splitting the fans split the
+//edges. The held vertices are the planes of the covering faces' edges while the faces are collected, the faces
+//collected until welded, the welded vertices, the faces' corners until triangulated, the triangles' corners and the
+//vertices the fans split off. shells, surfaces and turbulentFaces must be those MatchWaterSurfaces took and gave.
 BSPWaterMeshes WeldWaterBodyMeshes(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 

@@ -385,11 +385,36 @@ static void TestBuriedTop()
 
     const auto whole = WeldBox(shell, {MakeWholeTopFace()});
     Require(whole.result == BSPWaterMeshResult::Closed && IsArea(GetFacingArea(whole, BSPWaterFaceKind::Solid, up), 0), "the turbulent face covers the buried top");
+    Require(!whole.bLiquidStays, "a covered solid face leaves no liquid part staying");
 
     const double reach   = s_HalfWidth / 2.0;
     const auto   partial = WeldBox(shell, {MakeTopFace(s_FirstFace, -s_HalfWidth, reach, -s_HalfWidth, s_HalfWidth)});
     Require(partial.result == BSPWaterMeshResult::Closed, "a turbulent face over part of the buried top closes");
     Require(IsArea(GetFacingArea(partial, BSPWaterFaceKind::Solid, up), (s_HalfWidth - reach) * width), "the buried top it does not cover stays solid");
+}
+
+//The east half of the top a Liquid face, where the box meets water above it: a turbulent face over the whole top
+//covers it, which leaves that part in the top, unpushed, and the mesh's Liquid part staying. One over the west half
+//alone, meeting the Liquid face along its edge, covers no more than a sliver of it, which stays Liquid.
+static void TestCoveredLiquid()
+{
+    auto shell                = MakeBoxShell();
+    shell.faces[s_TopAirFace] = MakeFace(BSPWaterFaceKind::Air, s_TopPlane, {0, 0, 1}, MakeTop(-s_HalfWidth, 0, -s_HalfWidth, s_HalfWidth));
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Liquid, s_TopPlane, {0, 0, 1}, MakeTop(0, s_HalfWidth, -s_HalfWidth, s_HalfWidth)));
+
+    const auto whole = WeldBox(shell, {MakeWholeTopFace()});
+    Require(whole.result == BSPWaterMeshResult::Closed && CountKind(whole, BSPWaterFaceKind::Liquid) == 0 && whole.bLiquidStays, "a turbulent face over a liquid face leaves that part staying");
+
+    const auto beside = WeldBox(shell, {MakeTopFace(s_FirstFace, -s_HalfWidth, 0, -s_HalfWidth, s_HalfWidth)});
+    Require(beside.result == BSPWaterMeshResult::Closed && CountKind(beside, BSPWaterFaceKind::Liquid) > 0 && !beside.bLiquidStays, "a turbulent face beside a liquid face leaves it liquid, not staying");
+
+    Require(!WeldBox(MakeBoxShell(), {MakeWholeTopFace()}).bLiquidStays, "a body without liquid faces has no liquid part staying");
+
+    //Welded after the body with the covered Liquid face, one without any has none staying.
+    const std::vector<BSPTurbulentFace> faces{MakeWholeTopFace()};
+    const auto                          surface = MakeSurface(faces);
+    const auto                          meshes  = WeldWaterBodyMeshes({shell, MakeBoxShell()}, {surface, surface}, faces);
+    Require(meshes.bWithinBudget && meshes.bodies.front().bLiquidStays && !meshes.bodies.back().bLiquidStays, "each body's covered liquid is its own");
 }
 
 //A sliver of the top from the west side reaches its sharp corner past the vertex where the faces on either side of it
@@ -937,6 +962,7 @@ int main()
     TestRoundedTop();
     TestNearTopVertices();
     TestBuriedTop();
+    TestCoveredLiquid();
     TestSpike();
     TestClosingSpike();
     TestUntriangulatedSliver();

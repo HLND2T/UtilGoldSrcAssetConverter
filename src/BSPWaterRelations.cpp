@@ -16,18 +16,19 @@ static std::size_t FindGroupRoot(std::vector<std::size_t>& links, std::size_t bo
     return body;
 }
 
-std::unordered_map<std::uint32_t, std::uint32_t> MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies)
+std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies)
 {
-    std::unordered_map<std::uint32_t, std::uint32_t> leafBodies;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> leafBodies;
 
     for (std::uint32_t body = 0; body < bodies.size(); ++body)
     {
         for (const auto cell : bodies[body].cells)
         {
-            const auto [found, bAdded] = leafBodies.emplace(water.cells[cell].leaf, body);
+            //The bodies come in order, so a leaf's last body is this one's when it has it.
+            auto& leafBodiesOfCell = leafBodies[water.cells[cell].leaf];
 
-            if (!bAdded && found->second != body)
-                found->second = BSPUnknownWaterBody;
+            if (leafBodiesOfCell.empty() || leafBodiesOfCell.back() != body)
+                leafBodiesOfCell.push_back(body);
         }
     }
 
@@ -118,47 +119,67 @@ public:
     }
 
 private:
-    //The body of the map a neighbor names, with its index among all the bodies; nullptr when no model is placed by its
-    //entity or no body of it holds its leaf.
-    const BSPPlacedWaterBody* FindNeighborBody(const BSPWaterNeighbor& neighbor, std::size_t& index) const
+    //The bodies of the leaf a neighbor names, and the model they are of; nullptr when no model is placed by its entity
+    //or no body of it holds the leaf.
+    const std::vector<std::uint32_t>* FindNeighborBodies(const BSPWaterNeighbor& neighbor, std::size_t& model) const
     {
-        const auto model = m_ModelOfEntity.find(neighbor.entity);
+        const auto placedModel = m_ModelOfEntity.find(neighbor.entity);
 
-        if (model == m_ModelOfEntity.end())
+        if (placedModel == m_ModelOfEntity.end())
             return nullptr;
 
-        const auto& placed = m_Models[model->second];
-        const auto  leaf   = placed.leafBodies.find(neighbor.leaf);
+        model = placedModel->second;
 
-        if (leaf == placed.leafBodies.end() || leaf->second == BSPUnknownWaterBody || leaf->second >= placed.bodies.size())
+        const auto& leafBodies = m_Models[model].leafBodies;
+        const auto  leaf       = leafBodies.find(neighbor.leaf);
+
+        if (leaf == leafBodies.end() || leaf->second.empty())
             return nullptr;
 
-        index = m_FirstBodies[model->second] + leaf->second;
-
-        return &placed.bodies[leaf->second];
+        return &leaf->second;
     }
 
-    //Joins a body to each of its neighbors, and finds whether one keeps it from being a volume.
+    //Joins a body to each of its neighbors' bodies, and finds whether one keeps it from being a volume: one it cannot
+    //tell, of a leaf more than one body holds, as one it cannot find.
     void JoinBodyNeighbors(std::size_t index, const BSPPlacedWaterBody& body)
     {
         for (const auto& neighbor : body.neighbors)
         {
-            std::size_t other  = 0;
-            const auto* pOther = FindNeighborBody(neighbor, other);
+            std::size_t model   = 0;
+            const auto* pBodies = FindNeighborBodies(neighbor, model);
 
-            if (!pOther)
+            if (!pBodies)
             {
                 m_bCannotBe[index] = true;
                 continue;
             }
 
-            const bool bBothStay = body.bLiquidStays && pOther->bLiquidStays;
-            m_bCannotBe[index]   = m_bCannotBe[index] || bBothStay || pOther->liquid != body.liquid;
+            m_bCannotBe[index] = m_bCannotBe[index] || pBodies->size() > 1;
 
-            const auto root      = FindGroupRoot(m_Links, index);
-            const auto otherRoot = FindGroupRoot(m_Links, other);
-            m_Links[root]        = otherRoot;
+            for (const auto other : *pBodies)
+                JoinNeighborBody(index, body, model, other);
         }
+    }
+
+    //Joins a body to a body of the model, and finds whether that one keeps it from being a volume: one the model does
+    //not have, a liquid of its own, or Liquid triangles staying as the body's do.
+    void JoinNeighborBody(std::size_t index, const BSPPlacedWaterBody& body, std::size_t model, std::uint32_t other)
+    {
+        const auto& bodies = m_Models[model].bodies;
+
+        if (other >= bodies.size())
+        {
+            m_bCannotBe[index] = true;
+            return;
+        }
+
+        const auto& otherBody = bodies[other];
+        const bool  bBothStay = body.bLiquidStays && otherBody.bLiquidStays;
+        m_bCannotBe[index]    = m_bCannotBe[index] || bBothStay || otherBody.liquid != body.liquid;
+
+        const auto root      = FindGroupRoot(m_Links, index);
+        const auto otherRoot = FindGroupRoot(m_Links, m_FirstBodies[model] + other);
+        m_Links[root]        = otherRoot;
     }
 
     const std::vector<BSPPlacedWaterBodies>& m_Models;

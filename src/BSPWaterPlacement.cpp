@@ -30,6 +30,20 @@ struct BSPWaterFacePieces
     std::vector<BSPWaterPlacedPiece> placed{};
 };
 
+//What keeping a piece did: kept it, dropped it without area, or ran out of the budget.
+enum class BSPWaterPieceKeeping : std::uint8_t
+{
+    Kept,
+    Dropped,
+    OutOfBudget,
+};
+
+//The step of the tree descent after keeping a piece: it goes on unless the budget ran out.
+static BSPWaterSplitStep GetSplitStep(BSPWaterPieceKeeping keeping)
+{
+    return keeping == BSPWaterPieceKeeping::OutOfBudget ? BSPWaterSplitStep::OutOfBudget : BSPWaterSplitStep::Continue;
+}
+
 //Places the shells of one model's bodies within a budget, as PlaceWaterBodyShells describes.
 class CWaterShellPlacer
 {
@@ -97,27 +111,23 @@ public:
     }
 
 private:
-    //Keeps a piece of the kind, moved back by offset into its body's model's coordinates, when it has area: bKept
-    //whether it did.
-    BSPWaterSplitStep KeepPiece(std::vector<Vector3d> polygon, BSPWaterFaceKind kind, bool bOtherLiquid, const Vector3d& offset, std::vector<BSPWaterPlacedPiece>& pieces, bool& bKept)
+    //Keeps a piece of the kind, moved back by offset into its body's model's coordinates, when it has area.
+    BSPWaterPieceKeeping KeepPiece(std::vector<Vector3d> polygon, BSPWaterFaceKind kind, bool bOtherLiquid, const Vector3d& offset, std::vector<BSPWaterPlacedPiece>& pieces)
     {
-        bKept = false;
-
         //Its area measures its vertices.
         if (!m_Meter.SpendWork(polygon.size()))
-            return BSPWaterSplitStep::OutOfBudget;
+            return BSPWaterPieceKeeping::OutOfBudget;
 
         if (!HasPolygonArea(polygon))
-            return BSPWaterSplitStep::Continue;
+            return BSPWaterPieceKeeping::Dropped;
 
         if (!m_Meter.HoldVertices(polygon.size()))
-            return BSPWaterSplitStep::OutOfBudget;
+            return BSPWaterPieceKeeping::OutOfBudget;
 
         BSPWaterPlacedPiece placed{kind, bOtherLiquid, OffsetPolygon(std::move(polygon), offset * -1.0)};
         pieces.push_back(std::move(placed));
-        bKept = true;
 
-        return BSPWaterSplitStep::Continue;
+        return BSPWaterPieceKeeping::Kept;
     }
 
     //Keeps a piece of an air face of the body that reached a leaf of the other model's tree, moved back by offset into
@@ -128,18 +138,17 @@ private:
         const auto contents     = GetPlacedLeafContents(m_Hull, other, leaf);
         const auto kind         = ClassifyPlacedContents(contents);
         const bool bOtherLiquid = kind == BSPWaterFaceKind::Liquid && NormalizeLiquidContents(contents) != m_Bodies[body].contents;
-        bool       bKept        = false;
-        const auto step         = KeepPiece(std::move(polygon), kind, bOtherLiquid, offset, pieces, bKept);
+        const auto keeping      = KeepPiece(std::move(polygon), kind, bOtherLiquid, offset, pieces);
 
-        if (bKept && kind == BSPWaterFaceKind::Liquid)
+        if (keeping == BSPWaterPieceKeeping::Kept && kind == BSPWaterFaceKind::Liquid)
             m_Neighbors[body].push_back({other.entity, leaf});
 
-        return step;
+        return GetSplitStep(keeping);
     }
 
     //Pushes a piece of an air face of the body that faces along outward down the other model's tree, offset into its
-    //coordinates, into a piece per leaf it reaches, added to pieces with its parts beyond a brush entity's bounds. False
-    //when the budget runs out.
+    //coordinates, into a piece per leaf it reaches, added to pieces with its parts beyond a brush entity's bounds.
+    //False when the budget runs out.
     bool SplitByModel(std::vector<Vector3d> polygon, const Vector3d& outward, const BSPWaterPlacement& other, std::size_t body, std::vector<BSPWaterPlacedPiece>& pieces)
     {
         const auto offset    = m_Placement.origin - other.origin;
@@ -147,9 +156,7 @@ private:
             return AddLeafPiece(std::move(piece), leaf, other, offset, body, pieces);
         };
         const auto visitBeyond = [&](std::vector<Vector3d> piece) {
-            bool bKept = false;
-
-            return KeepPiece(std::move(piece), BSPWaterFaceKind::Air, false, offset, pieces, bKept);
+            return GetSplitStep(KeepPiece(std::move(piece), BSPWaterFaceKind::Air, false, offset, pieces));
         };
 
         const auto step = m_Splitter.SplitByModel(OffsetPolygon(std::move(polygon), offset), outward, other, visitLeaf, visitBeyond);
