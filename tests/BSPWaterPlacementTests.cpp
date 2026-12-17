@@ -221,6 +221,21 @@ static BSPWaterBodyShell PlaceBox(const BSPPointHull& hull, const BSPWaterPlacem
     return std::move(placed.shells.front());
 }
 
+//The neighbors of the box model's water placed among the brush water within the default budget.
+static std::vector<BSPWaterNeighbor> FindBoxNeighbors(const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater)
+{
+    auto placed = PlaceBoxWithin(hull, placement, brushWater, {});
+    Require(placed.bWithinBudget && placed.neighbors.size() == s_OneBody, "the default budget places the box, with its neighbors");
+
+    return std::move(placed.neighbors.front());
+}
+
+//Whether the neighbors are the one leaf of the entity's model.
+static bool IsOnlyNeighbor(const std::vector<BSPWaterNeighbor>& neighbors, std::uint32_t entity, std::int32_t leaf)
+{
+    return neighbors.size() == s_OneFace && neighbors.front().entity == entity && neighbors.front().leaf == static_cast<std::uint32_t>(leaf);
+}
+
 //The total area of the shell's faces of the kind.
 static double GetKindArea(const BSPWaterBodyShell& shell, BSPWaterFaceKind kind)
 {
@@ -379,6 +394,7 @@ static void TestSideAgainstWall()
 
     Require(placed.faces.size() == s_BoxFaces, "faces wholly in the air or the wall stay whole");
     Require(IsOnlyFaceOnPlaneOfKind(placed, s_BoxEastPlane, BSPWaterFaceKind::Solid), "the side against the wall is solid");
+    Require(FindBoxNeighbors(hull, MakeBoxPlacement(s_BoxModel, 0), {}).empty(), "a wall is no neighbor");
     Require(HasKindArea(placed, BSPWaterFaceKind::Air, s_BoxArea - s_SideArea), "the other sides, the top and the bottom stay air");
 }
 
@@ -429,9 +445,11 @@ static void TestBoxesSideBySide()
     const auto west = PlaceBox(hull, box, {box, next});
     Require(IsOnlyFaceOnPlaneOfKind(west, s_BoxEastPlane, BSPWaterFaceKind::Liquid) && !west.bMixedLiquid, "the side against the next box's water is a liquid face");
     Require(HasKindArea(west, BSPWaterFaceKind::Air, s_BoxArea - s_SideArea), "the box's other faces stay air");
+    Require(IsOnlyNeighbor(FindBoxNeighbors(hull, box, {box, next}), next.entity, s_BrushLeaf), "the next box's water is the box's neighbor");
 
     const auto east = PlaceBox(hull, next, {box, next});
     Require(IsOnlyFaceOnPlaneOfKind(east, s_BoxWestPlane, BSPWaterFaceKind::Liquid), "the next box's side against the box is a liquid face too");
+    Require(IsOnlyNeighbor(FindBoxNeighbors(hull, next, {box, next}), box.entity, s_BrushLeaf), "and the box's water its neighbor");
 
     const auto lava  = MakeBoxPlacement(s_OtherBoxModel, s_NextBoxX, BSPContentsLava);
     const auto mixed = PlaceBox(hull, box, {box, lava});
@@ -440,6 +458,7 @@ static void TestBoxesSideBySide()
     auto twin   = MakeBoxPlacement(s_BoxModel, s_NextBoxX);
     twin.entity = s_TwinBoxEntity;
     Require(IsOnlyFaceOnPlaneOfKind(PlaceBox(hull, box, {box, twin}), s_BoxEastPlane, BSPWaterFaceKind::Liquid), "the side against another entity of the box's own model is a liquid face");
+    Require(IsOnlyNeighbor(FindBoxNeighbors(hull, box, {box, twin}), s_TwinBoxEntity, s_BrushLeaf), "the twin's water is the neighbor, by its own entity");
 }
 
 //A box of water on the world's pool: its bottom lies on the pool's surface, a liquid face, and the pool's surface under
@@ -451,8 +470,15 @@ static void TestBoxOnWorldPool()
 
     const auto placedBox = PlaceBox(hull, box, {box});
     Require(IsOnlyFaceOnPlaneOfKind(placedBox, s_BoxBottomPlane, BSPWaterFaceKind::Liquid), "the box's bottom on the pool is a liquid face");
+    Require(IsOnlyNeighbor(FindBoxNeighbors(hull, box, {box}), s_WorldEntity, s_WorldBackLeaf), "the world's water under the box is its neighbor");
     Require(HasKindArea(placedBox, BSPWaterFaceKind::Air, s_BoxArea - s_CapArea), "the box's other faces stay air");
     Require(AreFacesOnTheirPlanes(hull, placedBox), "the box's faces stay on their planes");
+
+    //A box sunk to half its depth: its bottom and the lower halves of its sides lie in the one leaf of the pool's water,
+    //which they name once.
+    const BSPWaterPlacement sunk{s_BoxModel, s_BoxModel, {0, 0, s_BoxDepth / 2.0}, MakeBoxMins(), MakeBoxMaxs(), BSPContentsWater};
+    Require(CountKind(PlaceBox(hull, sunk, {sunk}), BSPWaterFaceKind::Liquid) == s_OneFace + s_BoxSides, "the sunk box's bottom and its sides' lower halves are liquid faces");
+    Require(IsOnlyNeighbor(FindBoxNeighbors(hull, sunk, {sunk}), s_WorldEntity, s_WorldBackLeaf), "the pool's water is the sunk box's one neighbor");
 
     const Vector3d worldMins{-s_WorldExtent, -s_WorldExtent, -s_WorldExtent};
     const Vector3d worldMaxs{s_WorldExtent, s_WorldExtent, s_WorldExtent};
@@ -469,6 +495,7 @@ static void TestBoxOnWorldPool()
     Require(CountKind(surface, BSPWaterFaceKind::Liquid) == s_OneFace && HasKindArea(surface, BSPWaterFaceKind::Liquid, s_CapArea), "the pool's surface under the box is one liquid face");
     Require(HasKindArea(surface, BSPWaterFaceKind::Air, surfaceArea - s_CapArea), "the rest of the pool's surface is air");
     Require(AreFacesOnTheirPlanes(hull, surface), "the pieces of the pool's surface stay on its plane");
+    Require(IsOnlyNeighbor(placed.neighbors.front(), box.entity, s_BrushLeaf), "the box's water on the pool is the pool's neighbor");
 }
 
 //A side against the sky is a sky face.

@@ -1,5 +1,6 @@
 #include "BSPWaterShell.h"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -71,5 +72,18 @@ std::vector<BSPWaterBodyShell> FindWaterBodyShells(const std::vector<BSPWaterBod
     }
 
     return shells;
+}
+
+void SortUniqueWaterNeighbors(std::vector<BSPWaterNeighbor>& neighbors)
+{
+    const auto isBefore = [](const BSPWaterNeighbor& a, const BSPWaterNeighbor& b) {
+        return a.entity < b.entity || (a.entity == b.entity && a.leaf < b.leaf);
+    };
+    const auto isSame = [](const BSPWaterNeighbor& a, const BSPWaterNeighbor& b) {
+        return a.entity == b.entity && a.leaf == b.leaf;
+    };
+
+    std::sort(neighbors.begin(), neighbors.end(), isBefore);
+    neighbors.erase(std::unique(neighbors.begin(), neighbors.end(), isSame), neighbors.end());
 }
 } // namespace GoldSrcAssetConverter

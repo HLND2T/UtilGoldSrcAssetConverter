@@ -49,15 +49,17 @@ inline BSPWaterFaceKind ClassifyPlacedContents(std::int32_t contents)
     return BSPWaterFaceKind::Solid;
 }
 
-//The shells of a model's bodies as the map places them, and what placing them took: the work, and the most vertices
-//held at once, as BSPWaterBudget counts them. bWithinBudget is false, and shells empty, when placing them takes more of
-//either than the budget allows; the shells as FindWaterBodyShells found them then stand, every air face to be covered.
+//The shells of a model's bodies as the map places them, the leaves their Liquid pieces lie in, and what placing them
+//took: the work, and the most vertices held at once, as BSPWaterBudget counts them. bWithinBudget is false, and shells
+//and neighbors empty, when placing them takes more of either than the budget allows; the shells as FindWaterBodyShells
+//found them then stand, every air face to be covered.
 struct BSPPlacedWaterShells
 {
-    bool                           bWithinBudget{};
-    std::vector<BSPWaterBodyShell> shells{}; //shells[i] for bodies[i]
-    std::uint64_t                  work{};
-    std::size_t                    peakHeldVertices{};
+    bool                                       bWithinBudget{};
+    std::vector<BSPWaterBodyShell>             shells{};    //shells[i] for bodies[i]
+    std::vector<std::vector<BSPWaterNeighbor>> neighbors{}; //neighbors[i] for bodies[i], by entity then leaf, unique
+    std::uint64_t                              work{};
+    std::size_t                                peakHeldVertices{};
 };
 
 //Places the shells of a model's bodies in the map: pushes each air face, offset into the other model's coordinates,
@@ -65,8 +67,9 @@ struct BSPPlacedWaterShells
 //it reaches, clipped to those bounds, as long as some of it is still in the air, and classifies each piece by what
 //that model puts outside it:
 //- Empty: the piece stays air, to be checked against the next model.
-//- Liquid: a Liquid face, which needs no surface. Another liquid than the body's also sets bMixedLiquid, as within a
-//  model. A brush entity's non-empty leaves are its skin's liquid, whatever their compiled contents.
+//- Liquid: a Liquid face, which needs no surface, and the leaf a neighbor of the body. Another liquid than the body's
+//  also sets bMixedLiquid, as within a model. A brush entity's non-empty leaves are its skin's liquid, whatever their
+//  compiled contents (GetPlacedLeafContents).
 //- Sky: a Sky face; any other contents: a Solid face.
 //A face whose pieces are all of one kind keeps its polygon whole; the pieces of the others replace it. Pieces without
 //area (HasPolygonArea) are dropped. A piece that lies on a node's plane (IsPolygonOnPlane) goes to the side its outward

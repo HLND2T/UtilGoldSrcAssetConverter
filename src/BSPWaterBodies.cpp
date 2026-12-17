@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -32,6 +33,48 @@ static std::int32_t ReadSkinContents(const BSPEntity& entity)
     return static_cast<std::int32_t>(value);
 }
 
+//The classes of brush entities that move by themselves, without being triggered: a train without a targetname starts
+//along its path when it spawns.
+static const char* const s_SelfMovingClasses[] = {"func_train", "func_tracktrain", "func_rotating", "func_pendulum"};
+
+//The classes of CBaseDoor, whose spawn moves a door with SF_DOOR_START_OPEN to its open place.
+static const char* const s_DoorClasses[] = {"func_door", "func_water"};
+
+//CBaseDoor's SF_DOOR_START_OPEN spawn flag.
+constexpr long s_DoorStartOpenFlag = 1;
+
+//Whether the class is one of the classes given.
+template <std::size_t Count>
+static bool IsClassAmong(const std::string& classname, const char* const (&classes)[Count])
+{
+    return std::any_of(std::begin(classes), std::end(classes), [&](const char* szClass) {
+        return classname == szClass;
+    });
+}
+
+//The integer an entity's key holds, as EntvarsKeyvalue reads a FIELD_INTEGER key: the value's leading integer prefix,
+//0 when the entity has no such key or the value has no digits.
+static long ReadIntegerKey(const BSPEntity& entity, const char* szKey)
+{
+    const auto* pValue = entity.FindValue(szKey);
+
+    return pValue ? std::strtol(pValue->c_str(), nullptr, 10) : 0;
+}
+
+//Whether the game may move the brush entity from where the map places it: it has a targetname, is a door that starts
+//open, or its class moves by itself.
+static bool MayEntityMove(const BSPEntity& entity, const BSPEntityInfo& info)
+{
+    const auto* pTargetName = entity.FindValue("targetname");
+
+    if (pTargetName && !pTargetName->empty())
+        return true;
+
+    const bool bStartsOpen = IsClassAmong(info.classname, s_DoorClasses) && (ReadIntegerKey(entity, "spawnflags") & s_DoorStartOpenFlag) != 0;
+
+    return bStartsOpen || IsClassAmong(info.classname, s_SelfMovingClasses);
+}
+
 std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEntity>& entities, const std::vector<BSPEntityInfo>& infos)
 {
     std::vector<BSPBrushWaterEntity> water;
@@ -49,7 +92,7 @@ std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEnt
         if (!IsLiquidContents(contents) || !bSubmodel)
             continue;
 
-        water.push_back({static_cast<std::uint32_t>(i), infos[i].modelIndex, contents});
+        water.push_back({static_cast<std::uint32_t>(i), infos[i].modelIndex, contents, MayEntityMove(entities[i], infos[i])});
     }
 
     return water;

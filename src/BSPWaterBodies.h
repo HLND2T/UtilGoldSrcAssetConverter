@@ -23,12 +23,16 @@ struct BSPBrushWaterEntity
     std::uint32_t entity{};   //index into the entity lump
     std::uint32_t model{};    //the inline submodel
     std::int32_t  contents{}; //the skin contents
+    bool          bMoves{};   //whether the game may move it from where the map places it
 };
 
 //Finds the brush water entities of the lump: entities whose skin key is liquid contents and whose model is an inline
 //submodel, other than the world's model 0. infos[i] is InterpretBSPEntity of entities[i]. A liquid skin is the signal
 //for water (PM_LinkContents returns a SOLID_NOT entity's skin); the converter cannot run the game DLL's spawn to know
-//the runtime solid, so a class that keeps a liquid skin but stays solid is also listed.
+//the runtime solid, so a class that keeps a liquid skin but stays solid is also listed. An entity may move when it has
+//a targetname, which lets other entities trigger it (a func_water or func_door opens, a toggled wall goes), is a door
+//whose spawn moves it to its open place (START_OPEN), or is of a class that moves by itself (a train, a rotating or
+//swinging brush).
 std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEntity>& entities, const std::vector<BSPEntityInfo>& infos);
 
 //A connected water body: the cells of one model's water that reach each other through boundaries of positive area, all

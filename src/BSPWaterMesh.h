@@ -51,7 +51,9 @@ enum class BSPWaterMeshResult : std::uint32_t
 //The mesh of one body, its triangles indexing its vertices. A mesh that is not closed keeps what was built, for
 //diagnostics; an unmatched body's is empty. pushDistance is how far PushWaterBodyMeshes pushed its solid faces into
 //the solid, 0 before or when it could not; bSlopedWaterline is whether their strips along the waterline slope down
-//into the solid instead of continuing the water surface.
+//into the solid instead of continuing the water surface; hidingWater is the leaves of the other models' water that
+//hides what it pushed, by entity then leaf, unique; bLiquidStays is whether a Liquid triangle of a mesh it pushed or
+//left exposed stays where it was welded, on the boundary with the water beyond it.
 struct BSPWaterBodyMesh
 {
     BSPWaterMeshResult                result{};
@@ -59,6 +61,8 @@ struct BSPWaterBodyMesh
     std::vector<BSPWaterMeshTriangle> triangles{};
     double                            pushDistance{};
     bool                              bSlopedWaterline{};
+    std::vector<BSPWaterNeighbor>     hidingWater{};
+    bool                              bLiquidStays{};
 };
 
 //The meshes of a model's bodies, and what welding them took: the work, and the most vertices held at once, as

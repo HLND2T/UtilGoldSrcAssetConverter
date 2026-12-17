@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace GoldSrcAssetConverter;
@@ -160,6 +161,54 @@ static void TestFindBrushWaterEntities()
         const auto& found = water[waterIndex++];
         Require(found.entity == i && found.model == cases[i].model && found.contents == cases[i].contents, "a water entity keeps its index, model and contents");
     }
+}
+
+//A brush water entity's class and a key it may have, and whether the game may move it.
+struct MovingWaterCase
+{
+    const char* szClassname;
+    const char* szKey;
+    const char* szValue;
+    bool        bMoves;
+};
+
+//A brush water entity may move when it has a targetname, is a door that starts open, or moves by itself; other
+//entities stay where the map places them.
+static void TestBrushWaterMoves()
+{
+    const std::vector<MovingWaterCase> cases = {
+        {"func_water", nullptr, nullptr, false},
+        {"func_water", "targetname", "flood", true},
+        {"func_water", "targetname", "", false},
+        {"func_illusionary", "targetname", "pool", true},
+        {"func_water", "spawnflags", "1", true},
+        {"func_door", "spawnflags", "33", true},
+        {"func_door", "spawnflags", "2", false},
+        {"func_illusionary", "spawnflags", "1", false},
+        {"func_train", nullptr, nullptr, true},
+        {"func_tracktrain", nullptr, nullptr, true},
+        {"func_rotating", nullptr, nullptr, true},
+        {"func_pendulum", nullptr, nullptr, true},
+        {"func_wall", nullptr, nullptr, false},
+    };
+
+    std::vector<BSPEntity> entities;
+
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        auto entity = MakeEntity(static_cast<std::uint32_t>(i), cases[i].szClassname, "*1", "-3");
+
+        if (cases[i].szKey)
+            entity.keyValues.push_back({cases[i].szKey, cases[i].szValue});
+
+        entities.push_back(std::move(entity));
+    }
+
+    const auto water = FindBrushWaterEntities(entities, InterpretEntities(entities));
+    Require(water.size() == cases.size(), "every case is brush water");
+
+    for (std::size_t i = 0; i < cases.size(); ++i)
+        Require(water[i].bMoves == cases[i].bMoves, "an entity may move when triggered, started open or moving by itself");
 }
 
 static void TestFindWaterBodiesAdjacent()
@@ -588,6 +637,7 @@ static void TestFindWaterBodiesCombinedGap()
 int main()
 {
     TestFindBrushWaterEntities();
+    TestBrushWaterMoves();
     TestFindWaterBodiesAdjacent();
     TestFindWaterBodiesSeparate();
     TestFindWaterBodiesEdgeTouch();
