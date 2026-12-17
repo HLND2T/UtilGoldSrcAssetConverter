@@ -41,7 +41,8 @@ enum class BSPWaterVolumeBlock : std::uint8_t
     BothStay,          //a Liquid triangle of it and one of a neighbor both stay on the boundary
     NoClosedBody,      //its group has Exposed bodies only
     SeveralMaterials,  //its group's water surfaces are drawn with more than one material
-    NoSurface          //its group has no water surface to take a material from
+    NoSurface,         //its group has no water surface to take a material from
+    LostSurface        //welding its mesh left a turbulent face facing out of it without triangles
 };
 
 //A body of a model as the map places it: its mesh's result and whether a Liquid triangle of it stays on the boundary

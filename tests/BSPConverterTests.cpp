@@ -3455,15 +3455,20 @@ static void TestBrushWaterVolumeBlocks()
     Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, still) && !HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, "the entity rotates its model " + still), "the static prop's water is not rotated");
 }
 
-//A closed pool under the world's floor, its surface the !water face, is a volume; the asset is the same whether the
-//generator runs or not.
 //Points of the world pool's water and of the air over it, and the pool's depth.
 static const Vec3     s_InPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, -(TestBSPQuadSize / 2.0)};
 static const Vec3     s_OverPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0};
-constexpr double      s_PoolDepth           = TestBSPQuadSize;
+constexpr double      s_WorldPoolDepth  = TestBSPQuadSize;
+constexpr const char* s_VolumeExtension = "KHR_materials_volume";
+
+//The components of a cell plane, [x, y, z, dist], and of a vector's coordinates and texture coordinates.
 constexpr std::size_t s_CellPlaneComponents = 4;
 constexpr std::size_t s_CellPlaneDistance   = 3;
-constexpr const char* s_VolumeExtension     = "KHR_materials_volume";
+constexpr std::size_t s_X                   = 0;
+constexpr std::size_t s_Y                   = 1;
+constexpr std::size_t s_Z                   = 2;
+constexpr std::size_t s_U                   = 0;
+constexpr std::size_t s_V                   = 1;
 
 //Whether the point lies behind every plane of the water volume's cell ([x, y, z, dist], facing out of it).
 static bool IsInWaterVolumeCell(const json& cell, const Vec3& point)
@@ -3472,7 +3477,7 @@ static bool IsInWaterVolumeCell(const json& cell, const Vec3& point)
     {
         Require(plane.size() == s_CellPlaneComponents, "a cell plane is a normal and a distance");
 
-        const Vec3 normal{plane[0].get<double>(), plane[1].get<double>(), plane[2].get<double>()};
+        const Vec3 normal{plane[s_X].get<double>(), plane[s_Y].get<double>(), plane[s_Z].get<double>()};
 
         if (DotVec3(normal, point) > plane[s_CellPlaneDistance].get<double>())
             return false;
@@ -3491,11 +3496,97 @@ static std::map<std::tuple<float, float, float>, std::pair<float, float>> MapPri
 
     for (std::size_t vertex = 0; vertex < positions.size() / BSPAxes; ++vertex)
     {
-        const auto* pPosition                           = &positions[vertex * BSPAxes];
-        map[{pPosition[0], pPosition[1], pPosition[2]}] = {texcoords[vertex * BSPTextureAxes], texcoords[vertex * BSPTextureAxes + 1]};
+        const auto* pPosition = &positions[vertex * BSPAxes];
+        const auto* pTexcoord = &texcoords[vertex * BSPTextureAxes];
+
+        map[{pPosition[s_X], pPosition[s_Y], pPosition[s_Z]}] = {pTexcoord[s_U], pTexcoord[s_V]};
     }
 
     return map;
+}
+
+//The volumes are numbered from 0 in the order of their groups, without the groups that stay thin water.
+static void TestNumberWaterVolumes()
+{
+    BSPWaterVolumes volumes;
+    volumes.groups.resize(4);
+    volumes.groups[0].block = BSPWaterVolumeBlock::Moves;
+    volumes.groups[2].block = BSPWaterVolumeBlock::NotClosed;
+
+    const std::vector<std::uint32_t> expected = {BSPNoWaterVolume, 0, BSPNoWaterVolume, 1};
+    Require(NumberWaterVolumes(volumes) == expected, "the volume groups are numbered from 0, the thin ones not at all");
+}
+
+//Taking faces out of water primitives keeps the other faces' records, order and vertices, renumbered from 0, and
+//removes a primitive left without faces; the taken faces' records come back by face.
+static void TestTakeWaterFaces()
+{
+    constexpr std::uint32_t s_FaceA    = 3;
+    constexpr std::uint32_t s_FaceB    = 5;
+    constexpr std::uint32_t s_FaceC    = 9;
+    constexpr std::uint32_t s_FaceD    = 11;
+    constexpr std::uint32_t s_Triangle = 3;
+    constexpr std::uint32_t s_TexInfoA = 1;
+    constexpr std::uint32_t s_TexInfoC = 2;
+    constexpr std::uint32_t s_Vertices = 7;
+    constexpr std::uint32_t s_Material = 4;
+    constexpr float         s_Lightmap = 0.5f;
+
+    //Faces A, B and C in one primitive, B sharing vertex 2 with A; face D alone in another.
+    BSPPrimitive shared;
+    shared.material = s_Material;
+
+    for (std::uint32_t vertex = 0; vertex < s_Vertices; ++vertex)
+    {
+        const auto value = static_cast<float>(vertex);
+        shared.positions.push_back({value, value, value});
+        shared.normals.push_back({0, 0, 1});
+        shared.texcoords.push_back({value, -value});
+        shared.lightmapTexcoords.push_back({value, s_Lightmap});
+    }
+
+    shared.indices = {0, 1, 2, 2, 3, 4, 4, 5, 6};
+    shared.faces   = {{s_FaceA, 0, s_Triangle, s_TexInfoA}, {s_FaceB, s_Triangle, s_Triangle}, {s_FaceC, 2 * s_Triangle, s_Triangle, s_TexInfoC}};
+
+    BSPPrimitive alone;
+    alone.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    alone.normals   = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    alone.texcoords = {{0, 0}, {0, 0}, {0, 0}};
+    alone.indices   = {0, 1, 2};
+    alone.faces     = {{s_FaceD, 0, s_Triangle}};
+
+    std::vector<BSPPrimitive> primitives = {shared, alone};
+    const auto                taken      = TakeWaterFaces(primitives, {s_FaceB, s_FaceD});
+
+    Require(taken.size() == 2 && taken.at(s_FaceB).firstIndex == s_Triangle && taken.at(s_FaceD).face == s_FaceD, "the taken faces' records come back by face");
+    Require(primitives.size() == 1, "the primitive left without faces is removed");
+
+    const auto& kept = primitives.front();
+    Require(kept.material == s_Material && kept.faces.size() == 2 && kept.faces[0].face == s_FaceA && kept.faces[1].face == s_FaceC, "the other faces keep their order");
+    Require(kept.faces[0].firstIndex == 0 && kept.faces[1].firstIndex == s_Triangle && kept.faces[1].indexCount == s_Triangle && kept.faces[1].texInfo == s_TexInfoC, "their records follow their triangles");
+    Require(kept.indices.size() == 2 * s_Triangle && kept.positions.size() == 2 * s_Triangle, "only the kept faces' vertices are left");
+
+    for (std::size_t index = 0; index < kept.indices.size(); ++index)
+    {
+        const auto  vertex   = kept.indices[index];
+        const auto  original = index < s_Triangle ? shared.indices[index] : shared.indices[index + s_Triangle];
+        const auto& position = kept.positions[vertex];
+        const auto  value    = static_cast<float>(original);
+
+        Require(position.x == value && kept.texcoords[vertex].y == -value && kept.lightmapTexcoords[vertex].x == value && kept.normals.size() == kept.positions.size(), "each kept corner keeps its vertex's attributes");
+    }
+}
+
+//Without brush entities in the asset, their water neither has bodies nor joins the world's volumes.
+static void TestWaterVolumesWithoutBrushEntities()
+{
+    const auto file = MakeBSPWithBrushWater();
+
+    BSPConversionOptions withoutBrushes;
+    withoutBrushes.bPreserveBrushEntities = false;
+
+    const auto run = Convert(file, withoutBrushes);
+    Require(run.result.bSuccess && run.result.statistics.waterBodyCount == 0 && !HasDiagnostic(run.result, DiagnosticCode::WaterVolumeDegraded), "brush water left out of the asset has no bodies");
 }
 
 //The world's pool is a volume: its !water face leaves the thin water for the volume's surface primitive, which keeps
@@ -3541,7 +3632,7 @@ static void TestWaterVolumeOfWorldPool()
     const auto  thickness = ExtensionProperty(material, s_VolumeExtension, "thicknessFactor");
     Require(material["extras"]["goldsrc"]["waterVolume"] == 0 && material["extras"]["goldsrc"]["liquidType"] == "water", "the material names its volume and liquid");
     Require(!material.value("doubleSided", false), "the volume's material is single-sided, as KHR_materials_volume asks");
-    Require(thickness >= s_PoolDepth && volume["mins"][BSPAxes - 1].get<double>() <= -s_PoolDepth && volume["maxs"][BSPAxes - 1].get<double>() == 0,
+    Require(thickness >= s_WorldPoolDepth && volume["mins"][s_Z].get<double>() <= -s_WorldPoolDepth && volume["maxs"][s_Z].get<double>() == 0,
             "the volume reaches from the pool's surface to its pushed floor, its thickness");
 
     const BSPConversionOptions defaults;
@@ -3762,6 +3853,9 @@ int main(int argc, char** argv)
     TestWaterOptions();
     TestWaterVolumeStatistics();
     TestBrushWaterVolumeBlocks();
+    TestNumberWaterVolumes();
+    TestTakeWaterFaces();
+    TestWaterVolumesWithoutBrushEntities();
     TestWaterVolumeOfWorldPool();
     TestWaterVolumeMaterials();
     TestLiquidMaterials();

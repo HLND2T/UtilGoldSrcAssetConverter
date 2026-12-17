@@ -120,7 +120,8 @@ static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& sour
     return waterSource;
 }
 
-//The water the map places, the world's then each brush water entity's, and the entity in the lump of each.
+//The water the map places, the world's then, when the options keep brush entities, each brush water entity's, and the
+//entity in the lump of each.
 static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, std::vector<std::uint32_t>& entities)
 {
     const auto modelEntities = CountModelEntities(source);
@@ -128,6 +129,10 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
     std::vector<BSPWaterVolumeSource> waterSources;
     waterSources.push_back(MakeWorldWaterSource(source, models[BSPWorldModel]));
     entities.push_back(s_WorldWaterPlacementEntity);
+
+    //The asset leaves out brush entities, so their water neither meets the world's nor joins its volumes.
+    if (!source.pRequest->options.bPreserveBrushEntities)
+        return waterSources;
 
     for (const auto& brush : FindBrushWaterEntities(source.entities, source.entityInfos))
     {
@@ -170,6 +175,8 @@ static const char* DescribeWaterVolumeBlock(BSPWaterVolumeBlock block)
             return "the water surfaces of the group have more than one texture";
         case BSPWaterVolumeBlock::NoSurface:
             return "the group has no water surface";
+        case BSPWaterVolumeBlock::LostSurface:
+            return "a water surface face is narrower than the mesh's welding";
         case BSPWaterVolumeBlock::None:
             break;
     }
@@ -263,21 +270,6 @@ BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const
     return water;
 }
 
-//The turbulent faces the volume groups take from a model's thin water: those of the surfaces of its bodies, which only
-//the bodies of volume groups keep, facing out of the water or into it.
-static std::set<std::uint32_t> CollectVolumeFaces(const BSPWaterVolumeModel& model)
-{
-    std::set<std::uint32_t> faces;
-
-    for (const auto& body : model.bodies)
-    {
-        for (const auto& surfaceFace : body.surface)
-            faces.insert(surfaceFace.face);
-    }
-
-    return faces;
-}
-
 //The primitive without the faces, whose records are added to taken by face; the kept faces keep their order and their
 //vertices.
 static BSPPrimitive RemovePrimitiveFaces(const BSPPrimitive& primitive, const std::set<std::uint32_t>& faces, std::map<std::uint32_t, BSPFaceRecord>& taken)
@@ -325,8 +317,7 @@ static BSPPrimitive RemovePrimitiveFaces(const BSPPrimitive& primitive, const st
     return kept;
 }
 
-//Takes the faces out of the primitives and returns their records by face; a primitive left without faces is removed.
-static std::map<std::uint32_t, BSPFaceRecord> TakeWaterFaces(std::vector<BSPPrimitive>& primitives, const std::set<std::uint32_t>& faces)
+std::map<std::uint32_t, BSPFaceRecord> TakeWaterFaces(std::vector<BSPPrimitive>& primitives, const std::set<std::uint32_t>& faces)
 {
     std::map<std::uint32_t, BSPFaceRecord> taken;
 
@@ -339,11 +330,6 @@ static std::map<std::uint32_t, BSPFaceRecord> TakeWaterFaces(std::vector<BSPPrim
     primitives.erase(std::remove_if(primitives.begin(), primitives.end(), IsEmpty), primitives.end());
 
     return taken;
-}
-
-static Vector3 ToVector3(const Vector3d& vector)
-{
-    return {static_cast<float>(vector.x), static_cast<float>(vector.y), static_cast<float>(vector.z)};
 }
 
 //A surface triangle of a body.
@@ -370,27 +356,27 @@ static std::map<std::uint32_t, std::vector<BSPWaterSurfaceTriangle>> MapSurfaceT
     return faces;
 }
 
-//The surface primitive of a group's bodies in a model: their surface triangles, face by face with the face's normal,
-//texture coordinates and record (records, taken from the thin water), drawn with the group's material.
-static BSPPrimitive MakeWaterVolumeSurface(const CBSPFileReader& reader, const std::vector<const BSPWaterVolumeBody*>& bodies, const std::map<std::uint32_t, BSPFaceRecord>& records, std::uint32_t group, std::uint32_t material)
+//The surface primitive of a volume's bodies in a model: their surface triangles, face by face with the face's normal,
+//texture coordinates and record (records, taken from the thin water), drawn with the volume's material.
+static BSPPrimitive MakeWaterVolumeSurface(const CBSPFileReader& reader, const std::vector<const BSPWaterVolumeBody*>& bodies, const std::map<std::uint32_t, BSPFaceRecord>& records, std::uint32_t volume, std::uint32_t material)
 {
     BSPPrimitive primitive;
     primitive.material    = material;
-    primitive.waterVolume = group;
+    primitive.waterVolume = volume;
 
-    for (const auto& faceTriangles : MapSurfaceTriangles(bodies))
+    for (const auto& [face, triangles] : MapSurfaceTriangles(bodies))
     {
-        const auto data    = reader.ReadFace(faceTriangles.first);
+        const auto data    = reader.ReadFace(face);
         const auto mapping = ReadFaceTextureMapping(reader, data);
         const auto normal  = reader.ReadFaceNormal(data);
 
-        auto record       = records.at(faceTriangles.first);
+        auto record       = records.at(face);
         record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
 
         //The primitive's vertex of each body's mesh vertex on the face.
         std::map<std::pair<const BSPWaterVolumeBody*, std::uint32_t>, std::uint32_t> numbers;
 
-        for (const auto& surfaceTriangle : faceTriangles.second)
+        for (const auto& surfaceTriangle : triangles)
         {
             const auto* pBody = surfaceTriangle.pBody;
 
@@ -417,13 +403,13 @@ static BSPPrimitive MakeWaterVolumeSurface(const CBSPFileReader& reader, const s
     return primitive;
 }
 
-//The shell primitive of a group's bodies in a model: the rest of their meshes, each triangle with its own corners,
-//its plane's normal and no texture, drawn with the group's material.
-static BSPPrimitive MakeWaterVolumeShell(const std::vector<const BSPWaterVolumeBody*>& bodies, std::uint32_t group, std::uint32_t material)
+//The shell primitive of a volume's bodies in a model: the rest of their meshes, each triangle with its own corners,
+//its plane's normal and zero texture coordinates, drawn with the volume's material.
+static BSPPrimitive MakeWaterVolumeShell(const std::vector<const BSPWaterVolumeBody*>& bodies, std::uint32_t volume, std::uint32_t material)
 {
     BSPPrimitive primitive;
     primitive.material          = material;
-    primitive.waterVolume       = group;
+    primitive.waterVolume       = volume;
     primitive.bWaterVolumeShell = true;
 
     for (const auto* pBody : bodies)
@@ -453,24 +439,24 @@ static BSPPrimitive MakeWaterVolumeShell(const std::vector<const BSPWaterVolumeB
     return primitive;
 }
 
-//Adds the primitive to the model's water primitives and returns its index, or -1 without adding it when it has no
-//triangles.
-static int AddWaterPrimitive(BSPPrimitive&& primitive, std::vector<BSPPrimitive>& primitives)
+//Appends the primitive to the model's water primitives and returns its index, or BSPNoWaterPrimitive without
+//appending it when it has no triangles.
+static int AppendWaterPrimitive(BSPPrimitive&& primitive, std::vector<BSPPrimitive>& primitives)
 {
     if (primitive.indices.empty())
-        return -1;
+        return BSPNoWaterPrimitive;
 
     primitives.push_back(std::move(primitive));
 
     return static_cast<int>(primitives.size()) - 1;
 }
 
-//The part of a group in a model, but for its primitives and omitted faces: its liquid and material, and the bounds and
-//cells of its bodies.
-static BSPModelWaterVolume MakeModelWaterVolume(const std::vector<const BSPWaterVolumeBody*>& bodies, std::uint32_t group, std::uint32_t material)
+//The part of a volume in a model, but for its primitives and omitted faces: its liquid and material, and the bounds
+//and cells of its bodies.
+static BSPModelWaterVolume MakeModelWaterVolume(const std::vector<const BSPWaterVolumeBody*>& bodies, std::uint32_t id, std::uint32_t material)
 {
     BSPModelWaterVolume volume;
-    volume.group    = group;
+    volume.id       = id;
     volume.contents = bodies.front()->contents;
     volume.material = material;
 
@@ -487,16 +473,10 @@ static BSPModelWaterVolume MakeModelWaterVolume(const std::vector<const BSPWater
     return volume;
 }
 
-//The turbulent faces of the bodies' surfaces that their surface primitive has no record of, in increasing order.
+//The turbulent faces the bodies replace that their surface primitive has no record of, in increasing order.
 static std::vector<std::uint32_t> FindOmittedFaces(const std::vector<const BSPWaterVolumeBody*>& bodies, const BSPPrimitive& surface)
 {
-    std::set<std::uint32_t> faces;
-
-    for (const auto* pBody : bodies)
-    {
-        for (const auto& surfaceFace : pBody->surface)
-            faces.insert(surfaceFace.face);
-    }
+    auto faces = CollectWaterVolumeFaces(bodies);
 
     for (const auto& record : surface.faces)
         faces.erase(record.face);
@@ -553,48 +533,80 @@ static std::map<std::uint32_t, std::vector<const BSPWaterVolumeBody*>> MapVolume
     return groups;
 }
 
+std::vector<std::uint32_t> NumberWaterVolumes(const BSPWaterVolumes& volumes)
+{
+    std::vector<std::uint32_t> ids(volumes.groups.size(), BSPNoWaterVolume);
+    std::uint32_t              next = 0;
+
+    for (std::size_t group = 0; group < volumes.groups.size(); ++group)
+    {
+        if (volumes.groups[group].block == BSPWaterVolumeBlock::None)
+            ids[group] = next++;
+    }
+
+    return ids;
+}
+
+//Registers each volume's material, its surfaces' with the volume, and makes its medium in water.media; returns the
+//materials by volume.
+static std::vector<std::uint32_t> RegisterWaterVolumeMaterials(BSPMapWaterVolumes& water, const std::vector<std::uint32_t>& ids, CBSPMaterialRegistry& materials)
+{
+    const auto& groups = water.volumes.groups;
+
+    std::vector<std::uint32_t> volumeMaterials;
+
+    for (std::uint32_t group = 0; group < groups.size(); ++group)
+    {
+        if (ids[group] == BSPNoWaterVolume)
+            continue;
+
+        auto key        = materials.GetKeys()[groups[group].material];
+        key.waterVolume = ids[group];
+        volumeMaterials.push_back(materials.Register(key));
+        water.media.push_back(MakeWaterVolumeMedium(water, group));
+    }
+
+    return volumeMaterials;
+}
+
+//Exports the volumes' parts in a model: takes the turbulent faces its volume bodies replace out of its thin water
+//primitives, and appends each part's surface and shell primitives and its description.
+static void AddModelWaterVolumes(const BSPConversionSource& source, const BSPMapWaterVolumes& water, std::size_t model, const std::vector<std::uint32_t>& ids, const std::vector<std::uint32_t>& volumeMaterials, std::vector<BSPModelGeometry>& models)
+{
+    const auto groupBodies = MapVolumeBodies(water.volumes, model);
+
+    if (groupBodies.empty())
+        return;
+
+    std::vector<const BSPWaterVolumeBody*> modelBodies;
+
+    for (const auto& [group, bodies] : groupBodies)
+        modelBodies.insert(modelBodies.end(), bodies.begin(), bodies.end());
+
+    auto&      geometry   = models[water.placements[model].model];
+    auto&      primitives = geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)];
+    const auto records    = TakeWaterFaces(primitives, CollectWaterVolumeFaces(modelBodies));
+
+    for (const auto& [group, bodies] : groupBodies)
+    {
+        const auto id       = ids[group];
+        const auto material = volumeMaterials[id];
+
+        auto surface            = MakeWaterVolumeSurface(source.reader, bodies, records, id, material);
+        auto volume             = MakeModelWaterVolume(bodies, id, material);
+        volume.omittedFaces     = FindOmittedFaces(bodies, surface);
+        volume.surfacePrimitive = AppendWaterPrimitive(std::move(surface), primitives);
+        volume.shellPrimitive   = AppendWaterPrimitive(MakeWaterVolumeShell(bodies, id, material), primitives);
+        geometry.waterVolumes.push_back(std::move(volume));
+    }
+}
+
 void AddBSPWaterVolumeGeometry(const BSPConversionSource& source, BSPMapWaterVolumes& water, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
-    const auto& volumes = water.volumes;
+    const auto ids             = NumberWaterVolumes(water.volumes);
+    const auto volumeMaterials = RegisterWaterVolumeMaterials(water, ids, materials);
 
-    //Each volume group's material: its surfaces', with the group.
-    std::vector<std::uint32_t> groupMaterials(volumes.groups.size(), BSPNoWaterVolume);
-    water.media.resize(volumes.groups.size());
-
-    for (std::uint32_t group = 0; group < volumes.groups.size(); ++group)
-    {
-        if (volumes.groups[group].block != BSPWaterVolumeBlock::None)
-            continue;
-
-        auto key              = materials.GetKeys()[volumes.groups[group].material];
-        key.waterVolume       = group;
-        groupMaterials[group] = materials.Register(key);
-        water.media[group]    = MakeWaterVolumeMedium(water, group);
-    }
-
-    for (std::size_t model = 0; model < volumes.models.size(); ++model)
-    {
-        const auto groupBodies = MapVolumeBodies(volumes, model);
-
-        if (groupBodies.empty())
-            continue;
-
-        auto&      geometry   = models[water.placements[model].model];
-        auto&      primitives = geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)];
-        const auto records    = TakeWaterFaces(primitives, CollectVolumeFaces(volumes.models[model]));
-
-        for (const auto& bodies : groupBodies)
-        {
-            const auto group    = bodies.first;
-            const auto material = groupMaterials[group];
-
-            auto surface            = MakeWaterVolumeSurface(source.reader, bodies.second, records, group, material);
-            auto volume             = MakeModelWaterVolume(bodies.second, group, material);
-            volume.omittedFaces     = FindOmittedFaces(bodies.second, surface);
-            volume.surfacePrimitive = AddWaterPrimitive(std::move(surface), primitives);
-            volume.shellPrimitive   = AddWaterPrimitive(MakeWaterVolumeShell(bodies.second, group, material), primitives);
-            geometry.waterVolumes.push_back(std::move(volume));
-        }
-    }
+    for (std::size_t model = 0; model < water.volumes.models.size(); ++model)
+        AddModelWaterVolumes(source, water, model, ids, volumeMaterials, models);
 }
 } // namespace GoldSrcAssetConverter

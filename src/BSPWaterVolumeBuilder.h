@@ -14,6 +14,7 @@
 #    include "BSPWaterVolume.h"
 
 #    include <cstdint>
+#    include <set>
 #    include <vector>
 
 //Runs the water volume generator over the water a map places: finds the bodies of each model's water, their shells,
@@ -45,7 +46,8 @@ struct BSPWaterVolumeCell
 
 //A body of a model's water: its liquid (BSPWaterBody::contents), its group, why it cannot be a volume itself
 //(BSPWaterBodyRelation::block), and, when its group is a volume, its mesh as PushWaterBodyMeshes leaves it, the
-//turbulent faces of its surface (BSPWaterBodySurface::faces) and its cells, which are empty otherwise.
+//turbulent faces of its surface (BSPWaterBodySurface::faces), those buried in its faces of other kinds
+//(BSPWaterBodySurface::buriedFaces) and its cells, which are empty otherwise.
 struct BSPWaterVolumeBody
 {
     std::int32_t                     contents{};
@@ -53,6 +55,7 @@ struct BSPWaterVolumeBody
     BSPWaterVolumeBlock              block{};
     BSPWaterBodyMesh                 mesh{};
     std::vector<BSPWaterSurfaceFace> surface{};
+    std::vector<std::uint32_t>       buriedFaces{};
     std::vector<BSPWaterVolumeCell>  cells{};
 };
 
@@ -91,13 +94,19 @@ struct BSPWaterVolumes
 //engine draws no water, as its shell does.
 bool IsWaterVolumeSurfaceTriangle(const BSPWaterVolumeBody& body, const BSPWaterMeshTriangle& triangle);
 
+//The turbulent faces the volume bodies replace: those of their surfaces, facing out of the water or into it, and those
+//buried in their faces of other kinds, as indices into the BSP's faces.
+std::set<std::uint32_t> CollectWaterVolumeFaces(const std::vector<const BSPWaterVolumeBody*>& bodies);
+
 //Finds the bodies of each source's water and decides which groups of them are volumes. A model's water goes through
 //FindModelWater (the world's) or FindBrushWater, FindWaterFragments and FindWaterBodies; unless the source gives a
 //reason against volumes, its bodies then go through FindWaterBodyShells, PlaceWaterBodyShells, MatchWaterSurfaces,
 //WeldWaterBodyMeshes and PushWaterBodyMeshes, among the placements of the other brush water sources. RelateWaterBodies
 //then joins the bodies of all the sources, and a group it makes a volume stays one when its surfaces are drawn with one
 //material: a group whose surfaces have several (SeveralMaterials), or none (NoSurface), would leave the volume without
-//the one material it is drawn with. The sources' entities must differ, and only the world's may be 0.
+//the one material it is drawn with. A body whose mesh welding left a turbulent face of its surface facing out of it
+//without triangles, as a strip narrower than the weld's reach between two faces is, cannot be a volume (LostSurface):
+//the volume would draw none of the face. The sources' entities must differ, and only the world's may be 0.
 BSPWaterVolumes BuildWaterVolumes(const BSPPointHull& hull, const std::vector<BSPWaterVolumeSource>& sources, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 

@@ -2,10 +2,7 @@
 
 namespace GoldSrcAssetConverter
 {
-//Rebuilds a convex BSP face as a fan of triangles from the face, edge, surfedge, vertex, plane and texinfo lumps,
-//with the texture coordinates of its texinfo. Sky faces and water surfaces are exported this way: BuildBSPWorld skips
-//the former and subdivides the latter into 64-unit pieces, neither of which the asset wants. Each caller checks the
-//face's surface and water surface so nothing is exported twice.
+//The texture mapping of a face, as ExtractBSPFace maps its corners: its texinfo and its miptex's size.
 BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face)
 {
     const auto* pMiptex = reader.FindFaceMiptex(face);
@@ -17,12 +14,17 @@ BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const
     return mapping;
 }
 
+//The texture coordinates of a point: its texinfo coordinates over the miptex's size.
 Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& position)
 {
     return {static_cast<float>(ComputeTextureCoordinate(mapping.texInfo, 0, position) / mapping.sizes[0]),
             static_cast<float>(ComputeTextureCoordinate(mapping.texInfo, 1, position) / mapping.sizes[1])};
 }
 
+//Rebuilds a convex BSP face as a fan of triangles from the face, edge, surfedge, vertex, plane and texinfo lumps,
+//with the texture coordinates of its texinfo. Sky faces and water surfaces are exported this way: BuildBSPWorld skips
+//the former and subdivides the latter into 64-unit pieces, neither of which the asset wants. Each caller checks the
+//face's surface and water surface so nothing is exported twice.
 void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive)
 {
     const auto data    = reader.ReadFace(face);

@@ -71,8 +71,9 @@ General rules:
 | `omittedSkyFaces` | integer[] | sky faces left out by `bPreserveSkyGeometry = false`; omitted when empty |
 | `waterVolumes` | object[] | the water volumes with bodies in the model, in `id` order (see below); omitted when empty |
 
-Every face of the model's range is in exactly one of: a face record of one of its meshes, `degenerateFaces`,
-`unexportedFaces`, `omittedSkyFaces`, the `omittedFaces` of one of its `waterVolumes`.
+With `bPreserveSurfaceMetadata`, every face of the model's range is in exactly one of: a face record of one of its
+meshes, `degenerateFaces`, `unexportedFaces`, `omittedSkyFaces`, the `omittedFaces` of one of its `waterVolumes`.
+Without it the primitives have no face records, and the lists alone account for the faces left out.
 
 ### `models[].waterVolumes[]`
 
@@ -83,14 +84,14 @@ no volume.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `id` | integer | the volume, the same in every model with bodies of it; numbered from 0 within the asset, not across conversions |
+| `id` | integer | the volume, the same in every model with bodies of it; the asset's volumes are numbered 0 to their count minus 1, within the asset, not across conversions |
 | `contents` | integer | the bodies' liquid contents: `-3` water (water currents included), `-4` slime, `-5` lava |
 | `liquidType` | string | `"water"`, `"slime"` or `"lava"` by `contents` |
 | `material` | integer | the glTF material of the volume's surface and shell |
 | `surfacePrimitive` | integer | the primitive of the model's water mesh holding the bodies' surface: the triangles on their water faces, with the faces' records and texture coordinates; `-1` when the bodies have none here |
 | `shellPrimitive` | integer | the primitive of the model's water mesh holding the rest of the bodies' boundary, pushed behind the solid (`waterVolumeShell`); `-1` when water faces cover all of it |
 | `mins`, `maxs` | vector | the bounds of the bodies' surface and shell |
-| `omittedFaces` | integer[] | water faces of the bodies' surfaces that no face record holds: those facing into the water, which the compile tools mirror and the volume's surface replaces |
+| `omittedFaces` | integer[] | water faces the volume replaces that no face record holds: those of the bodies' surfaces facing into the water, which the compile tools mirror and the volume's surface serves, and those on no surface that lie on the bodies' boundary with solid, sky or other water, such as a `func_water`'s sides against a wall |
 | `cells` | object[] | the bodies' convex cells: `leaf`, the hull 0 leaf, and `planes`, `[x, y, z, dist]` of each plane of the leaf's BSP path with its unit normal facing out of the cell; a point within the model's bounds lies in the cell when it is not in front of any plane (`dot(normal, point) <= dist`) and in the volume when it lies in one of its cells |
 
 ### `lightmaps`

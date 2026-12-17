@@ -882,17 +882,21 @@ static void TestFlippedNormal()
 
 //The floor of a pool under its single-sided water surface, which faces up, with a floor below the pool's: the floor
 //looks at the surface's back and its back at the lower floor's front. A thin water surface bounds the solid in front of
-//it and makes the floor look flipped; a water volume's surface has water behind it, and the floor is not reported.
+//it and makes the floor look flipped; a water volume's surface has water behind it, and the floor is not reported. A
+//KHR_materials_volume of zero thickness, or of none, its default, is thin-walled: its surface is thin water.
 static void TestWaterVolumeSurfaceIsNotOriented()
 {
-    constexpr std::uint32_t s_SurfaceFace = 1;
-    constexpr std::uint32_t s_LowerFace   = 2;
-    constexpr double        s_PoolDepth   = 2 * s_QuadSize;
+    constexpr std::uint32_t s_SurfaceFace       = 1;
+    constexpr std::uint32_t s_LowerFace         = 2;
+    constexpr double        s_PoolQuads         = 2;
+    constexpr double        s_PoolDepth         = s_PoolQuads * s_QuadSize;
+    constexpr char          s_VolumeExtension[] = "KHR_materials_volume";
 
     const json waterExtras = {{"goldsrc", {{"surfaceType", "water"}}}};
     const json volume      = {{"thicknessFactor", s_PoolDepth}};
+    const json thinWalled  = {{"thicknessFactor", 0}};
 
-    const auto Flipped = [&](const json& material) {
+    const auto CountFlippedPolygons = [&](const json& material) {
         CTestWorld world;
 
         TestPrimitive surface;
@@ -904,8 +908,10 @@ static void TestWaterVolumeSurfaceIsNotOriented()
         return Statistic(Generate(world), "flippedPolygons");
     };
 
-    Require(Flipped({{"extras", waterExtras}}) == 1, "a single-sided thin water surface bounds the solid in front of it");
-    Require(Flipped({{"extras", waterExtras}, {"extensions", {{"KHR_materials_volume", volume}}}}) == 0, "a water volume's surface has water behind it");
+    Require(CountFlippedPolygons({{"extras", waterExtras}}) == 1, "a single-sided thin water surface bounds the solid in front of it");
+    Require(CountFlippedPolygons({{"extras", waterExtras}, {"extensions", {{s_VolumeExtension, volume}}}}) == 0, "a water volume's surface has water behind it");
+    Require(CountFlippedPolygons({{"extras", waterExtras}, {"extensions", {{s_VolumeExtension, thinWalled}}}}) == 1, "a volume of zero thickness is thin-walled");
+    Require(CountFlippedPolygons({{"extras", waterExtras}, {"extensions", {{s_VolumeExtension, json::object()}}}}) == 1, "a volume without a thickness is thin-walled");
 }
 
 //The static set is split into chunks by the cell of each polygon's centroid, negative cells included.

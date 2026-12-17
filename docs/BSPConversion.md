@@ -287,7 +287,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | --- | --- |
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
-| Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water goes to the volume's `omittedFaces` instead (see "Water volumes") |
+| Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water, or buried in the volume's bodies against solid, sky or other water, goes to the volume's `omittedFaces` instead (see "Water volumes") |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
 | Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |
 | Sky faces with `bPreserveSkyGeometry` off | the model's `omittedSkyFaces` list |
@@ -407,10 +407,10 @@ Transmission is tinted by the base color and GoldSrc liquid textures are dark, s
 default white base color; its texture stays in the asset, as the material extras' `liquidTexture`, and a missing one
 still gives the magenta placeholder. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
 transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
-(`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes, which
-the converter finds and reports but does not export yet (see "Water volumes"): they are validated (color components in
-(0, 1], white meaning no absorption; distance finite and above 0) and part of the cache key, which `area-lights.json`
-records, and change no geometry, material or light.
+(`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes (see
+"Water volumes"): they are validated (color components in (0, 1], white meaning no absorption; distance finite and
+above 0) and part of the cache key, which `area-lights.json` records; the attenuation goes to the volumes' materials
+and changes no thin water.
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.
@@ -422,9 +422,9 @@ be a closed volume as one: a medium a path tracer enters through its surface, wh
 along its way through the water. The rest stays the thin water described in "Materials and textures", as all water
 does with the option off.
 
-The water is the world's (its leaves of liquid contents) and each brush water entity's (an entity whose `skin` is
-liquid contents and whose model is an inline submodel: the non-empty leaves of the model, as the engine gives a point
-there the skin). The connected cells of one liquid of a model are a body. Each body's boundary is matched with the
+The water is the world's (its leaves of liquid contents) and, unless `bPreserveBrushEntities` leaves brush entities
+out of the asset, each brush water entity's (an entity whose `skin` is liquid contents and whose model is an inline
+submodel: the non-empty leaves of the model, as the engine gives a point there the skin). The connected cells of one liquid of a model are a body. Each body's boundary is matched with the
 water faces the converter exports for its model, welded into a mesh, and its faces on walls and floors pushed into the
 solid behind them, and those against other water into that water. Bodies whose boundaries meet another model's water
 join a group: a group is one volume or none. A group is no volume, its water staying thin, for the first reason
@@ -439,6 +439,8 @@ found:
 - a body meets water it cannot name: an entity no water source is placed by, a leaf no body holds, or a leaf of
   more than one body;
 - two bodies meet face to face, the liquid faces of both staying where they are;
+- welding a body's mesh leaves a water face of its surface without triangles, as a strip narrower than the weld's
+  reach between two faces is: the volume would draw none of it;
 - the water faces of the group have more than one texture, or the group has none, so there is no one material to
   draw it with.
 
@@ -448,20 +450,24 @@ when its hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the 
 that are volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`), and the groups that stay thin water
 (`degradedWaterGroupCount`); all are 0 when the options export no volumes.
 
-Each volume has a material of its own: its water faces' material, with the volume's `id` in the extras' `waterVolume`
+The volumes are numbered from 0 in the asset (`id`), in the order of their groups; the groups that stay thin water
+have no number, and the numbers in `WaterVolumeDegraded` diagnostics are the groups', not volumes'. Each volume has a
+material of its own: its water faces' material, with the volume's `id` in the extras' `waterVolume`
 and its liquid by the contents of its bodies (`liquidType`, which then gives its transmission and IOR). It is
 single-sided, as `KHR_materials_volume` asks, and its `KHR_materials_volume` has `thicknessFactor` the volume's height
 from its surface down to its lowest point, the height of its surfaces and shells, in GoldSrc units like the mesh, and for water the options'
 `attenuationColor` and `attenuationDistance` (`waterAttenuationDistance` times `scaleFactor`, in the scene's units);
 slime and lava absorb nothing yet. A material whose faces all went to volumes stays in the asset unused.
 
-In each model with bodies of a volume, the water faces of their surfaces leave the thin water primitives, and the
-volume's part is two primitives of the model's `Water` mesh, drawn with the volume's material: its surface, the
-bodies' triangles on their water faces, which keep the faces' records and texture coordinates, and its shell, the rest
-of the bodies' boundary pushed behind the solid, each triangle with its own normal, no texture coordinates and no face
-records (`waterVolumeShell` in its extras). A face facing into the water, which the compile tools mirror from the one
-facing out, has no triangles of its own: the surface serves both sides, and the face is listed in the volume's
-`omittedFaces`. A body whose water faces cover all of it, such as a `func_water` in the open, has no shell. The shadow
+In each model with bodies of a volume, the water faces the volume replaces leave the thin water primitives: those of
+the bodies' surfaces, and those on no surface that lie on the bodies' boundary with solid, sky or other water, such
+as the sides and bottom of a `func_water` against a wall, a floor or a pool it is sunk in, which would otherwise stand
+inside or on the edge of the medium. The volume's part is two primitives of the model's `Water` mesh, drawn with the
+volume's material: its surface, the bodies' triangles on their water faces, which keep the faces' records and texture
+coordinates, and its shell, the rest of the bodies' boundary pushed behind the solid, each triangle with its own
+normal, zero texture coordinates and no face records (`waterVolumeShell` in its extras). A face facing into the water,
+which the compile tools mirror from the one facing out, has no triangles of its own: the surface serves both sides,
+and the face is listed in the volume's `omittedFaces`, as is a face on the boundary with solid, sky or other water. A body whose water faces cover all of it, such as a `func_water` in the open, has no shell. The shadow
 proxy keeps the surface as a face that bounds the solid and leaves out the shell. The model's `waterVolumes` (see
 [GoldSrcBSPExtrasSchema.md](GoldSrcBSPExtrasSchema.md)) describe each part, with its bodies' convex cells, which tell a
 renderer whether a point such as the camera is in the water.

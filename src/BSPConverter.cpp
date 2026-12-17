@@ -567,12 +567,20 @@ static std::string MakeUniqueMaterialName(const std::string& name, std::set<std:
     return unique;
 }
 
+//The liquid type of water (GetLiquidType), which the water* options cover.
+constexpr char s_WaterLiquid[] = "water";
+
+static bool IsWaterLiquid(const char* szLiquid)
+{
+    return std::strcmp(szLiquid, s_WaterLiquid) == 0;
+}
+
 //Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava keep the
 //initial defaults above until Phase 4 calibrates them (lava refracts more as the denser liquid). A zero
 //waterTransmissionFactor keeps every liquid opaque.
 static void GetLiquidDielectric(const BSPConversionOptions& options, const char* szLiquid, float& transmission, float& ior, float& roughness)
 {
-    if (std::strcmp(szLiquid, "water") == 0)
+    if (IsWaterLiquid(szLiquid))
     {
         transmission = options.waterTransmissionFactor;
         ior          = options.waterIOR;
@@ -595,7 +603,7 @@ static const char* GetMaterialLiquidType(const BSPConversionSource& source, cons
     const auto& miptexes = source.reader.GetMiptexes();
     const bool  bMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent;
 
-    return bMiptex ? GetLiquidType(miptexes[key.miptex].name) : "water";
+    return bMiptex ? GetLiquidType(miptexes[key.miptex].name) : s_WaterLiquid;
 }
 
 //KHR_materials_volume of a water volume's material: its medium's thickness in the mesh's units (GoldSrc units, which
@@ -606,7 +614,7 @@ static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, 
     tinygltf::Value::Object volume;
     volume["thicknessFactor"] = tinygltf::Value(medium.thickness);
 
-    if (std::strcmp(szLiquid, "water") == 0)
+    if (IsWaterLiquid(szLiquid))
     {
         tinygltf::Value::Array color;
 
@@ -1341,7 +1349,7 @@ static nlohmann::json MakeWaterVolumeTable(const std::vector<BSPModelWaterVolume
     for (const auto& volume : volumes)
     {
         nlohmann::json entry;
-        entry["id"]               = volume.group;
+        entry["id"]               = volume.id;
         entry["contents"]         = volume.contents;
         entry["liquidType"]       = GetLiquidContentsType(volume.contents);
         entry["material"]         = volume.material;

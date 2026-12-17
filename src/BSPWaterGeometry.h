@@ -48,6 +48,12 @@ struct BSPWaterPlane
 };
 
 //A plane whose normal has unit length (or is zero), evaluated as it is.
+//The point in single precision, as the asset and the BSP keep them.
+inline Vector3 ToVector3(const Vector3d& vector)
+{
+    return {static_cast<float>(vector.x), static_cast<float>(vector.y), static_cast<float>(vector.z)};
+}
+
 inline BSPWaterPlane MakeUnitPlane(const Vector3d& normal, double dist)
 {
     return {normal, dist, normal, dist, 1.0};

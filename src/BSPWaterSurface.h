@@ -68,12 +68,16 @@ struct BSPWaterSurfaceFace
 //bInvisible, which sets neither, is true when the model has no turbulent faces: the engine draws none of its water, as
 //for a func_water without a water texture. The body matches without a surface, and the volume takes none of its faces
 //for a top.
+//buriedFaces are the turbulent faces on none of the model's air faces that lie on the body's faces of other kinds: the
+//sides of a brush entity's water a wall or the floor buries, or its faces under other water. A volume of the body
+//replaces them, as it does the faces of its surface, though nothing of it is drawn with them.
 struct BSPWaterBodySurface
 {
     bool                             bUncovered{};
     bool                             bOverhanging{};
     bool                             bInvisible{};
-    std::vector<BSPWaterSurfaceFace> faces{}; //in the order of the turbulent faces
+    std::vector<BSPWaterSurfaceFace> faces{};       //in the order of the turbulent faces
+    std::vector<std::uint32_t>       buriedFaces{}; //indices into the BSP's faces, in the order of the turbulent faces
 };
 
 //The water surfaces of a model's bodies, and what matching them took: the work, and the most vertices held at once, as
@@ -104,6 +108,9 @@ struct BSPWaterSurfaces
 //- A turbulent face on one body reaches past it when something is left of its inner polygon after the body's faces on
 //  its plane, of every kind, that face the way of the air faces it lies on are cut away: a brush entity's face, which
 //  the compile tools do not clip by the world's brushes, may reach into the wall that buries part of its side.
+//- A turbulent face with area on no air face is buried in the bodies whose faces of other kinds on its plane its inner
+//  polygon overlaps (BSPWaterBodySurface::buriedFaces), with the plane's tolerance as the air faces' on it take it, or
+//  else that of the faces compared. A face on a plane without faces of other kinds costs nothing.
 //A model without turbulent faces has invisible bodies (BSPWaterBodySurface::bInvisible), and nothing is matched.
 //Matching by plane index trusts the compile tools, which put a face on its node's plane: a turbulent face on a plane
 //that only duplicates the node's matches nothing, and the body is left uncovered. shells must be FindWaterBodyShells of

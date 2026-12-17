@@ -8,6 +8,7 @@
 #include "BSPWaterTreeSplitter.h"
 
 #include <algorithm>
+#include <set>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -33,9 +34,11 @@ constexpr double s_WorldHalfSize = 64.0;
 
 //A point in the west half of the pool, the east half's, and one in the air over the pool; the pool of MakeHull() is
 //one leaf, one cell.
-static const Vector3d s_InWestPool{-s_PoolHalfWidth / 2.0, 0.0, -s_PoolDepth / 2.0};
-static const Vector3d s_InEastPool{s_PoolHalfWidth / 2.0, 0.0, -s_PoolDepth / 2.0};
-static const Vector3d s_OverPool{0.0, 0.0, s_PoolDepth / 2.0};
+constexpr double      s_PoolQuarterWidth = s_PoolHalfWidth / 2.0;
+constexpr double      s_PoolHalfDepth    = s_PoolDepth / 2.0;
+static const Vector3d s_InWestPool{-s_PoolQuarterWidth, 0.0, -s_PoolHalfDepth};
+static const Vector3d s_InEastPool{s_PoolQuarterWidth, 0.0, -s_PoolHalfDepth};
+static const Vector3d s_OverPool{0.0, 0.0, s_PoolHalfDepth};
 constexpr std::size_t s_PoolCells = 1;
 
 //A brush water entity's model: a box s_BrushHalfWidth around its origin, placed at the pool's center, where it sticks
@@ -92,8 +95,11 @@ constexpr float s_SubmergedBottom = -12.0f;
 //How many of the cells hold the point: it is behind every plane of the cell.
 static std::size_t CountCellsHolding(const std::vector<BSPWaterVolumeCell>& cells, const Vector3d& point)
 {
-    const auto IsBehindAll = [&point](const BSPWaterVolumeCell& cell) {
-        return std::all_of(cell.planes.begin(), cell.planes.end(), [&point](const BSPWaterPlane& plane) { return Dot(plane.normal, point) <= plane.dist; });
+    const auto IsBehindPlane = [&point](const BSPWaterPlane& plane) {
+        return Dot(plane.normal, point) <= plane.dist;
+    };
+    const auto IsBehindAll = [&IsBehindPlane](const BSPWaterVolumeCell& cell) {
+        return std::all_of(cell.planes.begin(), cell.planes.end(), IsBehindPlane);
     };
 
     return static_cast<std::size_t>(std::count_if(cells.begin(), cells.end(), IsBehindAll));
@@ -276,6 +282,34 @@ static BSPWaterVolumeSource MakeBesideSource(std::uint32_t topPlane, std::uint32
     return source;
 }
 
+//The planes AddBoxTree adds after the box's top, and the one before it.
+constexpr std::uint32_t s_BoxSouthAfterTop   = 1;
+constexpr std::uint32_t s_BoxNorthAfterTop   = 2;
+constexpr std::uint32_t s_BoxWestAfterTop    = 3;
+constexpr std::uint32_t s_BoxEastAfterTop    = 4;
+constexpr std::uint32_t s_BoxBottomBeforeTop = 1;
+
+//The indices of a box's sides among MakeBoxSideFaces'.
+constexpr std::size_t s_BoxWestSide = 4;
+
+//The turbulent faces of a box's sides, from firstFace on: the top, the bottom, then south, north, west and east, each
+//facing out of the box and wound counterclockwise seen from outside, on the planes of AddBoxTree's box whose top lies
+//on topPlane.
+static std::vector<BSPTurbulentFace> MakeBoxSideFaces(const Vector3d& mins, const Vector3d& maxs, std::uint32_t topPlane, std::uint32_t firstFace)
+{
+    const auto& a = mins;
+    const auto& b = maxs;
+
+    return {
+        {firstFace, topPlane, {0, 0, 1}, {{a.x, a.y, b.z}, {b.x, a.y, b.z}, {b.x, b.y, b.z}, {a.x, b.y, b.z}}},
+        {firstFace + 1, topPlane - s_BoxBottomBeforeTop, {0, 0, -1}, {{a.x, a.y, a.z}, {a.x, b.y, a.z}, {b.x, b.y, a.z}, {b.x, a.y, a.z}}},
+        {firstFace + 2, topPlane + s_BoxSouthAfterTop, {0, -1, 0}, {{a.x, a.y, a.z}, {b.x, a.y, a.z}, {b.x, a.y, b.z}, {a.x, a.y, b.z}}},
+        {firstFace + 3, topPlane + s_BoxNorthAfterTop, {0, 1, 0}, {{a.x, b.y, a.z}, {a.x, b.y, b.z}, {b.x, b.y, b.z}, {b.x, b.y, a.z}}},
+        {firstFace + 4, topPlane + s_BoxWestAfterTop, {-1, 0, 0}, {{a.x, a.y, a.z}, {a.x, a.y, b.z}, {a.x, b.y, b.z}, {a.x, b.y, a.z}}},
+        {firstFace + 5, topPlane + s_BoxEastAfterTop, {1, 0, 0}, {{b.x, a.y, a.z}, {b.x, b.y, a.z}, {b.x, b.y, b.z}, {b.x, a.y, b.z}}},
+    };
+}
+
 //The brush water entity under the pool's surface, without turbulent faces.
 static BSPWaterVolumeSource MakeSubmergedSource()
 {
@@ -415,17 +449,31 @@ static void TestMixedLiquid()
         Require(body.block == BSPWaterVolumeBlock::MixedLiquid, "each borders the other liquid");
 }
 
+//The box beside the pool with a turbulent face on its west side, which the wall between them buries.
+static BSPWaterVolumeSource MakeBesideSourceWithWestFace(std::uint32_t topPlane, std::uint32_t material)
+{
+    constexpr std::uint32_t s_BesideWestFace = 13;
+
+    auto source = MakeBesideSource(topPlane, material);
+    source.faces.push_back(MakeBoxSideFaces(GetBesideBoxMins(), GetBesideBoxMaxs(), topPlane, s_BesideWestFace)[s_BoxWestSide]);
+    source.materials.push_back(material);
+
+    return source;
+}
+
 //The box beside the pool, whose pushed west face the pool's water hides, joins the pool's group through that water.
+//The turbulent face on its west side, against the wall, the volume buries.
 static void TestHidingWaterJoins()
 {
     std::uint32_t topPlane = 0;
     const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetBesideBoxMins(), GetBesideBoxMaxs(), topPlane);
-    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSource(topPlane, s_WaterMaterial)});
+    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSourceWithWestFace(topPlane, s_WaterMaterial)});
 
     const auto& pool   = volumes.models[s_WorldSource].bodies;
     const auto& beside = volumes.models[s_BrushSource].bodies;
     Require(pool.size() == 1 && beside.size() == 1, "the pool and the box are a body each");
     Require(pool.front().group == beside.front().group && volumes.groups.size() == 1, "the water hiding the box's pushed face joins it to the pool");
+    Require(volumes.groups.front().block == BSPWaterVolumeBlock::None && beside.front().buriedFaces.size() == 1, "the volume's box buries the face on its walled side");
 }
 
 //Counts the air triangles of a body's mesh, and of them those on its water surface.
@@ -480,7 +528,7 @@ static void TestGroupOfTwoMaterials()
 {
     std::uint32_t topPlane = 0;
     const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetBesideBoxMins(), GetBesideBoxMaxs(), topPlane);
-    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSource(topPlane, s_OtherWaterMaterial)});
+    const auto    volumes  = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), MakeBesideSourceWithWestFace(topPlane, s_OtherWaterMaterial)});
 
     Require(volumes.groups.size() == 1, "the pool and the box are one group");
 
@@ -489,6 +537,85 @@ static void TestGroupOfTwoMaterials()
 
     const auto& pool = volumes.models[s_WorldSource].bodies.front();
     Require(pool.mesh.triangles.empty() && pool.surface.empty() && pool.cells.empty(), "thin water keeps no mesh, surface or cells");
+
+    const auto& box = volumes.models[s_BrushSource].bodies.front();
+    Require(box.surface.empty() && box.buriedFaces.empty(), "thin water keeps no buried faces");
+}
+
+//A box of water under the pool's surface with a turbulent face on each side, as a func_water textured all around, joins
+//the pool's volume. Its faces lie on its faces against the pool's water, on no air face: the box buries them, and the
+//volume replaces them with the pool's surface.
+static void TestSubmergedFacesAreBuried()
+{
+    constexpr std::uint32_t s_BoxFirstFace = 20;
+    constexpr std::size_t   s_BoxSides     = 6;
+
+    std::uint32_t topPlane = 0;
+    const auto    hull     = MakeHull(BSPContentsWater, BSPContentsWater, GetSubmergedBoxMins(), GetSubmergedBoxMaxs(), topPlane);
+    auto          brush    = MakeSubmergedSource();
+    brush.faces            = MakeBoxSideFaces(GetSubmergedBoxMins(), GetSubmergedBoxMaxs(), topPlane, s_BoxFirstFace);
+    brush.materials.assign(brush.faces.size(), s_WaterMaterial);
+
+    const auto volumes = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), brush});
+    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::None, "the pool and the box are one volume");
+
+    const auto& pool = volumes.models[s_WorldSource].bodies.front();
+    const auto& box  = volumes.models[s_BrushSource].bodies.front();
+    Require(box.surface.empty() && box.buriedFaces.size() == s_BoxSides, "the box's faces lie on no air face: it buries all six");
+
+    std::set<std::uint32_t> expected = {s_TopFace};
+
+    for (std::uint32_t side = 0; side < s_BoxSides; ++side)
+        expected.insert(s_BoxFirstFace + side);
+
+    Require(CollectWaterVolumeFaces({&pool, &box}) == expected, "the volume replaces the pool's surface and the box's buried faces");
+}
+
+//A pool whose surface is three faces, the middle a strip two tolerances wide: wider than the matching's tolerance, so
+//it covers part of the surface, but narrower than the weld's reach, which joins its sides. The weld leaves the strip
+//without triangles, and the pool cannot be a volume, which would draw none of it.
+static void TestNarrowStripLosesSurface()
+{
+    constexpr double s_StripHalfWidth = BSPWaterVertexRounding;
+
+    const auto hull   = MakeHull();
+    auto       source = MakeWorldSource();
+    source.faces      = {MakeTopFace(hull, s_TopFace, -s_PoolHalfWidth, -s_StripHalfWidth), MakeTopFace(hull, s_SecondTopFace, -s_StripHalfWidth, s_StripHalfWidth), MakeTopFace(hull, s_BesideTopFace, s_StripHalfWidth, s_PoolHalfWidth)};
+    source.materials.assign(source.faces.size(), s_WaterMaterial);
+
+    const auto volumes = BuildWaterVolumes(hull, {source});
+    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::LostSurface, "the strip the weld loses keeps the pool thin water");
+    Require(volumes.models[s_WorldSource].bodies.front().block == BSPWaterVolumeBlock::LostSurface, "the pool's body gives the reason");
+
+    //Water that cannot be a volume anyway keeps its own reason, of which the lost face may be only a consequence.
+    auto moving   = source;
+    moving.bMoves = true;
+    Require(BuildWaterVolumes(hull, {moving}).groups.front().block == BSPWaterVolumeBlock::Moves, "moving water keeps its own reason");
+
+    auto uncovered = source;
+    uncovered.faces.pop_back();
+    uncovered.materials.pop_back();
+    Require(BuildWaterVolumes(hull, {uncovered}).groups.front().block == BSPWaterVolumeBlock::NotClosed, "water its surface does not cover keeps its own reason");
+}
+
+//The pool's surface face and its mirror facing into the water, as the compile tools make them: the mirror has no
+//triangles of its own, as the surface serves both sides, and loses nothing; the pool is a volume replacing both.
+static void TestMirroredFaceIsNotLost()
+{
+    const auto hull   = MakeHull();
+    auto       source = MakeWorldSource(hull, s_WaterMaterial);
+    auto       mirror = MakeTopFace(hull, s_SecondTopFace, -s_PoolHalfWidth, s_PoolHalfWidth);
+    mirror.normal     = {0, 0, -1};
+    std::reverse(mirror.vertices.begin(), mirror.vertices.end());
+    source.faces.push_back(mirror);
+    source.materials.push_back(s_WaterMaterial);
+
+    const auto volumes = BuildWaterVolumes(hull, {source});
+    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::None, "the mirrored face keeps the pool a volume");
+
+    const auto&                   pool     = volumes.models[s_WorldSource].bodies.front();
+    const std::set<std::uint32_t> expected = {s_TopFace, s_SecondTopFace};
+    Require(CollectWaterVolumeFaces({&pool}) == expected, "the volume replaces the face and its mirror");
 }
 
 //A box of water under the pool's surface meets the pool's water from its own side only. When its later steps exceed
@@ -563,6 +690,9 @@ int main()
     TestHidingWaterJoins();
     TestInvisibleBodyHasNoSurface();
     TestGroupOfTwoMaterials();
+    TestSubmergedFacesAreBuried();
+    TestNarrowStripLosesSurface();
+    TestMirroredFaceIsNotLost();
     TestNeighborsKeptOutOfBudget();
     TestRotatedBrushIsNotPlaced();
     TestSharedBrushJoinsPool();

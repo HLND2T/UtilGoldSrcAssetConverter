@@ -20,6 +20,7 @@
 #    include <cstdint>
 #    include <limits>
 #    include <map>
+#    include <set>
 #    include <string>
 #    include <tuple>
 #    include <vector>
@@ -48,6 +49,9 @@ constexpr std::uint32_t MissingBinding = GoldSrcRender::BSPMissingTextureBinding
 //The water volume of a material or primitive that belongs to none.
 constexpr std::uint32_t BSPNoWaterVolume = std::numeric_limits<std::uint32_t>::max();
 
+//The primitive of a water volume's part that has none (BSPModelWaterVolume).
+constexpr int BSPNoWaterPrimitive = -1;
+
 //What makes faces share a material: their kind, their miptex (NoMiptexIndex without texture lump entry), the binding
 //they show at scene time 0, their animation sequences (see GoldSrcRender::BSPWorldTextureGroup::animation) and
 //whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have.
@@ -64,7 +68,7 @@ struct BSPMaterialKey
     std::uint32_t   scrollWidth{};
     bool            bTexSpecial{};
     bool            bLightmapped{};
-    std::uint32_t   waterVolume{BSPNoWaterVolume}; //the group of a water volume's material (BSPMapWaterVolumes::media)
+    std::uint32_t   waterVolume{BSPNoWaterVolume}; //the volume of a water volume's material (NumberWaterVolumes)
 
     bool operator<(const BSPMaterialKey& other) const
     {
@@ -93,7 +97,7 @@ struct BSPFaceRecord
     std::int32_t                                               textureMins[GoldSrcRender::BSPTextureAxes]{};
 };
 
-//A primitive of a water volume (see AddBSPWaterVolumeGeometry) names its group in waterVolume; its shell, the faces
+//A primitive of a water volume (see AddBSPWaterVolumeGeometry) names its volume in waterVolume; its shell, the faces
 //that close the volume behind the solid, has bWaterVolumeShell and no face records.
 struct BSPPrimitive
 {
@@ -108,17 +112,18 @@ struct BSPPrimitive
     bool                       bWaterVolumeShell{};
 };
 
-//The part of a water volume group in a model: the group, its liquid (BSPWaterBody::contents), the material it is
-//drawn with, its surface and shell primitives among the model's water primitives (-1 for a part without one), the
-//bounds of their vertices, the turbulent faces of its bodies' surfaces that its surface has no record of (those facing
-//into the water), which leave the asset, and its bodies' cells, all in the model's coordinates.
+//The part of a water volume in a model: the volume (NumberWaterVolumes), its liquid (BSPWaterBody::contents), the
+//material it is drawn with, its surface and shell primitives among the model's water primitives (BSPNoWaterPrimitive
+//for a part without one), the bounds of their vertices, the turbulent faces it replaces (CollectWaterVolumeFaces) that
+//its surface has no record of, which leave the asset: those facing into the water and those buried in its bodies'
+//faces of other kinds; and its bodies' cells, all in the model's coordinates.
 struct BSPModelWaterVolume
 {
-    std::uint32_t                   group{};
+    std::uint32_t                   id{};
     std::int32_t                    contents{};
     std::uint32_t                   material{};
-    int                             surfacePrimitive{-1};
-    int                             shellPrimitive{-1};
+    int                             surfacePrimitive{BSPNoWaterPrimitive};
+    int                             shellPrimitive{BSPNoWaterPrimitive};
     BSPWaterBounds                  bounds{};
     std::vector<std::uint32_t>      omittedFaces{};
     std::vector<BSPWaterVolumeCell> cells{};
@@ -231,10 +236,6 @@ BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const
 //The texture coordinates of a point on a face by its texture mapping.
 Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& position);
 
-//The water volumes of a map: the placement of each model's water the generator took, the entity in the lump that
-//places it (a brush water entity's; unused for the world's), and what the generator built of it. The placements name
-//the world's water entity 0 and a brush water entity by its lump index plus 1 (MakeWaterPlacementEntity), so that an
-//entity 0 that is brush water stays apart from the world.
 //The medium of a water volume group, which its material gives the light passing through: its liquid
 //(BSPWaterBody::contents) and its thickness, the height of its meshes in units, from its surface down to its lowest
 //point.
@@ -244,8 +245,11 @@ struct BSPWaterVolumeMedium
     double       thickness{};
 };
 
-//media holds the medium of each group (media[i] for volumes.groups[i]) once AddBSPWaterVolumeGeometry exports them;
-//only the volume groups' are set.
+//The water volumes of a map: the placement of each model's water the generator took, the entity in the lump that
+//places it (a brush water entity's; unused for the world's), and what the generator built of it. The placements name
+//the world's water entity 0 and a brush water entity by its lump index plus 1 (MakeWaterPlacementEntity), so that an
+//entity 0 that is brush water stays apart from the world. media holds the medium of each volume (media[i] for volume
+//i, NumberWaterVolumes) once AddBSPWaterVolumeGeometry exports them.
 struct BSPMapWaterVolumes
 {
     std::vector<BSPWaterPlacement>    placements{}; //placements[i] for volumes.models[i]
@@ -255,17 +259,26 @@ struct BSPMapWaterVolumes
 };
 
 //Builds the volumes of the map's water (BSPWaterVolumeConverter.cpp), when the options export them, from the water
-//faces the geometry exports: the world's water and each brush water entity's (see BuildWaterVolumes), each entity's
-//model placed as its node is (renderFlags is MakeEntityRenderFlags'). Each group that stays thin water is a
+//faces the geometry exports: the world's water and, when the options keep brush entities, each brush water entity's
+//(see BuildWaterVolumes), each entity's model placed as its node is (renderFlags is MakeEntityRenderFlags'). Each group that stays thin water is a
 //WaterVolumeDegraded diagnostic, and the bodies and groups are counted in the statistics. Empty when the options
 //export no volumes.
 BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
 
-//Exports the volume groups of the map's water (BSPWaterVolumeConverter.cpp) into the models' geometry: each group gets
-//a material of its own, the material of its surfaces with the group in waterVolume, and its medium in water.media; in
-//each model with bodies of the group, the turbulent faces of their surfaces leave the thin water primitives, and the
-//group's part gets a surface primitive, the bodies' top triangles with their faces' texture coordinates and records,
-//and a shell primitive, the rest of their meshes, described in the model's waterVolumes.
+//Takes the faces out of the primitives and returns their records by face (BSPWaterVolumeConverter.cpp): the other
+//faces keep their order, their records and their vertices, renumbered, and a primitive left without faces is removed.
+std::map<std::uint32_t, BSPFaceRecord> TakeWaterFaces(std::vector<BSPPrimitive>& primitives, const std::set<std::uint32_t>& faces);
+
+//The number of each group's volume in the asset: consecutive from 0 over the volume groups in their order,
+//BSPNoWaterVolume for a group that stays thin water.
+std::vector<std::uint32_t> NumberWaterVolumes(const BSPWaterVolumes& volumes);
+
+//Exports the volume groups of the map's water (BSPWaterVolumeConverter.cpp) into the models' geometry, each as its
+//volume (NumberWaterVolumes): it gets a material of its own, the material of its surfaces with the volume in
+//waterVolume, and its medium in water.media; in each model with bodies of the group, the turbulent faces they replace
+//(CollectWaterVolumeFaces) leave the thin water primitives, and the volume's part gets a surface primitive, the bodies'
+//top triangles with their faces' texture coordinates and records, and a shell primitive, the rest of their meshes,
+//described in the model's waterVolumes.
 void AddBSPWaterVolumeGeometry(const BSPConversionSource& source, BSPMapWaterVolumes& water, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
