@@ -917,7 +917,7 @@ bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags)
     //CFuncWall::Spawn and CFuncIllusionary::Spawn both clear angles.
     const bool bStaticProp = renderFlags & BSPRenderFlagStaticProp;
 
-    return info.angleUsage == BSPEntityAngleUsage::Rotation && !bStaticProp && !IsIdentityRotation(MakeGoldSrcAnglesRotation(info.angles));
+    return info.angleUsage == BSPEntityAngleUsage::Rotation && !bStaticProp && !IsNegligibleRotation(MakeGoldSrcAnglesRotation(info.angles));
 }
 
 //Entity transform: the origin, and the rotation of the angles when the entity is drawn rotated by them.
@@ -1302,7 +1302,7 @@ static bool AddEnvironmentLight(const BSPConversionSource& source, const BSPScen
         child.name   = light.name;
         child.extras = ToGLTFValue(extras);
 
-        if (!IsIdentityRotation(rotation))
+        if (!IsNegligibleRotation(rotation))
             child.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
 
         child.light = static_cast<int>(gltf.lights.size());

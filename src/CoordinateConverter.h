@@ -46,6 +46,11 @@ Quaternion MakeStudioBoneRotation(const GoldSrcRender::Vector3& angles);
 Quaternion MakeGoldSrcToGLTFRotation();
 
 bool IsIdentityRotation(const Quaternion& rotation);
+
+//Whether the rotation turns by no more than rounding: its x, y and z, its axis times the sine of half its angle, are 0
+//within 1e-12, so w is 1 or -1, both the identity. Angles of whole turns and rotations that
+//cancel leave such remainders, like (0, 0, 1.2e-16, -1) for a yaw of 360 degrees.
+bool IsNegligibleRotation(const Quaternion& rotation);
 } // namespace GoldSrcAssetConverter
 
 #endif

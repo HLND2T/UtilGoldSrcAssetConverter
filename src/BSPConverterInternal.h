@@ -165,7 +165,8 @@ constexpr std::uint32_t BSPRenderFlagStaticProp = 0x1;
 std::vector<std::uint32_t> MakeEntityRenderFlags(const BSPConversionSource& source, CConversionDiagnostics& diagnostics);
 
 //Whether the entity's model is drawn rotated by its angles, as its node is (BSPConverter.cpp): the game draws it rotated
-//(BSPEntityAngleUsage::Rotation), the rotation is not the identity, and it is no static prop (renderFlags is
+//(BSPEntityAngleUsage::Rotation), the rotation turns by more than rounding (IsNegligibleRotation), so whole turns
+//like a yaw of 360 degrees do not count, and it is no static prop (renderFlags is
 //MakeEntityRenderFlags' for it), whose spawn clears its angles.
 bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags);
 

@@ -9,6 +9,10 @@ constexpr double s_HalfTurn      = 180.0;
 constexpr double s_Half          = 0.5;
 constexpr double s_GLTFRotationX = -90.0;
 
+//The largest x, y or z of a rotation still taken as rounding, a turn by 2e-12 radians: far above the rounding of
+//products of rotations (about 1e-16) and far below a turn a map means (0.001 degrees gives 8.7e-6).
+constexpr double s_NegligibleRotationTolerance = 1e-12;
+
 //Writes zero components as +0: a zero axis component times a negative sine is -0, which documents would keep.
 static double PositiveZero(double value)
 {
@@ -74,5 +78,10 @@ Quaternion MakeGoldSrcToGLTFRotation()
 bool IsIdentityRotation(const Quaternion& rotation)
 {
     return rotation.x == 0 && rotation.y == 0 && rotation.z == 0 && rotation.w == 1;
+}
+
+bool IsNegligibleRotation(const Quaternion& rotation)
+{
+    return std::abs(rotation.x) <= s_NegligibleRotationTolerance && std::abs(rotation.y) <= s_NegligibleRotationTolerance && std::abs(rotation.z) <= s_NegligibleRotationTolerance;
 }
 } // namespace GoldSrcAssetConverter

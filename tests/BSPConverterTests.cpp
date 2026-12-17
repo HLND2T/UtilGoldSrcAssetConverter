@@ -1970,6 +1970,26 @@ static std::vector<std::uint8_t> MakeBSPWithEntities(const std::string& appended
     return AssembleTestBSP(MakeConverterTestLumps(entities.c_str()));
 }
 
+//Angles of whole turns rotate by no more than rounding: the entity's node has no rotation. Its quaternion is about
+//(1.2e-16, 1.2e-16, 1.2e-16, -1), the identity's negation.
+static void TestNegligibleEntityRotation()
+{
+    const auto MakeSprite = [](const char* szAngles) {
+        return MakeBSPWithEntities(std::string("{\n\"classname\" \"env_sprite\"\n\"origin\" \"0 0 0\"\n\"angles\" \"") + szAngles + "\"\n}\n");
+    };
+
+    ConversionRun wholeTurnsRun;
+    const auto    wholeTurns = ConvertAndParse(MakeSprite("360 360 360"), {}, wholeTurnsRun);
+    const auto    sprite     = FindEntityNode(wholeTurns, s_AppendedEntity);
+    Require(sprite >= 0, "the sprite has its node");
+    const auto& unrotated = wholeTurns.gltf["nodes"][sprite];
+    Require(unrotated["extras"]["goldsrc"]["angleUsage"] == "rotation" && !unrotated.contains("rotation"), "angles of whole turns do not rotate the entity");
+
+    ConversionRun quarterTurnRun;
+    const auto    quarterTurn = ConvertAndParse(MakeSprite("0 90 0"), {}, quarterTurnRun);
+    Require(quarterTurn.gltf["nodes"][FindEntityNode(quarterTurn, s_AppendedEntity)].contains("rotation"), "a quarter turn rotates the entity");
+}
+
 static std::string MakeEnvironmentEntity(const std::string& fields)
 {
     return "{\n\"classname\" \"light_environment\"\n\"origin\" \"-16 32 96\"\n" + fields + "}\n";
@@ -2109,15 +2129,17 @@ static void TestEnvironmentLight()
         const char* fields;
         double      pitch;
         double      yaw;
+        bool        bUnrotated; //the light shines along the light child's axis, which needs no rotation
     };
     const DirectionCase directions[] = {
-        {"\"pitch\" \"-60\"\n\"angle\" \"45\"\n", -60, 45},
-        {"\"angles\" \"0 0 0\"\n\"angle\" \"43\"\n\"pitch\" \"-60\"\n", -60, 43},
-        {"\"angles\" \"-30 90 0\"\n", -30, 90},
-        {"\"angles\" \"-30 90 15\"\n\"pitch\" \"-75\"\n", -75, 90},
-        {"\"pitch\" \"-45\"\n\"angles\" \"-20 180 0\"\n", -20, 180},
-        {"\"pitch\" \"-90\"\n", -90, 0},
-        {"", 0, 0}};
+        {"\"pitch\" \"-60\"\n\"angle\" \"45\"\n", -60, 45, false},
+        {"\"angles\" \"0 0 0\"\n\"angle\" \"43\"\n\"pitch\" \"-60\"\n", -60, 43, false},
+        {"\"angles\" \"-30 90 0\"\n", -30, 90, false},
+        {"\"angles\" \"-30 90 15\"\n\"pitch\" \"-75\"\n", -75, 90, false},
+        {"\"pitch\" \"-45\"\n\"angles\" \"-20 180 0\"\n", -20, 180, false},
+        {"\"pitch\" \"-90\"\n", -90, 0, true},
+        {"\"angles\" \"0 45 0\"\n\"pitch\" \"-90\"\n", -90, 45, true},
+        {"", 0, 0, false}};
 
     for (const auto& test : directions)
     {
@@ -2126,6 +2148,7 @@ static void TestEnvironmentLight()
         const auto    node     = EnvironmentLightNode(document, s_AppendedEntity);
         Require(Near(ExpectedSkyDirection(test.pitch, test.yaw), LightDirection(document, node), s_UnitTolerance), "the light shines along the sky vector of the light angles, cancelling the entity rotation");
         Require(IsValidRotation(document.gltf["nodes"][node]), "the light's rotation is a unit quaternion with components in [-1, 1], as glTF requires");
+        Require(document.gltf["nodes"][node].contains("rotation") != test.bUnrotated, "a light straight down, its entity's rotation cancelled, has no rotation");
         Require(!HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue) && !HasDiagnostic(run.result, DiagnosticCode::DuplicateEnvironmentLight), "valid light_environment keys cause no warning");
         Require(run.result.statistics.entityCount == baselineRun.result.statistics.entityCount + 1 && run.result.statistics.pointEntityNodeCount == baselineRun.result.statistics.pointEntityNodeCount + 1, "the light child does not change entity statistics");
     }
@@ -3869,6 +3892,7 @@ int main(int argc, char** argv)
     TestEnvironmentLight();
     TestEnvironmentLightAngularSize();
     TestTransforms();
+    TestNegligibleEntityRotation();
     TestLightmaps();
     TestPBRMaterials();
     TestTextureLights();
