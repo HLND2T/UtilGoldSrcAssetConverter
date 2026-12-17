@@ -92,18 +92,20 @@ struct BSPWaterCell
 };
 
 //The liquid cells of one model, and the model's bounds, which close every cell with six axial half-spaces.
+//bWithinBudget is false, and cells empty, when the cells or their half-spaces exceeded the budget.
 struct BSPModelWater
 {
     std::uint32_t             model{};
     Vector3d                  mins{};
     Vector3d                  maxs{};
     std::vector<BSPWaterCell> cells{};
+    bool                      bWithinBudget{true};
 };
 
 //Finds the liquid cells of model: every leaf whose contents is liquid, walked from the model's hull 0 root, with the
 //half-spaces of its path in root-to-leaf order (the model's bounds close the cell). Empty cells when the model has no
-//usable tree, no liquid leaves, or more cells or half-spaces than the budget allows; the walk stops as soon as it
-//exceeds the budget, before copying the path. The records and the roots must already be usable: read the hull with
+//usable tree, no liquid leaves, or more cells or half-spaces than the budget allows, which clears bWithinBudget; the
+//walk stops as soon as it exceeds the budget, before copying the path. The records and the roots must already be usable: read the hull with
 //ReadPointHullFromBSP, or accept it from ArePointHullRecordsValid and KeepUsablePointHullRoots, before calling.
 BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, const BSPWaterBudget& budget = {});
 

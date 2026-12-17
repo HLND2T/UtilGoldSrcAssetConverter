@@ -5,6 +5,7 @@
 #include "BSPConverterTestFile.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "BSPConverterInternal.h"
+#include "BSPWaterTreeSplitter.h"
 #include "ConversionCommon.h"
 #include "ShadowProxy.h"
 #include "GLBTestReader.h"
@@ -3283,6 +3284,220 @@ static void TestWaterOptions()
             "opaque water shows the texture that transmissive water names in its extras");
 }
 
+//The offsets of the z of a BSP model record's bounds: its mins, then its maxs, three floats each.
+constexpr std::size_t s_ModelMinsZOffset = BSPAxes - 1;
+constexpr std::size_t s_ModelMaxsZOffset = BSPAxes + s_ModelMinsZOffset;
+
+//Writes the z of a bound of a model of the test BSP's model lump, at the float offset of the record.
+static void SetModelBoundZ(BSPTestLumps& lumps, std::uint32_t model, std::size_t floatOffset, float z)
+{
+    std::memcpy(lumps[BSPModelLump].data() + model * GoldSrcRender::BSPModelBytes + floatOffset * sizeof(float), &z, sizeof(z));
+}
+
+//The test BSP whose world holds water above its floor: leaf 1, above z = 0, is water, and the world's bounds reach
+//s_WaterHeight above the floor. The !water face lies on the floor, under the water, so the water has no surface.
+static std::vector<std::uint8_t> MakeBSPWithWorldWater()
+{
+    constexpr std::uint32_t s_AboveFloorLeaf    = 1;
+    constexpr float         s_WaterHeight       = 64.0f;
+    constexpr std::int32_t  s_WaterLeafContents = BSPContentsWater;
+
+    auto lumps = MakeConverterTestLumps();
+    std::memcpy(lumps[BSPLeafLump].data() + s_AboveFloorLeaf * BSPLeafBytes, &s_WaterLeafContents, sizeof(s_WaterLeafContents));
+    SetModelBoundZ(lumps, BSPWorldModel, s_ModelMaxsZOffset, s_WaterHeight);
+
+    return AssembleTestBSP(lumps);
+}
+
+//The test BSP whose world holds a pool under its floor: the quad of the faces, [0, 64]^2 on z = 0, is the pool's
+//surface, its water down to s_PoolDepth below, and solid around it. Node 1's back child, the solid below the floor,
+//becomes a chain of nodes on new planes that leaves the pool in a new water leaf; the !water face covers the pool.
+static std::vector<std::uint8_t> MakeBSPWithWorldPool()
+{
+    constexpr float         s_PoolDepth          = -64.0f;
+    constexpr float         s_PoolSide           = static_cast<float>(TestBSPQuadSize);
+    constexpr std::int32_t  s_AxisX              = 0;
+    constexpr std::int32_t  s_AxisY              = 1;
+    constexpr std::int32_t  s_AxisZ              = 2;
+    constexpr std::int16_t  s_SolidChild         = -1;
+    constexpr std::int16_t  s_PoolChild          = -4; //leaf 3, appended
+    constexpr std::size_t   s_FloorNode          = 1;
+    constexpr std::size_t   s_BackChildOffset    = sizeof(std::int32_t) + sizeof(std::int16_t);
+    constexpr std::int32_t  s_NoVisibility       = -1;
+    constexpr std::uint32_t s_LeafBoundsAndMarks = 2 * BSPAxes + 2; //mins, maxs, first mark surface, mark surface count
+    constexpr std::uint32_t s_AmbientLevels      = 4;
+
+    auto lumps = MakeConverterTestLumps();
+
+    //The planes x = 0, x = 64, y = 0, y = 64 and z = s_PoolDepth, after the file's two.
+    struct PoolPlane
+    {
+        float        normal[BSPAxes];
+        float        dist;
+        std::int32_t type;
+    };
+    const PoolPlane planes[]   = {{{1, 0, 0}, 0, s_AxisX}, {{1, 0, 0}, s_PoolSide, s_AxisX}, {{0, 1, 0}, 0, s_AxisY}, {{0, 1, 0}, s_PoolSide, s_AxisY}, {{0, 0, 1}, s_PoolDepth, s_AxisZ}};
+    const auto      firstPlane = static_cast<std::int32_t>(lumps[BSPPlaneLump].size() / BSPPlaneBytes);
+    const auto      firstNode  = static_cast<std::int16_t>(lumps[BSPNodeLump].size() / BSPNodeBytes);
+
+    CBSPWriter planeWriter;
+    CBSPWriter nodeWriter;
+
+    for (std::size_t i = 0; i < std::size(planes); ++i)
+    {
+        planeWriter.Vector(planes[i].normal[0], planes[i].normal[1], planes[i].normal[2]);
+        planeWriter.Float(planes[i].dist);
+        planeWriter.Int32(planes[i].type);
+
+        //Each node keeps the pool on its side of the plane and the solid on the other: the pool is in front of x = 0,
+        //y = 0 and z = s_PoolDepth, behind x = 64 and y = 64. The next node, or the pool's leaf after the last.
+        const bool bLast      = i + 1 == std::size(planes);
+        const auto next       = bLast ? s_PoolChild : static_cast<std::int16_t>(firstNode + i + 1);
+        const bool bPoolFront = planes[i].dist != s_PoolSide;
+
+        nodeWriter.Int32(firstPlane + static_cast<std::int32_t>(i));
+        nodeWriter.Int16(bPoolFront ? next : s_SolidChild);
+        nodeWriter.Int16(bPoolFront ? s_SolidChild : next);
+
+        for (std::uint32_t bound = 0; bound < 2 * BSPAxes; ++bound)
+            nodeWriter.Int16(0);
+
+        nodeWriter.UInt16(0);
+        nodeWriter.UInt16(0);
+    }
+
+    CBSPWriter leafWriter;
+    leafWriter.Int32(BSPContentsWater);
+    leafWriter.Int32(s_NoVisibility);
+
+    for (std::uint32_t field = 0; field < s_LeafBoundsAndMarks; ++field)
+        leafWriter.Int16(0);
+
+    for (std::uint32_t level = 0; level < s_AmbientLevels; ++level)
+        leafWriter.UInt8(0);
+
+    auto& planeLump = lumps[BSPPlaneLump];
+    auto& nodeLump  = lumps[BSPNodeLump];
+    auto& leafLump  = lumps[BSPLeafLump];
+    planeLump.insert(planeLump.end(), planeWriter.Bytes().begin(), planeWriter.Bytes().end());
+    nodeLump.insert(nodeLump.end(), nodeWriter.Bytes().begin(), nodeWriter.Bytes().end());
+    leafLump.insert(leafLump.end(), leafWriter.Bytes().begin(), leafWriter.Bytes().end());
+    std::memcpy(nodeLump.data() + s_FloorNode * BSPNodeBytes + s_BackChildOffset, &firstNode, sizeof(firstNode));
+
+    SetModelBoundZ(lumps, BSPWorldModel, s_ModelMinsZOffset, s_PoolDepth);
+
+    return AssembleTestBSP(lumps);
+}
+
+//Whether a diagnostic of the code has a message containing the text.
+static bool HasDiagnosticSaying(const ConversionResult& result, DiagnosticCode code, const std::string& text)
+{
+    return std::any_of(result.warnings.begin(), result.warnings.end(), [&](const TestDiagnostic& diagnostic) {
+        const bool bCode = diagnostic.code == code;
+        const bool bText = diagnostic.message.find(text) != std::string::npos;
+        return bCode && bText;
+    });
+}
+
+//The skin of brush water, and the model the appended static water shows.
+constexpr char          s_WaterSkin[]      = "-3";
+constexpr std::uint32_t s_StaticWaterModel = ConverterTestUnusedModel;
+
+//The entity appended after the test entities.
+constexpr std::uint32_t s_AppendedWaterEntity = ConverterTestEntityCount;
+
+//The test BSP with three brush water entities: entity 0, a func_wall rendered as additive (not a static prop) and drawn
+//rotated, and entity 4, both showing model 1; and an appended func_illusionary showing model 4 with angles, a static
+//prop whose spawn clears them. The models reach s_WaterDepth below the floor, where their trees' solid leaf, the
+//water, lies.
+static std::vector<std::uint8_t> MakeBSPWithBrushWater()
+{
+    static const std::string s_RotatedOrigin = "\"origin\" \"100 200 300\"\n";
+    static const std::string s_SharedOrigin  = "\"origin\" \"-50 0 0\"\n";
+    static const std::string s_SkinField     = std::string("\"skin\" \"") + s_WaterSkin + "\"\n";
+    static const std::string s_StaticWater   = "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*" + std::to_string(s_StaticWaterModel) + "\"\n" + s_SkinField + "\"angles\" \"0 45 0\"\n}\n";
+
+    constexpr float     s_WaterDepth    = -64.0f;
+    const std::uint32_t s_WaterModels[] = {ConverterTestSharedModel, s_StaticWaterModel};
+
+    auto entities = std::string(ConverterTestEntities);
+
+    for (const auto* pOrigin : {&s_RotatedOrigin, &s_SharedOrigin})
+    {
+        const auto position = entities.find(*pOrigin);
+        Require(position != std::string::npos && entities.find(*pOrigin, position + 1) == std::string::npos, "each func_wall of model 1 has its own origin");
+        entities.insert(position + pOrigin->size(), s_SkinField);
+    }
+
+    entities += s_StaticWater;
+
+    auto lumps = MakeConverterTestLumps(entities.c_str());
+
+    for (const auto model : s_WaterModels)
+        SetModelBoundZ(lumps, model, s_ModelMinsZOffset, s_WaterDepth);
+
+    return AssembleTestBSP(lumps);
+}
+
+//A brush water entity whose model another entity shows, or which rotates its model, stays thin water; entity 0 is
+//brush water like any other; a static prop's angles do not rotate its water, as they do not rotate its node.
+static void TestBrushWaterVolumeBlocks()
+{
+    const auto run = Convert(MakeBSPWithBrushWater(), {});
+    Require(run.result.bSuccess && run.result.statistics.waterBodyCount == 3 && run.result.statistics.waterVolumeCount == 0, "each brush water entity's water is a body, none a volume");
+
+    const auto rotated = "the entity rotates its model (body 0 of model " + std::to_string(ConverterTestSharedModel) + " (entity " + std::to_string(ConverterTestWallEntity) + "))";
+    const auto shared  = "more than one entity shows the model (body 0 of model " + std::to_string(ConverterTestSharedModel) + " (entity " + std::to_string(ConverterTestSharedEntity) + "))";
+    const auto still   = "(body 0 of model " + std::to_string(s_StaticWaterModel) + " (entity " + std::to_string(s_AppendedWaterEntity) + "))";
+    Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, rotated), "entity 0's rotated water stays thin, named by its own index");
+    Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, shared), "the shared model's water stays thin");
+    Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, still) && !HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, "the entity rotates its model " + still), "the static prop's water is not rotated");
+}
+
+//A closed pool under the world's floor, its surface the !water face, is a volume; the asset is the same whether the
+//generator runs or not.
+static void TestWaterVolumeOfWorldPool()
+{
+    const auto file = MakeBSPWithWorldPool();
+    const auto run  = Convert(file, {});
+    Require(run.result.bSuccess, "the test BSP with a pool converts");
+
+    const auto& statistics = run.result.statistics;
+    Require(statistics.waterBodyCount == 1 && statistics.waterVolumeCount == 1 && statistics.waterVolumeBodyCount == 1 && statistics.degradedWaterGroupCount == 0, "the pool is one body, a volume");
+    Require(!HasDiagnostic(run.result, DiagnosticCode::WaterVolumeDegraded), "no water stays thin");
+
+    BSPConversionOptions withoutVolumes;
+    withoutVolumes.bExportWaterVolumes = false;
+    Require(Convert(file, withoutVolumes).result.data == run.result.data, "the asset is the same either way");
+}
+
+//The water volume generator runs on the map's water when the options export volumes, and reports each group of
+//bodies that stays thin water and counts them; the output is the same whether it runs or not.
+static void TestWaterVolumeStatistics()
+{
+    const auto file = MakeBSPWithWorldWater();
+
+    const auto run = Convert(file, {});
+    Require(run.result.bSuccess && run.result.statistics.waterBodyCount == 1, "the world's water above the floor is one body");
+    Require(run.result.statistics.waterVolumeCount == 0 && run.result.statistics.waterVolumeBodyCount == 0 && run.result.statistics.degradedWaterGroupCount == 1, "water without a surface is no volume, its group thin water");
+    Require(HasDiagnostic(run.result, DiagnosticCode::WaterVolumeDegraded), "the group that stays thin water is reported");
+
+    BSPConversionOptions withoutVolumes;
+    withoutVolumes.bExportWaterVolumes = false;
+    const auto withoutRun              = Convert(file, withoutVolumes);
+    Require(withoutRun.result.bSuccess && withoutRun.result.statistics.waterBodyCount == 0 && withoutRun.result.statistics.degradedWaterGroupCount == 0, "without volumes the generator does not run");
+    Require(!HasDiagnostic(withoutRun.result, DiagnosticCode::WaterVolumeDegraded), "nor reports");
+    Require(withoutRun.result.data == run.result.data, "the asset is the same either way");
+
+    BSPConversionOptions opaque;
+    opaque.waterTransmissionFactor = 0;
+    const auto opaqueRun           = Convert(file, opaque);
+    Require(opaqueRun.result.bSuccess && opaqueRun.result.statistics.waterBodyCount == 0 && !HasDiagnostic(opaqueRun.result, DiagnosticCode::WaterVolumeDegraded), "opaque water has no volumes to find");
+
+    const auto dry = Convert(MakeConverterTestBSP(), {});
+    Require(dry.result.bSuccess && dry.result.statistics.waterBodyCount == 0 && !HasDiagnostic(dry.result, DiagnosticCode::WaterVolumeDegraded), "a map without liquid leaves has no water bodies");
+}
+
 //The test BSP whose water miptex is renamed to szLiquid, a name of the same length or shorter. No WAD holds it, so
 //its texture is missing.
 static std::vector<std::uint8_t> MakeBSPWithLiquid(const char* szLiquid)
@@ -3382,6 +3597,9 @@ int main(int argc, char** argv)
     TestAreaLightFitting();
     TestSpecialSurfaces();
     TestWaterOptions();
+    TestWaterVolumeStatistics();
+    TestBrushWaterVolumeBlocks();
+    TestWaterVolumeOfWorldPool();
     TestLiquidMaterials();
     TestSpecialFaceExtents();
     TestTildeTextureName();

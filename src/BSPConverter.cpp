@@ -853,19 +853,25 @@ static std::string MakeEntityNodeName(const BSPConversionSource& source, std::ui
     return "ent_" + std::string(szIndex) + "_" + MakeJSONString(source.entityInfos[entity].classname, bLatin1);
 }
 
+bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags)
+{
+    //CFuncWall::Spawn and CFuncIllusionary::Spawn both clear angles.
+    const bool bStaticProp = renderFlags & BSPRenderFlagStaticProp;
+
+    return info.angleUsage == BSPEntityAngleUsage::Rotation && !bStaticProp && !IsIdentityRotation(MakeGoldSrcAnglesRotation(info.angles));
+}
+
 //Entity transform: the origin, and the rotation of the angles when the entity is drawn rotated by them.
-static void SetEntityTransform(const BSPEntityInfo& info, tinygltf::Node& node)
+static void SetEntityTransform(const BSPEntityInfo& info, std::uint32_t renderFlags, tinygltf::Node& node)
 {
     if (info.origin.x || info.origin.y || info.origin.z)
         node.translation = {info.origin.x, info.origin.y, info.origin.z};
 
-    if (info.angleUsage != BSPEntityAngleUsage::Rotation)
+    if (!IsEntityDrawnRotated(info, renderFlags))
         return;
 
     const auto rotation = MakeGoldSrcAnglesRotation(info.angles);
-
-    if (!IsIdentityRotation(rotation))
-        node.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
+    node.rotation       = {rotation.x, rotation.y, rotation.z, rotation.w};
 }
 
 struct BSPSceneNodes
@@ -890,12 +896,10 @@ nodes sharing the submodel's meshes; Point_Entities holds a node per other entit
 exactly one node (unless the options leave out its kind), whose extras carry its identity and key values.
 ====================
 */
-static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::uint32_t worldspawn, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics)
+static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::uint32_t worldspawn, const std::vector<std::uint32_t>& renderFlags, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics)
 {
     auto&       gltf    = document.GetModel();
     const auto& options = source.pRequest->options;
-
-    const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
 
     BSPSceneNodes nodes;
     nodes.modelEntities.resize(models.size());
@@ -959,11 +963,7 @@ static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std:
 
         tinygltf::Node node;
         node.name = MakeEntityNodeName(source, entity);
-        SetEntityTransform(info, node);
-
-        //CFuncWall::Spawn and CFuncIllusionary::Spawn both clear angles.
-        if (renderFlags[entity] & BSPRenderFlagStaticProp)
-            node.rotation.clear();
+        SetEntityTransform(info, renderFlags[entity], node);
 
         nlohmann::json extras;
         extras["goldsrc"]                = MakeEntityExtras(source, entity, diagnostics);
@@ -1462,6 +1462,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);
 
+    //The water volumes and the scene nodes place the entities' models alike.
+    const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
+
+    //The volumes are found, reported and counted; they are not exported yet, and their water stays thin water faces.
+    BuildBSPWaterVolumes(source, models, renderFlags, diagnostics, statistics);
+
     const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
 
     CGLTFDocumentBuilder document(request.options.bEmbedTextures, s_ExternalImageDirectory);
@@ -1474,7 +1480,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
 
     AddMeshes(source, models, document, diagnostics, statistics);
 
-    const auto nodes = AddSceneNodes(source, models, worldspawn, document, diagnostics);
+    const auto nodes = AddSceneNodes(source, models, worldspawn, renderFlags, document, diagnostics);
 
     if (!AddPointLights(source, nodes, document, diagnostics, error))
         return Fail(result, ConversionError::InvalidRequest, error);

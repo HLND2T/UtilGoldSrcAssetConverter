@@ -163,6 +163,51 @@ static void TestUnknownNeighbors()
     }
 }
 
+//The block of the first body of the first model, related with the others.
+static BSPWaterVolumeBlock GetFirstBlock(const std::vector<BSPPlacedWaterBodies>& models)
+{
+    return RelateWaterBodies(models).front().front().block;
+}
+
+//Each body tells the first reason it cannot be a volume itself: the caller's before the model moving, the model moving
+//before the mesh, the mesh before the neighbors, and the neighbors in their order; a body that could be one tells
+//none, whether its group is a volume or not.
+static void TestBlocks()
+{
+    auto given                 = MakeBrush(s_FirstBrush, BSPWaterMeshResult::Unmatched, {});
+    given.bMoves               = true;
+    given.bodies.front().block = BSPWaterVolumeBlock::SharedModel;
+    const auto givenRelation   = RelateWaterBodies({given}).front().front();
+    Require(givenRelation.block == BSPWaterVolumeBlock::SharedModel && !givenRelation.bVolume, "the caller's reason comes first, and keeps the body from being a volume");
+
+    auto closedGiven                 = MakeBrush(s_FirstBrush, BSPWaterMeshResult::Closed, {});
+    closedGiven.bodies.front().block = BSPWaterVolumeBlock::RotatedEntity;
+    Require(!RelateWaterBodies({closedGiven}).front().front().bVolume, "a closed body the caller gives a reason against is no volume");
+
+    auto moving   = MakeBrush(s_FirstBrush, BSPWaterMeshResult::Unmatched, {});
+    moving.bMoves = true;
+    Require(GetFirstBlock({moving}) == BSPWaterVolumeBlock::Moves, "a moving model's body tells it moves before its mesh");
+    Require(GetFirstBlock({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Unmatched, {MakeBrushNeighbor(s_UnplacedEntity)})}) == BSPWaterVolumeBlock::NotClosed, "an unmatched body tells it is not closed before its neighbors");
+
+    auto lava                  = MakeBrush(s_SecondBrush, BSPWaterMeshResult::Closed, {});
+    lava.bodies.front().liquid = BSPContentsLava;
+    Require(GetFirstBlock({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Closed, {MakeBrushNeighbor(s_UnplacedEntity), MakeBrushNeighbor(s_SecondBrush)}), lava}) == BSPWaterVolumeBlock::UnknownNeighbor, "a neighbor of an unplaced entity is unknown, and comes before a later neighbor");
+    Require(GetFirstBlock({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Closed, {MakeBrushNeighbor(s_SecondBrush)}), lava}) == BSPWaterVolumeBlock::OtherLiquid, "a neighbor of another liquid tells so");
+
+    auto ambiguous = MakeBrush(s_SecondBrush, BSPWaterMeshResult::Closed, {});
+    ambiguous.bodies.push_back(ambiguous.bodies.front());
+    ambiguous.leafBodies[s_BrushLeaf] = {s_FirstBody, s_SecondBody};
+    Require(GetFirstBlock({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Closed, {MakeBrushNeighbor(s_SecondBrush)}), ambiguous}) == BSPWaterVolumeBlock::AmbiguousNeighbor, "a neighbor leaf of two bodies is ambiguous");
+
+    auto staying                        = MakeBrush(s_SecondBrush, BSPWaterMeshResult::Closed, {});
+    staying.bodies.front().bLiquidStays = true;
+    Require(GetFirstBlock({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Exposed, {MakeBrushNeighbor(s_SecondBrush)}), staying}) == BSPWaterVolumeBlock::BothStay, "liquid faces staying on both sides tell so");
+
+    const auto bothExposed = RelateWaterBodies({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Exposed, {})}).front().front();
+    Require(bothExposed.block == BSPWaterVolumeBlock::None && !bothExposed.bVolume, "a lone exposed body could be a volume itself, though its group is none");
+    Require(GetFirstBlock({MakeBrush(s_FirstBrush, BSPWaterMeshResult::Closed, {MakeBrushNeighbor(s_SecondBrush)}), MakeBrush(s_SecondBrush, BSPWaterMeshResult::Unmatched, {})}) == BSPWaterVolumeBlock::None, "a closed body tells no reason of its unmatched neighbor's");
+}
+
 //A chain whose far end cannot be a volume takes the chain with it, while a body apart stays one, in a group of its own;
 //groups number in the order of the models and bodies.
 static void TestChains()
@@ -221,6 +266,7 @@ int main()
     TestClosedNeighbors();
     TestBodiesThatCannotBe();
     TestUnknownNeighbors();
+    TestBlocks();
     TestChains();
     TestLeafBodies();
 

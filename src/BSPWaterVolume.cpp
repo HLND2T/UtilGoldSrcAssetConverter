@@ -94,6 +94,7 @@ static BSPModelWater FindModelCells(const BSPPointHull& hull, std::uint32_t mode
                 if (!bWithinBudget)
                 {
                     water.cells.clear();
+                    water.bWithinBudget = false;
                     return water;
                 }
 

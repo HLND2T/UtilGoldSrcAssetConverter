@@ -214,6 +214,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_011", nullptr), "the request layout without shadow proxy options is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_012", nullptr), "the interface without UpdateShadowProxy is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_013", nullptr), "the request layout without water options is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_014", nullptr), "the statistics without water volume counts are refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");

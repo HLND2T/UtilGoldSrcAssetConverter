@@ -127,9 +127,10 @@ struct BSPConversionOptions
     float waterIOR{1.333f};
     float waterRoughness{0.02f};
 
-    //Volume attributes for the closed water shells that Phase 1b generates from the BSP contents; stored now so the
-    //interface is bumped once. Until then they change no geometry, material or light, only the cache key (which
-    //area-lights.json records). bExportWaterVolumes enables those shells.
+    //Volume attributes for the closed water shells generated from the BSP contents. bExportWaterVolumes enables them:
+    //the converter finds the volumes, reports the water that stays thin (WaterVolumeDegraded) and counts both in the
+    //statistics, but does not export them yet, so the attributes change no geometry, material or light, only the cache
+    //key (which area-lights.json records).
     //waterAttenuationColor is the Beer-Lambert attenuation color, every component finite and in (0, 1]: white absorbs
     //nothing, and a zero component, which would absorb that channel entirely, is rejected.
     //waterAttenuationDistance is its distance in GoldSrc units, finite and above 0.
@@ -207,7 +208,10 @@ enum class DiagnosticCode : std::uint32_t
     //new proxy and adopted again.
     StaleShadowProxy,
     //The opaque casters of a proxy being adopted have edges that no triangle bounds the other way: their solid is open there.
-    OpenShadowProxyEdges
+    OpenShadowProxyEdges,
+    //A group of water bodies, or a model's water, that the converter keeps as thin water faces instead of a closed
+    //volume, with the reason; the map's water when its hull 0 cannot be read.
+    WaterVolumeDegraded
 };
 
 //szMessage is borrowed for the duration of the sink call.
@@ -319,7 +323,10 @@ struct BSPConversionRequestView
     IDiagnosticSink*            pDiagnosticSink{};
 };
 
-//Counts of the converted asset. Faces count face entries of models: a face listed by two models counts twice.
+//Counts of the converted asset. Faces count face entries of models: a face listed by two models counts twice. The
+//water volume generator counts the connected bodies of the water of the world and of brush water entities, the groups
+//of bodies that are closed volumes and their bodies, and the groups that stay thin water faces; all are 0 when the
+//options export no volumes.
 struct ConversionStatistics
 {
     std::uint32_t modelCount{};
@@ -327,6 +334,10 @@ struct ConversionStatistics
     std::uint32_t worldFaceCount{};
     std::uint32_t skyFaceCount{};
     std::uint32_t waterFaceCount{};
+    std::uint32_t waterBodyCount{};
+    std::uint32_t waterVolumeCount{};
+    std::uint32_t waterVolumeBodyCount{};
+    std::uint32_t degradedWaterGroupCount{};
     std::uint32_t degenerateFaceCount{};
     std::uint32_t entityCount{};
     std::uint32_t brushEntityNodeCount{};
@@ -580,6 +591,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_014"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_015"
 
 #endif

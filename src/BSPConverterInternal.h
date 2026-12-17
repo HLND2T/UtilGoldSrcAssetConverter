@@ -8,6 +8,7 @@
 #    include "GoldSrcAssetConverterCore.h"
 #    include "BSPEntityLumpParser.h"
 #    include "BSPFileReader.h"
+#    include "BSPWaterVolumeBuilder.h"
 #    include "ConversionCommon.h"
 #    include "GLTFDocumentBuilder.h"
 #    include "SHA256.h"
@@ -128,6 +129,11 @@ constexpr std::uint32_t BSPRenderFlagStaticProp = 0x1;
 //Flags by entity, with shared submodels kept dynamic when any reference is not static.
 std::vector<std::uint32_t> MakeEntityRenderFlags(const BSPConversionSource& source, CConversionDiagnostics& diagnostics);
 
+//Whether the entity's model is drawn rotated by its angles, as its node is (BSPConverter.cpp): the game draws it rotated
+//(BSPEntityAngleUsage::Rotation), the rotation is not the identity, and it is no static prop (renderFlags is
+//MakeEntityRenderFlags' for it), whose spawn clears its angles.
+bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags);
+
 //Materials in order of first use.
 class CBSPMaterialRegistry
 {
@@ -181,6 +187,24 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 //(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
 //with the plane normal and the texture coordinates of its texinfo.
 void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive);
+
+//The water volumes of a map: the placement of each model's water the generator took, the entity in the lump that
+//places it (a brush water entity's; unused for the world's), and what the generator built of it. The placements name
+//the world's water entity 0 and a brush water entity by its lump index plus 1 (MakeWaterPlacementEntity), so that an
+//entity 0 that is brush water stays apart from the world.
+struct BSPMapWaterVolumes
+{
+    std::vector<BSPWaterPlacement> placements{}; //placements[i] for volumes.models[i]
+    std::vector<std::uint32_t>     entities{};   //entities[i] for volumes.models[i]
+    BSPWaterVolumes                volumes{};
+};
+
+//Builds the volumes of the map's water (BSPWaterVolumeConverter.cpp), when the options export them, from the water
+//faces the geometry exports: the world's water and each brush water entity's (see BuildWaterVolumes), each entity's
+//model placed as its node is (renderFlags is MakeEntityRenderFlags'). Each group that stays thin water is a
+//WaterVolumeDegraded diagnostic, and the bodies and groups are counted in the statistics. Empty when the options
+//export no volumes.
+BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
 //GL_Upload8 converts it: palette index 255 of '{' textures is transparent black. False with a reason when the record
