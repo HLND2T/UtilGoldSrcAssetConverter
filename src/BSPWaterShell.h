@@ -6,6 +6,7 @@
 #    endif
 
 #    include "BSPWaterBodies.h"
+#    include "BSPWaterFragments.h"
 #    include "Vector3d.h"
 
 #    include <cstdint>
@@ -17,15 +18,16 @@ namespace GoldSrcAssetConverter
 //What a boundary face borders.
 enum class BSPWaterFaceKind : std::uint32_t
 {
-    Air,   // CONTENTS_EMPTY: the water surface
-    Solid, // CONTENTS_SOLID and every other non-liquid: an invisible shell face
-    Sky    // CONTENTS_SKY: an invisible shell face
+    Air,   //CONTENTS_EMPTY: the water surface
+    Solid, //CONTENTS_SOLID and every other non-liquid: an invisible shell face
+    Sky    //CONTENTS_SKY: an invisible shell face
 };
 
 //A fragment of a water body's boundary: a convex polygon on one BSP plane.
 struct BSPWaterBoundaryFace
 {
     BSPWaterFaceKind      kind{};
+    Vector3d              outward{}; //the unit normal of its plane that points out of the body
     std::vector<Vector3d> vertices{};
 };
 
@@ -37,13 +39,15 @@ struct BSPWaterBodyShell
     std::vector<BSPWaterBoundaryFace> faces;
 };
 
-//Finds the boundary of body: for every cell, the face on each of its BSP path planes, split by the sibling subtree into
-//fragments each falling in one leaf. A face or fragment without area (HasPolygonArea) is dropped, and so is a fragment
-//in a leaf of the water's cells: it is inside the body; a cell of another liquid sets bMixedLiquid. Any other fragment
-//is classified by its leaf's contents. Only the BSP planes bound the shell, not the model's bounds: a cell the planes
-//leave open at the bounds leaves the shell open there. The body must be one of FindWaterBodies of the water, and the
-//water and the hull must be usable, as FindModelWater requires.
-BSPWaterBodyShell FindWaterBodyShell(const BSPWaterBody& body, const BSPModelWater& water, const BSPPointHull& hull);
+//Finds the boundary of every body, shells[i] that of bodies[i], from the fragments of the water's cells:
+//1. A fragment in a cell of the body's liquid is inside the body (FindWaterBodies joined the two cells) and is dropped.
+//2. A fragment in a cell of another liquid is dropped and sets bMixedLiquid. The cells decide, not the leaf's contents:
+//   a brush's cells are all its skin's liquid, whatever contents its leaves were compiled with.
+//3. Any other fragment is a face, classified by its leaf's contents.
+//Only the BSP planes bound the shell, not the model's bounds: a cell the planes leave open at the bounds leaves the shell
+//open there. bodies must be FindWaterBodies of the water and fragments, fragments FindWaterFragments of the water and the
+//hull, and the water and the hull must be usable, as FindModelWater requires.
+std::vector<BSPWaterBodyShell> FindWaterBodyShells(const std::vector<BSPWaterBody>& bodies, const BSPModelWater& water, const BSPPointHull& hull, const BSPWaterFragments& fragments);
 } // namespace GoldSrcAssetConverter
 
 #endif

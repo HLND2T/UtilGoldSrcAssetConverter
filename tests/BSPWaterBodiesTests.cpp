@@ -1,6 +1,8 @@
-//Tests of the brush entity water identification: entities whose skin is liquid contents and whose model is an inline
-//submodel become water, as PM_LinkContents returns a SOLID_NOT entity's skin.
+//Tests of the water bodies: the brush entity water identification (entities whose skin is liquid contents and whose
+//model is an inline submodel become water, as PM_LinkContents returns a SOLID_NOT entity's skin), and the connection of
+//water cells into bodies through boundaries of positive area.
 #include "BSPWaterBodies.h"
+#include "BSPWaterGeometry.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -18,13 +20,14 @@ static void Require(bool bCondition, const char* pMessage)
     }
 }
 
-//The file's model count: inline submodels "*1" through "*7" are valid, "*8" and "*9" are not.
+//The file's model count: "*0" names the world, inline submodels "*1" through "*7" are valid, "*8" and "*9" are not.
 constexpr std::uint32_t s_ModelCount = 8;
 
 //The plane types, world model and bounds of the water body fixtures.
 constexpr std::int32_t  s_PlaneX      = 0;
 constexpr std::int32_t  s_PlaneY      = 1;
 constexpr std::int32_t  s_PlaneZ      = 2;
+constexpr std::int32_t  s_PlaneAnyX   = 3;
 constexpr std::int32_t  s_PlaneAnyY   = 4;
 constexpr std::uint32_t s_WorldModel  = 0;
 constexpr double        s_ModelExtent = 64.0;
@@ -38,6 +41,25 @@ static Vector3d MakeModelMins()
 static Vector3d MakeModelMaxs()
 {
     return {s_ModelExtent, s_ModelExtent, s_ModelExtent};
+}
+
+//A hull 0 of one plane, z = 0, with front contents above it and back contents below.
+static BSPPointHull MakeSinglePlaneHull(std::int32_t front, std::int32_t back)
+{
+    const BSPPointHull hull = {
+        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
+        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
+        {front, back},
+        {0},
+    };
+
+    return hull;
+}
+
+//The bodies of the water's cells in hull.
+static std::vector<BSPWaterBody> FindBodies(const BSPModelWater& water, const BSPPointHull& hull)
+{
+    return FindWaterBodies(water, FindWaterFragments(water, hull));
 }
 
 //An entity with the given classname, model and skin keys (null leaves a key out).
@@ -96,6 +118,7 @@ static void TestFindBrushWaterEntities()
         {"func_water", nullptr, "-3", false, 0, 0},
         {"func_water", "*8", "-3", false, 0, 0},
         {"func_water", "*9", "-3", false, 0, 0},
+        {"func_water", "*0", "-3", false, 0, 0},
         {"func_water", "*1", "-9", true, BSPContentsCurrent0, 1},
         {"func_water", "*1", "-14", true, BSPContentsCurrentDown, 1},
         {"func_water", "*1", "-15", false, 0, 0},
@@ -140,15 +163,10 @@ static void TestFindBrushWaterEntities()
 
 static void TestFindWaterBodiesAdjacent()
 {
-    const BSPPointHull hull = {
-        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
-        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
-        {BSPContentsWater, BSPContentsWater},
-        {0},
-    };
+    const auto hull = MakeSinglePlaneHull(BSPContentsWater, BSPContentsWater);
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 1, "two water cells across one plane are one body");
     Require(bodies[0].id == 0 && bodies[0].contents == BSPContentsWater, "the body keeps its liquid and id");
@@ -171,7 +189,7 @@ static void TestFindWaterBodiesSeparate()
     };
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 2, "two pools separated by a solid slab are two bodies");
 }
@@ -195,7 +213,7 @@ static void TestFindWaterBodiesEdgeTouch()
     };
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 2, "water cells that meet only along an edge are two bodies");
 }
@@ -222,22 +240,17 @@ static void TestFindWaterBodiesVertexTouch()
     };
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 2, "water cells that meet only at a vertex are two bodies");
 }
 
 static void TestFindWaterBodiesMixedLiquids()
 {
-    const BSPPointHull hull = {
-        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
-        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
-        {BSPContentsWater, BSPContentsLava},
-        {0},
-    };
+    const auto hull = MakeSinglePlaneHull(BSPContentsWater, BSPContentsLava);
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 2, "adjacent water and lava are two bodies");
     Require(bodies[0].contents == BSPContentsWater && bodies[1].contents == BSPContentsLava, "each body keeps its liquid");
@@ -247,15 +260,10 @@ static void TestFindWaterBodiesCurrent()
 {
     //A water current is water, as the engine treats it: the current walked first joins the still water behind it, and
     //the body names their liquid, water.
-    const BSPPointHull hull = {
-        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
-        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
-        {BSPContentsCurrent0, BSPContentsWater},
-        {0},
-    };
+    const auto hull = MakeSinglePlaneHull(BSPContentsCurrent0, BSPContentsWater);
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 1, "a water current next to still water is one body");
     Require(bodies[0].contents == BSPContentsWater, "the body's liquid is water");
@@ -264,18 +272,13 @@ static void TestFindWaterBodiesCurrent()
 static void TestFindWaterBodiesTranslated()
 {
     //The model lies far from the world origin, so the portal square must be centered on the model, not the origin.
-    const BSPPointHull hull = {
-        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
-        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
-        {BSPContentsWater, BSPContentsWater},
-        {0},
-    };
+    const auto hull = MakeSinglePlaneHull(BSPContentsWater, BSPContentsWater);
 
     const Vector3d mins{s_TranslatedX, -s_ModelExtent, -s_ModelExtent};
     const Vector3d maxs{s_TranslatedX + 2.0 * s_ModelExtent, s_ModelExtent, s_ModelExtent};
 
     const auto water  = FindModelWater(hull, s_WorldModel, mins, maxs);
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 1, "water across a plane far from the origin is one body");
 }
@@ -299,7 +302,7 @@ static void TestFindWaterBodiesObliqueEdgeTouch()
     };
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 2, "water cells meeting along an oblique edge are two bodies");
 }
@@ -322,34 +325,171 @@ static void TestFindWaterBodiesTransitive()
     };
 
     const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    const auto bodies = FindBodies(water, hull);
 
     Require(bodies.size() == 1, "three cells connected through a middle cell are one body");
     Require(bodies[0].cells.size() == 3, "the body holds all three cells");
 }
 
-static void TestFindWaterBodiesLimit()
+//The split chain fixture: water above z = 0, and below it a chain of s_SplitChainNodes nodes, each parting a solid slab
+//behind its plane x = constant from the next node in front of it, so the water's face on z = 0 is pushed through every
+//node of the chain and leaves a fragment in each slab and beyond the last.
+constexpr std::int32_t s_SplitChainNodes     = 64;
+constexpr std::size_t  s_SplitChainFragments = s_SplitChainNodes + 1;
+
+static BSPPointHull MakeSplitChainHull()
 {
+    const std::int32_t waterLeaf = 0;
+    const std::int32_t solidLeaf = 1;
+
     BSPPointHull hull;
-    hull.planes.reserve(BSPMaxWaterCells);
-    hull.nodes.reserve(BSPMaxWaterCells);
+    hull.planes.push_back({{0, 0, 1}, 0.0f, s_PlaneZ});
+    hull.nodes.push_back({0, {GetBSPLeafChild(waterLeaf), 1}});
 
-    for (std::size_t i = 0; i < BSPMaxWaterCells; ++i)
+    //The chain's planes are a unit apart, centered on the origin, all inside the model's bounds.
+    for (std::int32_t i = 1; i <= s_SplitChainNodes; ++i)
     {
-        hull.planes.push_back({{0, 0, 1}, static_cast<float>(i), s_PlaneZ});
+        const auto front = i < s_SplitChainNodes ? i + 1 : GetBSPLeafChild(solidLeaf);
 
-        const auto front = (i + 1 < BSPMaxWaterCells) ? static_cast<std::int32_t>(i + 1) : GetBSPLeafChild(static_cast<std::int32_t>(BSPMaxWaterCells));
-        hull.nodes.push_back({static_cast<std::uint32_t>(i), {front, GetBSPLeafChild(static_cast<std::int32_t>(i))}});
+        hull.planes.push_back({{1, 0, 0}, static_cast<float>(i - s_SplitChainNodes / 2), s_PlaneX});
+        hull.nodes.push_back({static_cast<std::uint32_t>(i), {front, GetBSPLeafChild(solidLeaf)}});
     }
 
-    hull.leafContents.assign(BSPMaxWaterCells + 1, BSPContentsWater);
-    hull.headNodes = {0};
+    hull.leafContents = {BSPContentsWater, BSPContentsSolid};
+    hull.headNodes    = {0};
 
-    const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
-    const auto bodies = FindWaterBodies(water, hull);
+    return hull;
+}
 
-    Require(water.cells.size() == BSPMaxWaterCells + 1, "the chain has one water cell per leaf");
-    Require(bodies.empty(), "more cells than the generator connects yield no bodies");
+static void TestFindWaterBodiesBudget()
+{
+    const auto hull  = MakeSplitChainHull();
+    const auto water = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+
+    const auto fragments = FindWaterFragments(water, hull);
+    Require(fragments.bWithinBudget && fragments.fragments.size() == s_SplitChainFragments, "the face leaves a fragment in every leaf of the chain");
+    Require(FindWaterBodies(water, fragments).size() == 1, "the water within the budget is one body");
+
+    BSPWaterBudget fragmentBudget;
+    fragmentBudget.maxFragments = s_SplitChainFragments;
+    Require(FindWaterFragments(water, hull, fragmentBudget).bWithinBudget, "the fragments fit a budget of their number");
+
+    --fragmentBudget.maxFragments;
+    const auto overFragments = FindWaterFragments(water, hull, fragmentBudget);
+    Require(!overFragments.bWithinBudget && overFragments.fragments.empty(), "more fragments than the budget yield none");
+    Require(FindWaterBodies(water, overFragments).empty(), "water whose fragments exceed the budget has no bodies");
+
+    //The water's one face takes a handful of clips, which a clip per node of the chain covers, but every node of the
+    //chain both tests and clips the face.
+    BSPWaterBudget clipBudget;
+    clipBudget.maxClips = s_SplitChainNodes;
+    Require(!FindWaterFragments(water, hull, clipBudget).bWithinBudget, "the chain's splits count against the clip budget");
+
+    //Two cells across one plane: each face falls in the other's leaf without a split, so only the faces take clips.
+    const auto adjacentHull  = MakeSinglePlaneHull(BSPContentsWater, BSPContentsWater);
+    const auto adjacentWater = FindModelWater(adjacentHull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+
+    Require(FindWaterFragments(adjacentWater, adjacentHull).bWithinBudget, "the adjacent cells' faces fit the default budget");
+
+    clipBudget.maxClips = 0;
+    Require(!FindWaterFragments(adjacentWater, adjacentHull, clipBudget).bWithinBudget, "the faces' clips count against the clip budget");
+}
+
+//The strip fixture: water in front of x = 0 where y >= 0, and water behind it where y < width, the rest solid. The two
+//share the strip of x = 0 between y = 0 and y = width, the model's height long.
+static BSPPointHull MakeStripHull(double width)
+{
+    const std::int32_t solidLeaf      = 0;
+    const std::int32_t frontWaterLeaf = 1;
+    const std::int32_t backWaterLeaf  = 2;
+
+    const BSPPointHull hull = {
+        {
+            {{1, 0, 0}, 0.0f, s_PlaneX},
+            {{0, 1, 0}, 0.0f, s_PlaneY},
+            {{0, 1, 0}, static_cast<float>(width), s_PlaneY},
+        },
+        {
+            {0, {1, 2}},
+            {1, {GetBSPLeafChild(frontWaterLeaf), GetBSPLeafChild(solidLeaf)}},
+            {2, {GetBSPLeafChild(solidLeaf), GetBSPLeafChild(backWaterLeaf)}},
+        },
+        {BSPContentsSolid, BSPContentsWater, BSPContentsWater},
+        {0},
+    };
+
+    return hull;
+}
+
+static void TestFindWaterBodiesStripWidth()
+{
+    //A strip narrower than the tolerance is no boundary, however long: its area alone does not join the cells.
+    const auto narrowHull  = MakeStripHull(BSPWaterLengthEpsilon / 2.0);
+    const auto narrowWater = FindModelWater(narrowHull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    Require(FindBodies(narrowWater, narrowHull).size() == 2, "water cells sharing a strip narrower than the tolerance are two bodies");
+
+    const auto wideHull  = MakeStripHull(BSPWaterLengthEpsilon * 2.0);
+    const auto wideWater = FindModelWater(wideHull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    Require(FindBodies(wideWater, wideHull).size() == 1, "water cells sharing a strip wider than the tolerance are one body");
+}
+
+//The near-parallel fixture: far from the origin, the root's plane x = s_NearParallelX parts water in front of it where
+//y >= 0 from water behind it where x + s_NearParallelSlope * y < s_NearParallelX. The two meet along the line
+//x = s_NearParallelX, y = 0, and a solid wedge between them widens with y, s_NearParallelSlope per unit.
+constexpr float s_NearParallelX     = 100000.0f;
+constexpr float s_NearParallelSlope = 0.00001f;
+
+//The heights of the model's bounds at which the wedge stays narrower than the tolerance (3.1e-4 at its widest), and at
+//which it grows wider (1.28e-3).
+constexpr double s_NearParallelNarrowMaxY = 31.0;
+constexpr double s_NearParallelWideMaxY   = 128.0;
+
+static BSPPointHull MakeNearParallelHull()
+{
+    const std::int32_t solidLeaf      = 0;
+    const std::int32_t frontWaterLeaf = 1;
+    const std::int32_t backWaterLeaf  = 2;
+
+    const BSPPointHull hull = {
+        {
+            {{1, 0, 0}, s_NearParallelX, s_PlaneX},
+            {{0, 1, 0}, 0.0f, s_PlaneY},
+            {{1, s_NearParallelSlope, 0}, s_NearParallelX, s_PlaneAnyX},
+        },
+        {
+            {0, {1, 2}},
+            {1, {GetBSPLeafChild(frontWaterLeaf), GetBSPLeafChild(solidLeaf)}},
+            {2, {GetBSPLeafChild(solidLeaf), GetBSPLeafChild(backWaterLeaf)}},
+        },
+        {BSPContentsSolid, BSPContentsWater, BSPContentsWater},
+        {0},
+    };
+
+    return hull;
+}
+
+//The bodies of the near-parallel fixture whose bounds reach up to maxY.
+static std::vector<BSPWaterBody> FindNearParallelBodies(double maxY)
+{
+    const auto     hull = MakeNearParallelHull();
+    const Vector3d mins{s_NearParallelX - s_ModelExtent, -s_ModelExtent, -s_ModelExtent};
+    const Vector3d maxs{s_NearParallelX + s_ModelExtent, maxY, s_ModelExtent};
+
+    const auto water = FindModelWater(hull, s_WorldModel, mins, maxs);
+    Require(water.cells.size() == 2, "the near-parallel fixture has two water cells");
+
+    return FindBodies(water, hull);
+}
+
+static void TestFindWaterBodiesNearParallel()
+{
+    //Where the wedge widens past the tolerance, the cells meet only along the edge, and the strip that cancellation in
+    //clipping by the nearly parallel plane may leave along it is narrower than the tolerance.
+    Require(FindNearParallelBodies(s_NearParallelWideMaxY).size() == 2, "water cells meeting along an edge between nearly parallel planes are two bodies");
+
+    //A wedge narrower than the tolerance over the whole face is no gap: the front cell's face lies on the nearly parallel
+    //plane within the tolerance, so it crosses to the back cell, as a face on a repeated plane does.
+    Require(FindNearParallelBodies(s_NearParallelNarrowMaxY).size() == 1, "water cells apart by less than the tolerance across a face are one body");
 }
 
 int main()
@@ -364,7 +504,9 @@ int main()
     TestFindWaterBodiesTranslated();
     TestFindWaterBodiesObliqueEdgeTouch();
     TestFindWaterBodiesTransitive();
-    TestFindWaterBodiesLimit();
+    TestFindWaterBodiesBudget();
+    TestFindWaterBodiesStripWidth();
+    TestFindWaterBodiesNearParallel();
 
     std::cout << "UtilGoldSrcAssetConverter water body tests passed\n";
 

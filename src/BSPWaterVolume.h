@@ -7,6 +7,7 @@
 
 #    include "BSPPointHull.h"
 
+#    include <cstddef>
 #    include <cstdint>
 #    include <vector>
 
@@ -25,15 +26,37 @@ constexpr std::int32_t BSPContentsSky         = -6;
 constexpr std::int32_t BSPContentsCurrent0    = -9;
 constexpr std::int32_t BSPContentsCurrentDown = -14;
 
+//What NormalizeLiquidContents names contents that are not liquid; no GoldSrc contents is 0.
+constexpr std::int32_t BSPContentsNotLiquid = 0;
+
 //Whether contents names a liquid: water, slime, lava or a water current.
 bool IsLiquidContents(std::int32_t contents);
 
 //"water", "slime" or "lava" of a liquid contents, or null when contents is not liquid.
 const char* GetLiquidContentsType(std::int32_t contents);
 
-//The liquid a contents names: BSPContentsWater for water and its currents, BSPContentsSlime, BSPContentsLava, or 0 for
-//contents that are not liquid. Currents compare equal to water, as the engine treats them.
+//The liquid a contents names: BSPContentsWater for water and its currents, BSPContentsSlime, BSPContentsLava, or
+//BSPContentsNotLiquid for contents that are not liquid. Currents compare equal to water, as the engine treats them.
 std::int32_t NormalizeLiquidContents(std::int32_t contents);
+
+//The default limits of BSPWaterBudget.
+constexpr std::size_t   BSPMaxWaterCells      = 1024;
+constexpr std::size_t   BSPMaxWaterHalfSpaces = std::size_t{1} << 18;
+constexpr std::uint64_t BSPMaxWaterClips      = std::uint64_t{1} << 24;
+constexpr std::size_t   BSPMaxWaterFragments  = std::size_t{1} << 16;
+
+//The work the water volume generator spends on one model's water, beyond which it declines that water whole, which the
+//converter then keeps as thin walls: a pathological BSP must not exhaust the converter's memory or time. The cells and
+//their half-spaces bound the memory of the cells; the clips (a polygon clipped by one plane, or tested against one) and
+//the fragments the time and memory of their faces. The defaults are generous estimates, not yet calibrated on real
+//maps.
+struct BSPWaterBudget
+{
+    std::size_t   maxCells{BSPMaxWaterCells};
+    std::size_t   maxHalfSpaces{BSPMaxWaterHalfSpaces};
+    std::uint64_t maxClips{BSPMaxWaterClips};
+    std::size_t   maxFragments{BSPMaxWaterFragments};
+};
 
 //A half-space of a convex cell: the plane of a node on the cell's BSP path, and whether the cell is on its front side.
 struct BSPCellHalfSpace
@@ -42,10 +65,12 @@ struct BSPCellHalfSpace
     bool          bFront{};
 };
 
-//A leaf whose contents is liquid, as the convex cell its BSP path cuts from the model's bounds.
+//A leaf whose contents is liquid, as the convex cell its BSP path cuts from the model's bounds. The leaf's parent node
+//and the side its last half-space names place it in the tree, where a malformed BSP may name one leaf twice.
 struct BSPWaterCell
 {
     std::uint32_t                 leaf{};
+    std::uint32_t                 parent{};
     std::int32_t                  contents{};
     std::vector<BSPCellHalfSpace> halfSpaces{};
 };
@@ -61,14 +86,15 @@ struct BSPModelWater
 
 //Finds the liquid cells of model: every leaf whose contents is liquid, walked from the model's hull 0 root, with the
 //half-spaces of its path in root-to-leaf order (the model's bounds close the cell). Empty cells when the model has no
-//usable tree or no liquid leaves. The records and the roots must already be usable: read the hull with
+//usable tree, no liquid leaves, or more cells or half-spaces than the budget allows; the walk stops as soon as it
+//exceeds the budget, before copying the path. The records and the roots must already be usable: read the hull with
 //ReadPointHullFromBSP, or accept it from ArePointHullRecordsValid and KeepUsablePointHullRoots, before calling.
-BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs);
+BSPModelWater FindModelWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, const BSPWaterBudget& budget = {});
 
 //Finds the water cells of a brush entity: every leaf of model that is not empty, each with contents, as PM_LinkContents
-//returns the entity's skin for a point in a SOLID_NOT brush's non-empty region. The records and the roots must already
-//be usable, as FindModelWater requires.
-BSPModelWater FindBrushWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, std::int32_t contents);
+//returns the entity's skin for a point in a SOLID_NOT brush's non-empty region. The records, the roots and the budget
+//are as FindModelWater takes them.
+BSPModelWater FindBrushWater(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, std::int32_t contents, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 
 #endif

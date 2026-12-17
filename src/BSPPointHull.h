@@ -8,6 +8,7 @@
 #    include "BSPFileReader.h"
 #    include "Vector3d.h"
 
+#    include <cstddef>
 #    include <cstdint>
 #    include <vector>
 

@@ -1,5 +1,6 @@
 //Tests of the water body boundary: the faces of a body's cells that border something other than the body, split by the
 //BSP into fragments of one leaf each and classified by that leaf's contents.
+#include "BSPWaterGeometry.h"
 #include "BSPWaterShell.h"
 
 #include <cmath>
@@ -22,6 +23,7 @@ static void Require(bool bCondition, const char* pMessage)
 constexpr std::int32_t s_PlaneX    = 0;
 constexpr std::int32_t s_PlaneY    = 1;
 constexpr std::int32_t s_PlaneZ    = 2;
+constexpr std::int32_t s_PlaneAnyX = 3;
 constexpr std::int32_t s_PlaneAnyY = 4;
 
 //The world model and its bounds, which enclose every fixture.
@@ -115,13 +117,35 @@ constexpr std::int32_t  s_EdgeSolidLeaf    = 0;
 constexpr std::int32_t  s_EdgeWaterLeaf    = 1;
 constexpr std::int32_t  s_EdgeLavaLeaf     = 2;
 
+//The repeated split fixture: the surface at z = 0, and a split s_PoolSplitDepth below it whose plane the node on its back
+//repeats, as a malformed tree may. The upper cell is in front of the split; the lower cell is behind it twice, and the
+//space between the two sides of the split is a leaf of its own. Its planes, nodes and leaves.
+constexpr std::uint32_t s_RepeatedSurfacePlane = 0;
+constexpr std::uint32_t s_RepeatedSplitPlane   = 1;
+constexpr std::int32_t  s_RepeatedSurfaceNode  = 0;
+constexpr std::int32_t  s_RepeatedSplitNode    = 1;
+constexpr std::int32_t  s_RepeatedAgainNode    = 2;
+constexpr std::int32_t  s_RepeatedAirLeaf      = 0;
+constexpr std::int32_t  s_RepeatedUpperLeaf    = 1;
+constexpr std::int32_t  s_RepeatedBetweenLeaf  = 2;
+constexpr std::int32_t  s_RepeatedLowerLeaf    = 3;
+
+//The axial type fixture: a plane of type X whose stored normal is not the unit axis. The engine tests points against
+//the axis, so the boundary is at x = s_AxialDistance, wherever the stored normal would put it.
+constexpr float s_AxialDistance     = 32.0f;
+constexpr float s_AxialScaledNormal = 2.0f;
+
+//The near-parallel fixture: far from the origin, the root's plane x = s_NearParallelX parts water in front of it where
+//y >= 0 from lava behind it where x + s_NearParallelSlope * y < s_NearParallelX. The two meet only along the line
+//x = s_NearParallelX, y = 0: the solid wedge between them widens with y past the tolerance (1.28e-3 at the bounds' top,
+//s_NearParallelMaxY), so they do not share a face.
+constexpr float  s_NearParallelX     = 100000.0f;
+constexpr float  s_NearParallelSlope = 0.00001f;
+constexpr double s_NearParallelMaxY  = 128.0;
+
 //The relative tolerance of an area: the fixtures' planes are floats, so the oblique wall is off its exact position by a
 //float's precision.
 constexpr double s_AreaTolerance = 1e-5;
-
-//The area below which a face has no area, as a fraction of the model's diagonal squared, as the connectivity counts a
-//boundary without area.
-constexpr double s_NegligibleAreaFraction = 1e-12;
 
 //The tolerance of a vertex's coordinate on an axial plane.
 constexpr double s_CoordinateTolerance = 1e-9;
@@ -201,6 +225,74 @@ static BSPPointHull MakeObliqueWallHull()
     return hull;
 }
 
+//The repeated split fixture's hull 0, with the contents of its upper and lower cells and of the leaf between the split's
+//two sides: above the surface is air.
+static BSPPointHull MakeRepeatedSplitHull(std::int32_t upper, std::int32_t lower, std::int32_t between = BSPContentsSolid)
+{
+    BSPPointHull hull;
+
+    hull.planes = {
+        {{0, 0, 1}, 0.0f, s_PlaneZ},
+        {{0, 0, 1}, static_cast<float>(-s_PoolSplitDepth), s_PlaneZ},
+    };
+
+    hull.nodes = {
+        {s_RepeatedSurfacePlane, {GetBSPLeafChild(s_RepeatedAirLeaf), s_RepeatedSplitNode}},
+        {s_RepeatedSplitPlane, {GetBSPLeafChild(s_RepeatedUpperLeaf), s_RepeatedAgainNode}},
+        {s_RepeatedSplitPlane, {GetBSPLeafChild(s_RepeatedBetweenLeaf), GetBSPLeafChild(s_RepeatedLowerLeaf)}},
+    };
+
+    hull.leafContents = {BSPContentsEmpty, upper, between, lower};
+    hull.headNodes    = {s_RepeatedSurfaceNode};
+
+    return hull;
+}
+
+//The axial type fixture's hull 0: water in front of the plane, air behind it. The plane's type is X, its stored normal
+//the given one.
+static BSPPointHull MakeAxialTypeHull(const Vector3& storedNormal)
+{
+    const std::int32_t waterLeaf = 0;
+    const std::int32_t airLeaf   = 1;
+
+    BSPPointHull hull;
+
+    hull.planes       = {{storedNormal, s_AxialDistance, s_PlaneX}};
+    hull.nodes        = {{0, {GetBSPLeafChild(waterLeaf), GetBSPLeafChild(airLeaf)}}};
+    hull.leafContents = {BSPContentsWater, BSPContentsEmpty};
+    hull.headNodes    = {0};
+
+    return hull;
+}
+
+//The near-parallel fixture's hull 0: the root's front holds the water in front of y = 0, its back the lava behind the
+//nearly parallel plane, the rest solid.
+static BSPPointHull MakeNearParallelHull()
+{
+    const std::int32_t solidLeaf = 0;
+    const std::int32_t waterLeaf = 1;
+    const std::int32_t lavaLeaf  = 2;
+
+    BSPPointHull hull;
+
+    hull.planes = {
+        {{1, 0, 0}, s_NearParallelX, s_PlaneX},
+        {{0, 1, 0}, 0.0f, s_PlaneY},
+        {{1, s_NearParallelSlope, 0}, s_NearParallelX, s_PlaneAnyX},
+    };
+
+    hull.nodes = {
+        {0, {1, 2}},
+        {1, {GetBSPLeafChild(waterLeaf), GetBSPLeafChild(solidLeaf)}},
+        {2, {GetBSPLeafChild(solidLeaf), GetBSPLeafChild(lavaLeaf)}},
+    };
+
+    hull.leafContents = {BSPContentsSolid, BSPContentsWater, BSPContentsLava};
+    hull.headNodes    = {0};
+
+    return hull;
+}
+
 //The edge touch fixture's hull 0: the oblique plane splits both sides of the surface, the water in front of it above
 //the surface and the lava behind it below, the rest solid.
 static BSPPointHull MakeEdgeTouchHull()
@@ -226,7 +318,8 @@ static BSPPointHull MakeEdgeTouchHull()
     return hull;
 }
 
-//The area of a face's planar convex polygon.
+//The area of a face's planar convex polygon. The tests measure areas here rather than with the generator's PolygonArea,
+//so a fault in the generator's geometry cannot also skew the measure it is checked with.
 static double GetFaceArea(const BSPWaterBoundaryFace& face)
 {
     if (face.vertices.size() < 3)
@@ -269,12 +362,62 @@ static std::size_t CountKindFaces(const BSPWaterBodyShell& shell, BSPWaterFaceKi
     return count;
 }
 
-//Whether every vertex of the face lies on the horizontal plane at height z.
-static bool IsFaceAtHeight(const BSPWaterBoundaryFace& face, double z)
+//The largest distance between two vertices of the face.
+static double GetFaceDiameter(const BSPWaterBoundaryFace& face)
+{
+    double diameter = 0;
+
+    for (const auto& a : face.vertices)
+    {
+        for (const auto& b : face.vertices)
+            diameter = std::fmax(diameter, Length(a - b));
+    }
+
+    return diameter;
+}
+
+//Whether every vertex of the face has the given coordinate on the axis pAxis selects.
+static bool IsFaceAtCoordinate(const BSPWaterBoundaryFace& face, double Vector3d::* pAxis, double value)
 {
     for (const auto& vertex : face.vertices)
     {
-        if (std::fabs(vertex.z - z) > s_CoordinateTolerance)
+        if (std::fabs(vertex.*pAxis - value) > s_CoordinateTolerance)
+            return false;
+    }
+
+    return true;
+}
+
+//Whether every vertex of the face lies on the horizontal plane at height z.
+static bool IsFaceAtHeight(const BSPWaterBoundaryFace& face, double z)
+{
+    return IsFaceAtCoordinate(face, &Vector3d::z, z);
+}
+
+//Whether every vertex of the faces of kind has an x coordinate in [minX, maxX].
+static bool AreKindFacesWithinX(const BSPWaterBodyShell& shell, BSPWaterFaceKind kind, double minX, double maxX)
+{
+    for (const auto& face : shell.faces)
+    {
+        if (face.kind != kind)
+            continue;
+
+        for (const auto& vertex : face.vertices)
+        {
+            if (vertex.x < minX - s_CoordinateTolerance || vertex.x > maxX + s_CoordinateTolerance)
+                return false;
+        }
+    }
+
+    return true;
+}
+
+//Whether every face of kind points out of the body along outward.
+static bool AreKindFacesFacing(const BSPWaterBodyShell& shell, BSPWaterFaceKind kind, const Vector3d& outward)
+{
+    for (const auto& face : shell.faces)
+    {
+        if (face.kind == kind && Length(face.outward - outward) > s_CoordinateTolerance)
             return false;
     }
 
@@ -305,20 +448,20 @@ static bool HasFaceAtHeight(const BSPWaterBodyShell& shell, double z)
     return false;
 }
 
-//Whether every face of the shell has area, as the connectivity measures it against the model's diagonal.
+//Whether every face of the shell has area, as the generator's width tolerance measures it: an area above
+//BSPWaterLengthEpsilon times the face's diameter, so the face is wider than the tolerance.
 static bool HaveFacesArea(const BSPWaterBodyShell& shell)
 {
-    const double diagonal = Length(MakeModelMaxs() - MakeModelMins());
-
     for (const auto& face : shell.faces)
     {
-        if (GetFaceArea(face) <= s_NegligibleAreaFraction * diagonal * diagonal)
+        if (GetFaceArea(face) <= BSPWaterLengthEpsilon * GetFaceDiameter(face))
             return false;
     }
 
     return true;
 }
 
+//Whether the area is the expected one within s_AreaTolerance.
 static bool IsAreaNear(double area, double expected)
 {
     return std::fabs(area - expected) <= s_AreaTolerance * expected;
@@ -334,37 +477,51 @@ struct ShellFixture
 
 static ShellFixture FindShells(const BSPPointHull& hull, const BSPModelWater& water)
 {
+    const auto fragments = FindWaterFragments(water, hull);
+
     ShellFixture fixture;
     fixture.water  = water;
-    fixture.bodies = FindWaterBodies(water, hull);
-
-    for (const auto& body : fixture.bodies)
-        fixture.shells.push_back(FindWaterBodyShell(body, fixture.water, hull));
+    fixture.bodies = FindWaterBodies(water, fragments);
+    fixture.shells = FindWaterBodyShells(fixture.bodies, fixture.water, hull, fragments);
 
     return fixture;
 }
 
-static ShellFixture FindWorldShells(const BSPPointHull& hull)
+static ShellFixture FindWorldShells(const BSPPointHull& hull, const Vector3d& mins = MakeModelMins(), const Vector3d& maxs = MakeModelMaxs())
 {
-    return FindShells(hull, FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs()));
+    return FindShells(hull, FindModelWater(hull, s_WorldModel, mins, maxs));
 }
 
-//The areas of the pool's surface, which the floor shares, of its walls down to depth, and of its whole boundary.
+//The area of the model's bounds' cross-section along an axis.
+static double GetModelSectionArea()
+{
+    const double modelWidth = 2.0 * s_ModelExtent;
+
+    return modelWidth * modelWidth;
+}
+
+//The area of the pool's surface.
 static double GetPoolSurfaceArea()
 {
     return s_PoolWidth * s_PoolWidth;
 }
 
+//The area of the pool's floor, under the whole surface.
+static double GetPoolFloorArea()
+{
+    return GetPoolSurfaceArea();
+}
+
+//The area of the pool's walls from the surface down to depth.
 static double GetPoolWallsArea(double depth)
 {
     return static_cast<double>(s_PoolWallCount) * s_PoolWidth * depth;
 }
 
+//The area of the pool's whole boundary: the surface, the walls and the floor.
 static double GetPoolBoundaryArea()
 {
-    const double floorArea = GetPoolSurfaceArea();
-
-    return GetPoolSurfaceArea() + GetPoolWallsArea(s_PoolDepth) + floorArea;
+    return GetPoolSurfaceArea() + GetPoolWallsArea(s_PoolDepth) + GetPoolFloorArea();
 }
 
 static void TestPoolShell()
@@ -390,6 +547,7 @@ static void TestPoolShell()
     Require(CountKindFaces(shell, BSPWaterFaceKind::Sky) == 0, "the pool has no sky");
 
     Require(AreKindFacesAtHeight(shell, BSPWaterFaceKind::Air, 0.0), "the air faces lie on the surface");
+    Require(AreKindFacesFacing(shell, BSPWaterFaceKind::Air, {0, 0, 1}), "the surface faces up, out of the water");
     Require(IsAreaNear(GetKindArea(shell, BSPWaterFaceKind::Air), GetPoolSurfaceArea()), "the air faces cover the surface");
     Require(IsAreaNear(GetKindArea(shell, BSPWaterFaceKind::Solid), GetPoolBoundaryArea() - GetPoolSurfaceArea()), "the solid faces cover the walls and the floor");
 }
@@ -409,6 +567,8 @@ static void TestSkyShell()
     Require(!shell.bMixedLiquid, "sky does not mix the liquid");
     Require(CountKindFaces(shell, BSPWaterFaceKind::Air) == 1 && CountKindFaces(shell, BSPWaterFaceKind::Sky) == 1, "the surface is air east of x = 0 and sky west of it");
     Require(AreKindFacesAtHeight(shell, BSPWaterFaceKind::Sky, 0.0), "the sky face lies on the surface");
+    Require(AreKindFacesWithinX(shell, BSPWaterFaceKind::Air, 0.0, s_PoolWidth / 2.0), "the air face is east of x = 0");
+    Require(AreKindFacesWithinX(shell, BSPWaterFaceKind::Sky, -s_PoolWidth / 2.0, 0.0), "the sky face is west of x = 0");
     Require(IsAreaNear(GetKindArea(shell, BSPWaterFaceKind::Air), GetPoolSurfaceArea() / 2.0), "the air face covers the east half of the surface");
     Require(IsAreaNear(GetKindArea(shell, BSPWaterFaceKind::Sky), GetPoolSurfaceArea() / 2.0), "the sky face covers the west half of the surface");
 }
@@ -510,6 +670,98 @@ static void TestEdgeTouchShell()
     Require(HaveFacesArea(fixture.shells[0]) && HaveFacesArea(fixture.shells[1]), "the edge leaves no face without area");
 }
 
+static void TestRepeatedSplitMixedShell()
+{
+    const auto hull    = MakeRepeatedSplitHull(BSPContentsWater, BSPContentsLava);
+    const auto fixture = FindWorldShells(hull);
+
+    Require(fixture.bodies.size() == 2, "water over lava under a repeated split is two bodies");
+
+    //The water's face on the split crosses the repeated node to the lava behind it, not to the leaf between the split's
+    //two sides; the lava's face is found though its repeated half-space would clip it away.
+    Require(fixture.shells[0].bMixedLiquid, "the water's face on the split finds the lava across the repeated plane");
+    Require(fixture.shells[1].bMixedLiquid, "the lava's face on the split finds the water");
+    Require(!HasFaceAtHeight(fixture.shells[0], -s_PoolSplitDepth) && !HasFaceAtHeight(fixture.shells[1], -s_PoolSplitDepth), "neither body has a face between the liquids");
+}
+
+static void TestRepeatedSplitConnectedShell()
+{
+    const auto hull    = MakeRepeatedSplitHull(BSPContentsWater, BSPContentsWater);
+    const auto fixture = FindWorldShells(hull);
+
+    Require(fixture.bodies.size() == 1, "water over water under a repeated split is one body");
+
+    const auto& shell = fixture.shells[0];
+
+    Require(!shell.bMixedLiquid, "the body is one liquid");
+    Require(shell.faces.size() == 1 && CountKindFaces(shell, BSPWaterFaceKind::Air) == 1, "only the surface bounds the body");
+    Require(IsAreaNear(GetKindArea(shell, BSPWaterFaceKind::Air), GetModelSectionArea()), "the surface spans the model's bounds");
+}
+
+static void TestRepeatedSplitFaceOnceShell()
+{
+    const auto hull    = MakeRepeatedSplitHull(BSPContentsSolid, BSPContentsWater);
+    const auto fixture = FindWorldShells(hull);
+
+    Require(fixture.bodies.size() == 1, "the water under the repeated split is one body");
+
+    //The lower cell's two half-spaces on the split's plane give it one face there, against the solid in front.
+    const auto& shell = fixture.shells[0];
+
+    Require(shell.faces.size() == 1 && CountKindFaces(shell, BSPWaterFaceKind::Solid) == 1, "the repeated plane gives the cell one face");
+    Require(AreKindFacesAtHeight(shell, BSPWaterFaceKind::Solid, -s_PoolSplitDepth), "the face lies on the split");
+    Require(AreKindFacesFacing(shell, BSPWaterFaceKind::Solid, {0, 0, 1}), "the face points up, out of the water");
+    Require(IsAreaNear(GetKindArea(shell, BSPWaterFaceKind::Solid), GetModelSectionArea()), "the face spans the model's bounds");
+}
+
+static void TestRepeatedSplitEmptyCellShell()
+{
+    const auto hull    = MakeRepeatedSplitHull(BSPContentsWater, BSPContentsWater, BSPContentsLava);
+    const auto fixture = FindWorldShells(hull);
+
+    Require(fixture.bodies.size() == 2, "the lava between the split's two sides is a body of its own");
+
+    //The lava's leaf has no volume: it has no faces, so it neither bounds nor mixes the water around it.
+    const auto& waterShell = fixture.shells[0];
+    const auto& lavaShell  = fixture.shells[1];
+
+    Require(fixture.bodies[1].contents == BSPContentsLava && lavaShell.faces.empty() && !lavaShell.bMixedLiquid, "the lava without volume has no faces");
+    Require(!waterShell.bMixedLiquid, "the lava without volume does not mix the water");
+}
+
+static void TestAxialTypeShell()
+{
+    //A scaled stored normal, and none at all: the engine tests both against the axis.
+    const Vector3 storedNormals[] = {{s_AxialScaledNormal, 0, 0}, {0, 0, 0}};
+
+    for (const auto& storedNormal : storedNormals)
+    {
+        const auto hull    = MakeAxialTypeHull(storedNormal);
+        const auto fixture = FindWorldShells(hull);
+
+        Require(fixture.bodies.size() == 1 && fixture.shells[0].faces.size() == 1, "the water in front of the axial plane has one face");
+
+        const auto& face = fixture.shells[0].faces[0];
+
+        Require(face.kind == BSPWaterFaceKind::Air && IsFaceAtCoordinate(face, &Vector3d::x, s_AxialDistance), "the face lies where the engine tests the axial plane");
+        Require(Length(face.outward - Vector3d{-1, 0, 0}) <= s_CoordinateTolerance, "the face points out of the water, down the axis");
+        Require(IsAreaNear(GetFaceArea(face), GetModelSectionArea()), "the face spans the model's bounds");
+    }
+}
+
+static void TestNearParallelEdgeTouchShell()
+{
+    const auto     hull = MakeNearParallelHull();
+    const Vector3d mins{s_NearParallelX - s_ModelExtent, -s_ModelExtent, -s_ModelExtent};
+    const Vector3d maxs{s_NearParallelX + s_ModelExtent, s_NearParallelMaxY, s_ModelExtent};
+
+    const auto fixture = FindWorldShells(hull, mins, maxs);
+
+    Require(fixture.bodies.size() == 2, "water and lava meeting along an edge between nearly parallel planes are two bodies");
+    Require(!fixture.shells[0].bMixedLiquid && !fixture.shells[1].bMixedLiquid, "liquids meeting along an edge between nearly parallel planes are not mixed");
+    Require(HaveFacesArea(fixture.shells[0]) && HaveFacesArea(fixture.shells[1]), "the edge leaves no face without area");
+}
+
 int main()
 {
     TestPoolShell();
@@ -519,6 +771,12 @@ int main()
     TestBrushWaterShell();
     TestObliqueWallShell();
     TestEdgeTouchShell();
+    TestRepeatedSplitMixedShell();
+    TestRepeatedSplitConnectedShell();
+    TestRepeatedSplitFaceOnceShell();
+    TestRepeatedSplitEmptyCellShell();
+    TestAxialTypeShell();
+    TestNearParallelEdgeTouchShell();
 
     std::cout << "UtilGoldSrcAssetConverter water shell tests passed\n";
 

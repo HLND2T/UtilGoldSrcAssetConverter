@@ -1,15 +1,15 @@
 #include "BSPWaterBodies.h"
 
-#include "BSPWaterGeometry.h"
-
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <utility>
 
 namespace GoldSrcAssetConverter
 {
+//The model index of the world, which no brush entity's water can be.
+constexpr std::uint32_t s_WorldModel = 0;
+
 //The skin contents of an entity, as EntvarsKeyvalue reads the FIELD_INTEGER "skin" key and PM_LinkContents returns it:
 //the leading integer prefix of the value (atoi). 0 when the entity has no skin key, the value has no digits, or it is
 //outside the int range (not a liquid contents either way).
@@ -42,74 +42,17 @@ std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEnt
 
         //A liquid skin on an inline model is the signal for water, as CBaseDoor::Spawn makes func_water SOLID_NOT for a
         //nonzero skin. The converter cannot run the game DLL's spawn, so it accepts every inline model with a liquid
-        //skin; a class that stays solid at runtime despite one would be misread as water.
-        if (!IsLiquidContents(contents) || infos[i].modelKind != BSPEntityModelKind::Inline)
+        //skin; a class that stays solid at runtime despite one would be misread as water. "*0" names the world, whose
+        //non-empty leaves include all solid space, so it is never a brush's water.
+        const bool bSubmodel = infos[i].modelKind == BSPEntityModelKind::Inline && infos[i].modelIndex != s_WorldModel;
+
+        if (!IsLiquidContents(contents) || !bSubmodel)
             continue;
 
         water.push_back({static_cast<std::uint32_t>(i), infos[i].modelIndex, contents});
     }
 
     return water;
-}
-
-std::vector<Vector3d> MakePortalPolygon(const BSPPointHull& hull, std::uint32_t planeIndex, const std::vector<BSPCellHalfSpace>& clip, const Vector3d& mins, const Vector3d& maxs)
-{
-    const auto& raw = hull.planes[planeIndex];
-
-    const Vector3d normal{raw.normal.x, raw.normal.y, raw.normal.z};
-    const double   length = Length(normal);
-
-    if (!(length > 0) || !std::isfinite(length))
-        return {};
-
-    const Vector3d n = normal * (1.0 / length);
-    const double   d = static_cast<double>(raw.dist) / length;
-
-    std::vector<Vector3d> polygon = MakePlaneSquare(n, d, (mins + maxs) * 0.5, mins, maxs);
-    ClipPolygonByBox(polygon, mins, maxs);
-
-    for (const auto& halfSpace : clip)
-    {
-        const auto& clipPlane = hull.planes[halfSpace.plane];
-        ClipPolygonByHalfSpace(polygon, {clipPlane.normal.x, clipPlane.normal.y, clipPlane.normal.z}, static_cast<double>(clipPlane.dist), halfSpace.bFront);
-
-        if (polygon.size() < 3)
-            return {};
-    }
-
-    return polygon;
-}
-
-//Whether two cells share a boundary of positive area: their paths part on opposite sides of one plane, and the portal
-//that plane cuts from the two cells has area.
-static bool AreCellsAdjacent(const BSPModelWater& water, const BSPPointHull& hull, std::uint32_t a, std::uint32_t b)
-{
-    const auto& pathA = water.cells[a].halfSpaces;
-    const auto& pathB = water.cells[b].halfSpaces;
-
-    std::size_t common = 0;
-
-    while (common < pathA.size() && common < pathB.size() && pathA[common].plane == pathB[common].plane && pathA[common].bFront == pathB[common].bFront)
-        ++common;
-
-    //One path is a prefix of the other, or they part without a shared plane: not a face between two leaves.
-    if (common == pathA.size() || common == pathB.size() || pathA[common].plane != pathB[common].plane)
-        return false;
-
-    //The clip is the common prefix and both cells' remaining half-spaces, which bound the portal around the shared plane.
-    std::vector<BSPCellHalfSpace> clip;
-    clip.reserve(pathA.size() + pathB.size() - 2);
-
-    for (std::size_t i = 0; i < common; ++i)
-        clip.push_back(pathA[i]);
-
-    for (std::size_t i = common + 1; i < pathA.size(); ++i)
-        clip.push_back(pathA[i]);
-
-    for (std::size_t i = common + 1; i < pathB.size(); ++i)
-        clip.push_back(pathB[i]);
-
-    return HasPolygonArea(MakePortalPolygon(hull, pathA[common].plane, clip, water.mins, water.maxs), water.mins, water.maxs);
 }
 
 //The representative of a cell's group (path halving).
@@ -124,13 +67,13 @@ static std::uint32_t FindCellRoot(std::vector<std::uint32_t>& parent, std::uint3
     return cell;
 }
 
-std::vector<BSPWaterBody> FindWaterBodies(const BSPModelWater& water, const BSPPointHull& hull)
+std::vector<BSPWaterBody> FindWaterBodies(const BSPModelWater& water, const BSPWaterFragments& fragments)
 {
     std::vector<BSPWaterBody> bodies;
 
     const auto count = water.cells.size();
 
-    if (!count || count > BSPMaxWaterCells)
+    if (!count || !fragments.bWithinBudget)
         return bodies;
 
     std::vector<std::uint32_t> parent(count);
@@ -138,19 +81,23 @@ std::vector<BSPWaterBody> FindWaterBodies(const BSPModelWater& water, const BSPP
     for (std::uint32_t i = 0; i < count; ++i)
         parent[i] = i;
 
-    for (std::uint32_t i = 0; i < count; ++i)
+    //A fragment of one cell's face in another cell is a boundary of positive area between them: FindWaterFragments
+    //drops fragments without area.
+    for (const auto& fragment : fragments.fragments)
     {
-        for (std::uint32_t j = 0; j < i; ++j)
-        {
-            if (NormalizeLiquidContents(water.cells[i].contents) != NormalizeLiquidContents(water.cells[j].contents) || !AreCellsAdjacent(water, hull, i, j))
-                continue;
+        if (fragment.otherCell == BSPNoWaterCell)
+            continue;
 
-            const auto rootI = FindCellRoot(parent, i);
-            const auto rootJ = FindCellRoot(parent, j);
+        const bool bSameLiquid = NormalizeLiquidContents(water.cells[fragment.cell].contents) == NormalizeLiquidContents(water.cells[fragment.otherCell].contents);
 
-            if (rootI != rootJ)
-                parent[rootI] = rootJ;
-        }
+        if (!bSameLiquid)
+            continue;
+
+        const auto root      = FindCellRoot(parent, fragment.cell);
+        const auto otherRoot = FindCellRoot(parent, fragment.otherCell);
+
+        if (root != otherRoot)
+            parent[std::max(root, otherRoot)] = std::min(root, otherRoot);
     }
 
     std::vector<BSPWaterBody> byRoot(count);

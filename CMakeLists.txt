@@ -137,6 +137,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPSpatialDataWriter.cpp
   src/BSPTextureConverter.cpp
   src/BSPWaterBodies.cpp
+  src/BSPWaterFragments.cpp
   src/BSPWaterShell.cpp
   src/BSPWaterVolume.cpp
   src/ConversionCommon.cpp
