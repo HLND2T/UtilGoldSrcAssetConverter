@@ -42,6 +42,17 @@ struct BSPWaterBodyShell
     std::vector<BSPWaterBoundaryFace> faces;
 };
 
+//A leaf of another model's tree whose liquid a body's shell borders or overlaps: the entity placing that model (0 for
+//the world), and the leaf.
+struct BSPWaterNeighbor
+{
+    std::uint32_t entity{};
+    std::uint32_t leaf{};
+};
+
+//Sorts the neighbors by entity, then leaf, and keeps each once.
+void SortUniqueWaterNeighbors(std::vector<BSPWaterNeighbor>& neighbors);
+
 //Finds the boundary of every body, shells[i] that of bodies[i], from the fragments of the water's cells:
 //1. A fragment in a cell of the body's liquid is inside the body (FindWaterBodies joined the two cells) and is dropped.
 //2. A fragment in a cell of another liquid is dropped and sets bMixedLiquid on both bodies. The cells decide, not the

@@ -1,8 +1,12 @@
 #include "BSPWaterBodies.h"
 
+#include "ConversionCommon.h"
+
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 namespace GoldSrcAssetConverter
@@ -32,6 +36,76 @@ static std::int32_t ReadSkinContents(const BSPEntity& entity)
     return static_cast<std::int32_t>(value);
 }
 
+//The classes of brush entities that move by themselves, without being triggered: a train without a targetname starts
+//along its path when it spawns, and a platform without one spawns at its bottom and rises when stepped on.
+static const char* const s_SelfMovingClasses[] = {"func_train", "func_tracktrain", "func_rotating", "func_pendulum", "func_plat", "func_platrot"};
+
+//The classes of the doors whose spawn moves a door with SF_DOOR_START_OPEN to its open place: CBaseDoor, CRotDoor and
+//CMomentaryDoor.
+static const char* const s_DoorClasses[] = {"func_door", "func_water", "func_door_rotating", "momentary_door"};
+
+//The doors' SF_DOOR_START_OPEN spawn flag.
+constexpr std::int32_t s_DoorStartOpenFlag = 1;
+
+//Whether the class is one of the classes given.
+template <std::size_t Count>
+static bool IsClassAmong(const std::string& classname, const char* const (&classes)[Count])
+{
+    return std::any_of(std::begin(classes), std::end(classes), [&](const char* szClass) {
+        return classname == szClass;
+    });
+}
+
+//Value of the last pair whose key is the entvars field's name, as EntvarsKeyvalue matches it: ignoring case (stricmp),
+//trailing spaces removed (ED_ParseEntity); null when there is none.
+static const std::string* FindEntvarsValue(const BSPEntity& entity, const char* szField)
+{
+    const std::string* pValue = nullptr;
+
+    for (const auto& pair : entity.keyValues)
+    {
+        std::string_view key = pair.key;
+
+        while (!key.empty() && key.back() == ' ')
+            key.remove_suffix(1);
+
+        if (EqualsIgnoringASCIICase(key, szField))
+            pValue = &pair.value;
+    }
+
+    return pValue;
+}
+
+//The integer an entity's entvars field holds, as EntvarsKeyvalue reads a FIELD_INTEGER key with atoi in the 32-bit
+//engine: the value's leading integer prefix, saturated to the int range; 0 when the entity has no such key or the value
+//has no digits.
+static std::int32_t ReadIntegerField(const BSPEntity& entity, const char* szField)
+{
+    const auto* pValue = FindEntvarsValue(entity, szField);
+
+    if (!pValue)
+        return 0;
+
+    constexpr long long s_MinInt = std::numeric_limits<std::int32_t>::min();
+    constexpr long long s_MaxInt = std::numeric_limits<std::int32_t>::max();
+
+    return static_cast<std::int32_t>(std::clamp(std::strtoll(pValue->c_str(), nullptr, 10), s_MinInt, s_MaxInt));
+}
+
+//Whether the game may move the brush entity from where the map places it: it has a targetname, is a door that starts
+//open, or its class moves by itself.
+static bool MayEntityMove(const BSPEntity& entity, const BSPEntityInfo& info)
+{
+    const auto* pTargetName = FindEntvarsValue(entity, "targetname");
+
+    if (pTargetName && !pTargetName->empty())
+        return true;
+
+    const bool bStartsOpen = IsClassAmong(info.classname, s_DoorClasses) && (ReadIntegerField(entity, "spawnflags") & s_DoorStartOpenFlag) != 0;
+
+    return bStartsOpen || IsClassAmong(info.classname, s_SelfMovingClasses);
+}
+
 std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEntity>& entities, const std::vector<BSPEntityInfo>& infos)
 {
     std::vector<BSPBrushWaterEntity> water;
@@ -49,7 +123,7 @@ std::vector<BSPBrushWaterEntity> FindBrushWaterEntities(const std::vector<BSPEnt
         if (!IsLiquidContents(contents) || !bSubmodel)
             continue;
 
-        water.push_back({static_cast<std::uint32_t>(i), infos[i].modelIndex, contents});
+        water.push_back({static_cast<std::uint32_t>(i), infos[i].modelIndex, contents, MayEntityMove(entities[i], infos[i])});
     }
 
     return water;

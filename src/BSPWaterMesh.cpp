@@ -266,6 +266,9 @@ private:
         if (!CollectFaces(body, faces))
             return false;
 
+        //The part of a Liquid face the top covers stays with it, unpushed.
+        mesh.bLiquidStays = m_bLiquidCovered;
+
         std::vector<BSPWaterMeshPolygon> polygons;
 
         if (!WeldFaces(faces, mesh, polygons) || !InsertEdgeVertices(mesh, polygons))
@@ -448,8 +451,8 @@ private:
 
     //Cuts the convex polygon of the given edge planes, moved outward by inset, out of the piece, adding the parts of
     //the piece beyond it that have area to remainder: beyond each edge, within the edges before it. The remainder holds
-    //their vertices. False when the budget runs out.
-    bool CutPiece(std::vector<Vector3d> piece, const std::vector<BSPWaterPlane>& edges, double inset, std::vector<std::vector<Vector3d>>& remainder)
+    //their vertices; the piece is left as the part within the polygon, not held. False when the budget runs out.
+    bool CutPiece(std::vector<Vector3d>& piece, const std::vector<BSPWaterPlane>& edges, double inset, std::vector<std::vector<Vector3d>>& remainder)
     {
         for (const auto& edge : edges)
         {
@@ -499,7 +502,9 @@ private:
     }
 
     //Adds a face of the shell to faces, without the parts that the top's faces on its BSP plane facing its way cover,
-    //each moved outward by inset. False when the budget runs out.
+    //each moved outward by inset, and notes in m_bLiquidCovered when a part of a Liquid face they cover is wider
+    //(IsPolygonWiderThan) than the weld distance: a top face beside it covers a sliver as wide as the inset and the
+    //rounding. False when the budget runs out.
     bool AddUncoveredParts(const BSPWaterBoundaryFace& face, std::uint32_t source, std::size_t topFaces, double inset, std::vector<BSPWaterMeshFace>& faces)
     {
         std::vector<std::vector<Vector3d>> pieces;
@@ -527,8 +532,16 @@ private:
             {
                 m_Meter.ReleaseVertices(piece.size());
 
-                if (!CutPiece(std::move(piece), edges, inset, remainder))
+                if (!CutPiece(piece, edges, inset, remainder))
                     return false;
+
+                if (face.kind == BSPWaterFaceKind::Liquid && !m_bLiquidCovered)
+                {
+                    if (!m_Meter.SpendWork(piece.size()))
+                        return false;
+
+                    m_bLiquidCovered = IsPolygonWiderThan(piece, m_WeldDistance);
+                }
             }
 
             pieces = std::move(remainder);
@@ -574,8 +587,9 @@ private:
         if (!m_Meter.SpendWork(measured))
             return false;
 
-        m_Tolerance    = GetWaterTolerance(magnitude);
-        m_WeldDistance = BSPWaterWeldTolerances * m_Tolerance;
+        m_Tolerance      = GetWaterTolerance(magnitude);
+        m_WeldDistance   = BSPWaterWeldTolerances * m_Tolerance;
+        m_bLiquidCovered = false;
 
         //An invisible body's top is its air faces, which meet its other faces as the shell has them.
         const auto coveringFaces = m_Surfaces[body].bInvisible ? 0 : topFaces;
@@ -1230,9 +1244,11 @@ private:
     std::unordered_map<BSPWaterGridCell, std::vector<std::uint32_t>, BSPWaterGridCellHash> m_Grid{};
     std::vector<std::uint32_t>                                                             m_AxisOrders[s_Axes]{};
 
-    //The planes of the edges of the body's top faces that cover its shell, made once each (MakeTopEdges).
+    //The planes of the edges of the body's top faces that cover its shell, made once each (MakeTopEdges), and whether
+    //they cover a part of a Liquid face wider than the weld distance.
     std::vector<std::vector<BSPWaterPlane>> m_TopEdges{};
     std::vector<bool>                       m_TopEdgesMade{};
+    bool                                    m_bLiquidCovered{};
 
     //The polygon whose edges take vertices (InsertEdgeVertices): the mark of its corners in m_CornerMarks.
     std::vector<std::uint32_t> m_CornerMarks{};

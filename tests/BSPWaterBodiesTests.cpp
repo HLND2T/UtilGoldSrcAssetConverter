@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace GoldSrcAssetConverter;
@@ -160,6 +161,74 @@ static void TestFindBrushWaterEntities()
         const auto& found = water[waterIndex++];
         Require(found.entity == i && found.model == cases[i].model && found.contents == cases[i].contents, "a water entity keeps its index, model and contents");
     }
+}
+
+//A brush water entity's class and a key it may have, whether the game may move it, and why.
+struct MovingWaterCase
+{
+    const char* szClassname;
+    const char* szKey;
+    const char* szValue;
+    bool        bMoves;
+    const char* szWhy;
+};
+
+//Spawn flags of the cases: SF_DOOR_START_OPEN alone, with SF_DOOR_NO_AUTO_RETURN, and with SF_DOOR_PASSABLE;
+//SF_DOOR_ROTATE_BACKWARDS alone;
+//the high bit alone, which atoi in the 32-bit engine saturates to the int's largest value, setting every other bit;
+//and a value below the int range, which saturates to its least, clearing them.
+constexpr const char* s_StartOpen            = "1";
+constexpr const char* s_StartOpenNoReturn    = "33";
+constexpr const char* s_StartOpenAndPassable = "9";
+constexpr const char* s_BackwardsOnly        = "2";
+constexpr const char* s_HighBitOnly          = "2147483648";
+constexpr const char* s_BelowIntRange        = "-2147483649";
+
+//A brush water entity may move when it has a targetname, is a door that starts open, or moves by itself; other
+//entities stay where the map places them. The keys are entvars fields, which the game matches ignoring case.
+static void TestBrushWaterMoves()
+{
+    const std::vector<MovingWaterCase> cases = {
+        {"func_water", nullptr, nullptr, false, "water without a targetname or flags stays"},
+        {"func_water", "targetname", "flood", true, "a targetname may move the water"},
+        {"func_water", "targetname", "", false, "an empty targetname is none"},
+        {"func_illusionary", "targetname", "pool", true, "a targetname may move any class"},
+        {"func_water", "TargetName", "flood", true, "the targetname's key ignores case"},
+        {"func_water", "spawnflags", s_StartOpen, true, "func_water that starts open moves"},
+        {"func_water", "SpawnFlags ", s_StartOpen, true, "the spawn flags' key ignores case and trailing spaces"},
+        {"func_door", "spawnflags", s_StartOpenNoReturn, true, "a door that starts open moves, whatever other flags it has"},
+        {"func_door_rotating", "spawnflags", s_StartOpenAndPassable, true, "a rotating door that starts open turns"},
+        {"momentary_door", "spawnflags", s_StartOpen, true, "a momentary door that starts open moves"},
+        {"func_door", "spawnflags", s_BackwardsOnly, false, "a door that starts closed stays"},
+        {"func_door", "spawnflags", s_HighBitOnly, true, "a flag value above the int range saturates, starting open"},
+        {"func_door", "spawnflags", s_BelowIntRange, false, "a flag value below the int range saturates, starting closed"},
+        {"func_illusionary", "spawnflags", s_StartOpen, false, "the start open flag means nothing to other classes"},
+        {"func_train", nullptr, nullptr, true, "a train moves by itself"},
+        {"func_tracktrain", nullptr, nullptr, true, "a track train moves by itself"},
+        {"func_rotating", nullptr, nullptr, true, "a rotating entity turns by itself"},
+        {"func_pendulum", nullptr, nullptr, true, "a pendulum swings by itself"},
+        {"func_plat", nullptr, nullptr, true, "a platform spawns at its bottom"},
+        {"func_platrot", nullptr, nullptr, true, "a rotating platform spawns at its bottom"},
+        {"func_wall", nullptr, nullptr, false, "a wall stays"},
+    };
+
+    std::vector<BSPEntity> entities;
+
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        auto entity = MakeEntity(static_cast<std::uint32_t>(i), cases[i].szClassname, "*1", "-3");
+
+        if (cases[i].szKey)
+            entity.keyValues.push_back({cases[i].szKey, cases[i].szValue});
+
+        entities.push_back(std::move(entity));
+    }
+
+    const auto water = FindBrushWaterEntities(entities, InterpretEntities(entities));
+    Require(water.size() == cases.size(), "every case is brush water");
+
+    for (std::size_t i = 0; i < cases.size(); ++i)
+        Require(water[i].bMoves == cases[i].bMoves, cases[i].szWhy);
 }
 
 static void TestFindWaterBodiesAdjacent()
@@ -588,6 +657,7 @@ static void TestFindWaterBodiesCombinedGap()
 int main()
 {
     TestFindBrushWaterEntities();
+    TestBrushWaterMoves();
     TestFindWaterBodiesAdjacent();
     TestFindWaterBodiesSeparate();
     TestFindWaterBodiesEdgeTouch();
