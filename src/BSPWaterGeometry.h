@@ -166,21 +166,28 @@ inline std::array<BSPWaterPlane, BSPBoxPlanes> MakeBoxPlanes(const Vector3d& min
     };
 }
 
-//The area of the planar polygon.
-inline double PolygonArea(const std::vector<Vector3d>& polygon)
+//The winding vector of the planar polygon: its normal on the side its vertices turn counterclockwise around, twice its
+//area long. A fan from the first vertex keeps the cross products small, so their sum does not cancel for polygons far
+//from the origin.
+inline Vector3d GetPolygonWinding(const std::vector<Vector3d>& polygon)
 {
-    if (polygon.size() < BSPMinPolygonVertices)
-        return 0;
+    Vector3d sum{};
 
-    //A fan from the first vertex keeps the cross products small, so their sum does not cancel for polygons far from the
-    //origin.
+    if (polygon.size() < BSPMinPolygonVertices)
+        return sum;
+
     const auto& first = polygon.front();
-    Vector3d    sum{};
 
     for (std::size_t i = 1; i + 1 < polygon.size(); ++i)
         sum = sum + Cross(polygon[i] - first, polygon[i + 1] - first);
 
-    return Length(sum) * 0.5;
+    return sum;
+}
+
+//The area of the planar polygon.
+inline double PolygonArea(const std::vector<Vector3d>& polygon)
+{
+    return Length(GetPolygonWinding(polygon)) * 0.5;
 }
 
 //Half the perimeter of the polygon. For a convex polygon it is between its diameter and pi / 2 times it.
@@ -217,6 +224,36 @@ inline bool IsPolygonOnPlane(const std::vector<Vector3d>& polygon, const BSPWate
     }
 
     return true;
+}
+
+//The planes through the edges of the planar convex polygon, square to it, their fronts toward its inside: a point of
+//its plane is in the polygon when it is in front of every one (distance >= 0, as ClipPolygonByPlane keeps a front).
+//Clipping a polygon of the same plane by all of them keeps its overlap with this one. An edge between repeated vertices
+//has no plane. The polygon must have area (HasPolygonArea), which gives its winding a direction.
+inline std::vector<BSPWaterPlane> MakePolygonEdgePlanes(const std::vector<Vector3d>& polygon)
+{
+    const auto winding = GetPolygonWinding(polygon);
+
+    std::vector<BSPWaterPlane> planes;
+    planes.reserve(polygon.size());
+
+    for (std::size_t i = 0; i < polygon.size(); ++i)
+    {
+        const auto& start = polygon[i];
+        const auto& end   = polygon[(i + 1) % polygon.size()];
+
+        //The inside is on the left of each edge, looking down the winding.
+        const auto   inward = Cross(winding, end - start);
+        const double length = Length(inward);
+
+        if (length <= 0)
+            continue;
+
+        const auto normal = inward * (1.0 / length);
+        planes.push_back(MakeUnitPlane(normal, Dot(normal, start)));
+    }
+
+    return planes;
 }
 
 //A square on the plane, centered on the projection of center onto it and large enough to contain the plane's

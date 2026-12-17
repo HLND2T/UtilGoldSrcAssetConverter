@@ -65,7 +65,7 @@ std::vector<BSPWaterBodyShell> FindWaterBodyShells(const std::vector<BSPWaterBod
             continue;
         }
 
-        shell.faces.push_back({ClassifyFace(hull.leafContents[fragment.leaf]), fragment.outward, fragment.vertices});
+        shell.faces.push_back({ClassifyFace(hull.leafContents[fragment.leaf]), fragment.plane, fragment.outward, fragment.vertices});
     }
 
     return shells;

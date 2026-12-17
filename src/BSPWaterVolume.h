@@ -50,7 +50,9 @@ constexpr std::size_t   BSPMaxWaterHeldVertices = std::size_t{1} << 20;   //vert
 //their half-spaces bound the memory of the cells. The work bounds the time of their faces: clipping a polygon by a
 //plane, testing it against one, or measuring its area costs its vertex count, and comparing two half-spaces of a path
 //costs one. The held vertices bound the memory of the faces: the vertices of the fragments found and of the pieces
-//still to split, at the most at any moment (the shells copy at most the fragments').
+//still to split, at the most at any moment (the shells copy at most the fragments'). Each step spends at most the
+//budget on its own: finding the fragments, and matching the water surfaces, whose held vertices are the pieces of faces
+//still to cover.
 struct BSPWaterBudget
 {
     std::size_t   maxCells{BSPMaxWaterCells};

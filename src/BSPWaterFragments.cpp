@@ -1,8 +1,8 @@
 #include "BSPWaterFragments.h"
 
+#include "BSPWaterBudgetMeter.h"
 #include "BSPWaterGeometry.h"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -20,6 +20,15 @@ static std::uint64_t GetMostPairComparisons(std::uint64_t halfSpaces)
     return s_PairComparisons * (halfSpaces * (halfSpaces - 1) / 2);
 }
 
+//A face of a cell on its way down a subtree: the cell, the BSP plane the face lies on and its normal out of the cell,
+//which every fragment of the face keeps.
+struct BSPWaterCellFace
+{
+    std::uint32_t cell{};
+    std::uint32_t plane{};
+    Vector3d      outward{};
+};
+
 //A piece of a face on its way down a subtree: the polygon, and the child slot it enters, a node's child on one side.
 struct BSPWaterSplitPiece
 {
@@ -33,7 +42,7 @@ class CWaterFragmentFinder
 {
 public:
     CWaterFragmentFinder(const BSPModelWater& water, const BSPPointHull& hull, const BSPWaterBudget& budget) :
-        m_Water(water), m_Hull(hull), m_Budget(budget), m_BoxPlanes(MakeBoxPlanes(water.mins, water.maxs))
+        m_Water(water), m_Hull(hull), m_Meter(budget), m_BoxPlanes(MakeBoxPlanes(water.mins, water.maxs))
     {
         m_Planes.reserve(hull.planes.size());
 
@@ -73,38 +82,15 @@ public:
 
     std::uint64_t GetWork() const
     {
-        return m_Work;
+        return m_Meter.GetWork();
     }
 
     std::size_t GetPeakHeldVertices() const
     {
-        return m_PeakHeldVertices;
+        return m_Meter.GetPeakHeldVertices();
     }
 
 private:
-    //Spends work; false when the work spent exceeds the budget.
-    bool SpendWork(std::uint64_t work)
-    {
-        m_Work += work;
-
-        return m_Work <= m_Budget.maxWork;
-    }
-
-    //Holds the vertices of a fragment or of a piece still to split; false when the vertices held exceed the budget.
-    bool HoldVertices(std::size_t count)
-    {
-        m_HeldVertices += count;
-        m_PeakHeldVertices = std::max(m_PeakHeldVertices, m_HeldVertices);
-
-        return m_HeldVertices <= m_Budget.maxHeldVertices;
-    }
-
-    //Releases the vertices of a piece taken up to split.
-    void ReleaseVertices(std::size_t count)
-    {
-        m_HeldVertices -= count;
-    }
-
     //The unit normal of the half-space's kept side: a point x is kept where dot(normal, x) - GetKeptOffset is not
     //negative.
     Vector3d GetKeptNormal(const BSPCellHalfSpace& halfSpace) const
@@ -188,7 +174,7 @@ private:
 
         for (const auto& boxPlane : m_BoxPlanes)
         {
-            if (!SpendWork(face.size()))
+            if (!m_Meter.SpendWork(face.size()))
                 return false;
 
             ClipPolygonByPlane(face, boxPlane, true);
@@ -201,7 +187,7 @@ private:
             if (bOwnPlane)
                 continue;
 
-            if (!SpendWork(face.size()))
+            if (!m_Meter.SpendWork(face.size()))
                 return false;
 
             ClipPolygonByPlane(face, m_Planes[path[j].plane], path[j].bFront);
@@ -219,7 +205,7 @@ private:
     {
         const auto& cell = m_Water.cells[cellIndex];
 
-        if (!SpendWork(GetMostPairComparisons(cell.halfSpaces.size())))
+        if (!m_Meter.SpendWork(GetMostPairComparisons(cell.halfSpaces.size())))
             return false;
 
         if (IsCellEmpty(cell))
@@ -249,13 +235,15 @@ private:
 
         std::vector<Vector3d> face;
 
-        if (!MakeCellFace(cell, i, face) || !SpendWork(face.size()))
+        if (!MakeCellFace(cell, i, face) || !m_Meter.SpendWork(face.size()))
             return false;
 
         if (!HasPolygonArea(face))
             return true;
 
-        return SplitFace(cellIndex, GetKeptNormal(halfSpace) * -1.0, {std::move(face), node, GetHalfSpaceSibling(halfSpace)});
+        const BSPWaterCellFace cellFace{cellIndex, halfSpace.plane, GetKeptNormal(halfSpace) * -1.0};
+
+        return SplitFace(cellFace, {std::move(face), node, GetHalfSpaceSibling(halfSpace)});
     }
 
     //Holds a piece of a split and pushes it on the stack, or drops it when it has too few vertices for area. False when
@@ -265,7 +253,7 @@ private:
         if (piece.polygon.size() < BSPMinPolygonVertices)
             return true;
 
-        if (!HoldVertices(piece.polygon.size()))
+        if (!m_Meter.HoldVertices(piece.polygon.size()))
             return false;
 
         stack.push_back(std::move(piece));
@@ -273,11 +261,11 @@ private:
         return true;
     }
 
-    //Keeps a piece that reached the leaf child names as a fragment of the cell's face, when it has area. False when the
+    //Keeps a piece of the cell's face that reached the leaf child names as a fragment, when it has area. False when the
     //budget runs out.
-    bool AddFragment(std::uint32_t cellIndex, const Vector3d& outward, BSPWaterSplitPiece piece, std::int32_t child)
+    bool AddFragment(const BSPWaterCellFace& cellFace, BSPWaterSplitPiece piece, std::int32_t child)
     {
-        if (!SpendWork(piece.polygon.size()))
+        if (!m_Meter.SpendWork(piece.polygon.size()))
             return false;
 
         const bool bHasArea = HasPolygonArea(piece.polygon);
@@ -285,22 +273,22 @@ private:
         if (!bHasArea)
             return true;
 
-        if (!HoldVertices(piece.polygon.size()))
+        if (!m_Meter.HoldVertices(piece.polygon.size()))
             return false;
 
         const auto leaf      = static_cast<std::uint32_t>(GetBSPChildLeaf(child));
         const auto otherCell = m_SlotCells[piece.node * BSPNodeChildren + piece.side];
 
-        m_Fragments.push_back({cellIndex, otherCell, leaf, outward, std::move(piece.polygon)});
+        m_Fragments.push_back({cellFace.cell, otherCell, leaf, cellFace.plane, cellFace.outward, std::move(piece.polygon)});
 
         return true;
     }
 
-    //Pushes a face of the cell down the subtree its first piece enters, into a fragment per leaf it reaches. A piece
-    //that lies on a node's plane (a plane a malformed tree repeats below the face's own, or one nearly parallel to it)
-    //goes to the side across the face, where the region it bounds is, rather than being clipped by the noise of the
-    //plane's distance. False when the budget runs out.
-    bool SplitFace(std::uint32_t cellIndex, const Vector3d& outward, BSPWaterSplitPiece first)
+    //Pushes a face of a cell down the subtree its first piece enters, into a fragment per leaf it reaches. A piece that
+    //lies on a node's plane (a plane a malformed tree repeats below the face's own, or one nearly parallel to it) goes
+    //to the side across the face, where the region it bounds is, rather than being clipped by the noise of the plane's
+    //distance. False when the budget runs out.
+    bool SplitFace(const BSPWaterCellFace& cellFace, BSPWaterSplitPiece first)
     {
         std::vector<BSPWaterSplitPiece> stack;
 
@@ -311,13 +299,13 @@ private:
         {
             auto piece = std::move(stack.back());
             stack.pop_back();
-            ReleaseVertices(piece.polygon.size());
+            m_Meter.ReleaseVertices(piece.polygon.size());
 
             const auto child = m_Hull.nodes[piece.node].children[piece.side];
 
             if (child < 0)
             {
-                if (!AddFragment(cellIndex, outward, std::move(piece), child))
+                if (!AddFragment(cellFace, std::move(piece), child))
                     return false;
 
                 continue;
@@ -326,12 +314,12 @@ private:
             const auto  node  = static_cast<std::uint32_t>(child);
             const auto& plane = m_Planes[m_Hull.nodes[node].plane];
 
-            if (!SpendWork(piece.polygon.size()))
+            if (!m_Meter.SpendWork(piece.polygon.size()))
                 return false;
 
             if (IsPolygonOnPlane(piece.polygon, plane))
             {
-                const auto side = Dot(plane.normal, outward) >= 0 ? BSPFrontChild : BSPBackChild;
+                const auto side = Dot(plane.normal, cellFace.outward) >= 0 ? BSPFrontChild : BSPBackChild;
 
                 if (!PushPiece(stack, {std::move(piece.polygon), node, side}))
                     return false;
@@ -340,7 +328,7 @@ private:
             }
 
             //One clip for each side.
-            if (!SpendWork(BSPNodeChildren * piece.polygon.size()))
+            if (!m_Meter.SpendWork(BSPNodeChildren * piece.polygon.size()))
                 return false;
 
             auto front = piece.polygon;
@@ -358,16 +346,13 @@ private:
 
     const BSPModelWater&                          m_Water;
     const BSPPointHull&                           m_Hull;
-    const BSPWaterBudget&                         m_Budget;
+    CWaterBudgetMeter                             m_Meter;
     const std::array<BSPWaterPlane, BSPBoxPlanes> m_BoxPlanes;
 
     std::vector<BSPWaterPlane>    m_Planes{};
     std::vector<std::uint32_t>    m_SlotCells{};
     Vector3d                      m_Center{};
     double                        m_Radius{};
-    std::uint64_t                 m_Work{};
-    std::size_t                   m_HeldVertices{};
-    std::size_t                   m_PeakHeldVertices{};
     std::vector<BSPWaterFragment> m_Fragments{};
 };
 

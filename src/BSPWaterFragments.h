@@ -26,6 +26,7 @@ struct BSPWaterFragment
     std::uint32_t         cell{};      //the cell whose face it is, an index into BSPModelWater::cells
     std::uint32_t         otherCell{}; //the cell across it, or BSPNoWaterCell
     std::uint32_t         leaf{};      //the leaf across it
+    std::uint32_t         plane{};     //the BSP plane it lies on, an index into the hull's planes
     Vector3d              outward{};   //the unit normal of its plane that points out of the cell
     std::vector<Vector3d> vertices{};
 };

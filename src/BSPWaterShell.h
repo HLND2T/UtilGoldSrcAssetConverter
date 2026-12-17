@@ -27,6 +27,7 @@ enum class BSPWaterFaceKind : std::uint32_t
 struct BSPWaterBoundaryFace
 {
     BSPWaterFaceKind      kind{};
+    std::uint32_t         plane{};   //the BSP plane it lies on, an index into the hull's planes
     Vector3d              outward{}; //the unit normal of its plane that points out of the body
     std::vector<Vector3d> vertices{};
 };
