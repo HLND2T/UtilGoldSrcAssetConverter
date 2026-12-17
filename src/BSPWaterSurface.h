@@ -50,16 +50,21 @@ struct BSPWaterSurfaceFace
 };
 
 //The water surface of one body: the turbulent faces that lie on its air faces, and how they fail to match them. It
-//matches when neither flag is set; a body that does not match keeps thin walls.
+//matches when neither failure flag is set; a body that does not match keeps thin walls.
 //- bUncovered: part of an air face wider than the tolerance (MatchWaterSurfaces) has no turbulent face over it that the
 //  body takes facing out of it. A face that faces into the body does not cover it: the volume needs the face seen from
 //  the air.
-//- bOverhanging: a turbulent face on the body's air faces reaches past them by more than the tolerance, onto air faces
-//  of another body or off the water, or lies on them facing out in one place and into the body in another.
+//- bOverhanging: a turbulent face on the body's air faces reaches past its faces on their plane that face the same way
+//  by more than the tolerance, onto air faces of another body or off the water, or lies on them facing out in one place
+//  and into the body in another.
+//bInvisible, which sets neither, is true when the model has no turbulent faces: the engine draws none of its water, as
+//for a func_water without a water texture. The body matches without a surface, and the volume takes none of its faces
+//for a top.
 struct BSPWaterBodySurface
 {
     bool                             bUncovered{};
     bool                             bOverhanging{};
+    bool                             bInvisible{};
     std::vector<BSPWaterSurfaceFace> faces{}; //in the order of the turbulent faces
 };
 
@@ -75,21 +80,27 @@ struct BSPWaterSurfaces
 };
 
 //Matches the model's turbulent faces with the air faces of its bodies' shells, on each BSP plane within the plane's
-//tolerance: BSPWaterVertexRounding, or BSPWaterRoundingPerUnit of the largest coordinate of the air faces and the
+//tolerance: BSPWaterVertexRounding, or BSPWaterRoundingPerUnit of the largest coordinate of the bodies' faces and the
 //turbulent faces on the plane when that is more. A polygon's part wider than the tolerance is its inner polygon, what
 //is left inside its edges moved inward by half the tolerance; a polygon covers what its edges moved outward by half
-//the tolerance enclose. A gap or an overhang then counts when it is wider than the tolerance, however the faces beside
-//it split it.
+//the tolerance enclose. A gap or an overhang then counts when it is wider than the tolerance, however the turbulent
+//faces beside it split it. Each air face is compared on its own, though: where the BSP or PlaceWaterBodyShells splits
+//an air face and leaves a piece no wider than the tolerance, a gap across the split up to twice the tolerance wide can
+//go unnoticed.
 //- A turbulent face lies on an air face when the two share a BSP plane and their inner polygons overlap. It faces out
 //  of the body when its normal points along the air face's outward one. A turbulent face on no air face, such as a
 //  "laser" face, a face on water a body does not cover or a face no wider than the tolerance, is in no body's surface.
 //- A body takes the turbulent faces that lie on its air faces. An air face is covered when nothing is left of its inner
-//  polygon after the faces its body takes on its plane that face out of it are cut away.
-//- A turbulent face on one body reaches past it when something is left of its inner polygon after the body's air faces
-//  on its plane are cut away.
+//  polygon after the faces its body takes on its plane that face out of it are cut away. Faces of other kinds, such as
+//  those PlaceWaterBodyShells finds buried in the world's walls or against other water, need no cover.
+//- A turbulent face on one body reaches past it when something is left of its inner polygon after the body's faces on
+//  its plane, of every kind, that face the way of the air faces it lies on are cut away: a brush entity's face, which
+//  the compile tools do not clip by the world's brushes, may reach into the wall that buries part of its side.
+//A model without turbulent faces has invisible bodies (BSPWaterBodySurface::bInvisible), and nothing is matched.
 //Matching by plane index trusts the compile tools, which put a face on its node's plane: a turbulent face on a plane
 //that only duplicates the node's matches nothing, and the body is left uncovered. shells must be FindWaterBodyShells of
-//the model's water, and turbulentFaces the turbulent faces of the same model, in its coordinates.
+//the model's water, or PlaceWaterBodyShells of them, and turbulentFaces the turbulent faces of the same model, in its
+//coordinates.
 BSPWaterSurfaces MatchWaterSurfaces(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 

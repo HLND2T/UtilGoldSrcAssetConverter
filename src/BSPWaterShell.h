@@ -15,12 +15,14 @@
 //The boundary of a connected water body: the faces of its cells that border something other than the body itself.
 namespace GoldSrcAssetConverter
 {
-//What a boundary face borders.
+//What a boundary face borders. FindWaterBodyShells finds the first three in the model's own tree; PlaceWaterBodyShells
+//finds what other models put outside its air faces.
 enum class BSPWaterFaceKind : std::uint32_t
 {
     Air,   //CONTENTS_EMPTY: the water surface
     Solid, //CONTENTS_SOLID and every other non-liquid: an invisible shell face
-    Sky    //CONTENTS_SKY: an invisible shell face
+    Sky,   //CONTENTS_SKY: an invisible shell face
+    Liquid //another model's liquid: a boundary between two volumes, without a surface
 };
 
 //A fragment of a water body's boundary: a convex polygon on one BSP plane.

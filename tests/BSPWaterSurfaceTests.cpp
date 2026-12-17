@@ -606,8 +606,9 @@ static void TestUncoveredSurface()
     Require(mirror.surfaces.bodies.front().bUncovered, "the mirror alone does not cover the surface");
     Require(HasFaces(mirror.surfaces.bodies.front(), {{s_SecondFace, false}}), "the mirror is still on the surface");
 
-    const auto none = MatchWorldSurfaces(MakePoolHull(), {});
-    Require(none.surfaces.bodies.front().bUncovered && none.surfaces.bodies.front().faces.empty(), "a surface without faces is uncovered");
+    const auto  none    = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent, s_OtherPlane)});
+    const auto& without = none.surfaces.bodies.front();
+    Require(without.bUncovered && without.faces.empty() && !without.bInvisible, "a surface without faces is uncovered when its model has faces elsewhere");
 
     const auto duplicate = MatchWorldSurfaces(MakePoolHull(), {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent, s_DuplicatePlane)});
     Require(duplicate.surfaces.bodies.front().bUncovered && duplicate.surfaces.bodies.front().faces.empty(), "a face on a duplicate of the surface's plane matches nothing");
@@ -940,6 +941,57 @@ static void TestBrushWaterSurface()
     Require(open.surfaces.bodies.front().bUncovered, "a side without a turbulent face is uncovered");
 }
 
+//A model without turbulent faces is invisible water: its bodies match without a surface, though nothing covers their
+//air faces, and matching spends nothing. A model with turbulent faces elsewhere is not (TestUncoveredSurface).
+static void TestInvisibleWater()
+{
+    const auto  invisible = MatchWorldSurfaces(MakePoolHull(), {});
+    const auto& surface   = invisible.surfaces.bodies.front();
+    Require(surface.bInvisible && IsMatched(surface) && surface.faces.empty(), "a model without turbulent faces has invisible bodies");
+    Require(invisible.surfaces.work == 0 && invisible.surfaces.peakHeldVertices == 0, "matching a model without turbulent faces spends nothing");
+}
+
+//A body's faces of other kinds on the plane of its air face, such as the part of a brush entity's side a wall buries,
+//need no cover, and a face on the body may reach over them without overhanging it; a face only over them lies on no air
+//face. A face over another body's faces of other kinds reaches past its own body, as does a face over the body's faces
+//that face the other way, which bound it on the other side of the plane.
+static void TestFacesOfOtherKinds()
+{
+    const auto air      = MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, s_ModelExtent);
+    const auto buried   = MakeSurfaceRectangle(0, s_ModelExtent, -s_ModelExtent, s_ModelExtent);
+    const auto overAir  = MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, 0);
+    const auto overBoth = MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent);
+    const auto overKind = MakeSurfaceFace(s_FirstFace, true, 0, s_ModelExtent);
+
+    for (const auto kind : {BSPWaterFaceKind::Solid, BSPWaterFaceKind::Sky, BSPWaterFaceKind::Liquid})
+    {
+        const BSPWaterBoundaryFace buriedFace{kind, s_SurfacePlane, {0, 0, 1}, buried};
+
+        auto shell = MakeSurfaceShell({air});
+        shell.faces.push_back(buriedFace);
+
+        Require(IsMatched(MatchShells({shell}, {overAir}).front()), "a body's face of another kind needs no cover");
+
+        const auto both = MatchShells({shell}, {overBoth}).front();
+        Require(IsMatched(both) && HasFaces(both, {{s_FirstFace, true}}), "a face over the air face and the body's face of another kind matches");
+
+        const auto onKind = MatchShells({shell}, {overKind}).front();
+        Require(onKind.bUncovered && onKind.faces.empty(), "a face only over the body's face of another kind lies on no air face");
+
+        BSPWaterBodyShell other;
+        other.faces.push_back(buriedFace);
+
+        const auto bodies = MatchShells({MakeSurfaceShell({air}), other}, {overBoth});
+        Require(bodies.front().bOverhanging && bodies.back().faces.empty(), "a face over another body's face of another kind overhangs its own");
+
+        const BSPWaterBoundaryFace underFace{kind, s_SurfacePlane, {0, 0, -1}, buried};
+
+        auto facingDown = MakeSurfaceShell({air});
+        facingDown.faces.push_back(underFace);
+        Require(MatchShells({facingDown}, {overBoth}).front().bOverhanging, "a face over the body's face of another kind that faces the other way overhangs it");
+    }
+}
+
 //How often the matching clips a piece it cuts by an edge: once for each side.
 constexpr std::uint64_t s_TestClipsPerEdge = 2;
 
@@ -1031,6 +1083,8 @@ int main()
     TestRoundedVertexSurface();
     TestFaceWithoutArea();
     TestBrushWaterSurface();
+    TestInvisibleWater();
+    TestFacesOfOtherKinds();
     TestSurfaceWork();
     TestSurfaceBudget();
 
