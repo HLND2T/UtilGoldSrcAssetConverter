@@ -217,6 +217,17 @@ inline bool HasPolygonArea(const std::vector<Vector3d>& polygon)
     return IsPolygonWiderThan(polygon, BSPWaterLengthEpsilon);
 }
 
+//The largest absolute coordinate of the polygon's vertices.
+inline double GetPolygonMagnitude(const std::vector<Vector3d>& polygon)
+{
+    double magnitude = 0;
+
+    for (const auto& vertex : polygon)
+        magnitude = std::max({magnitude, std::fabs(vertex.x), std::fabs(vertex.y), std::fabs(vertex.z)});
+
+    return magnitude;
+}
+
 //Whether every vertex of the polygon lies within BSPWaterLengthEpsilon of the plane. No polygon lies on a plane without
 //a normal, which is no surface.
 inline bool IsPolygonOnPlane(const std::vector<Vector3d>& polygon, const BSPWaterPlane& plane)
@@ -287,22 +298,28 @@ inline BSPWaterPlane MovePlane(const BSPWaterPlane& plane, double distance)
     return moved;
 }
 
+//A unit vector perpendicular to the unit vector n, from the X axis, or the Y axis when n is near X, so the cross
+//product never degenerates.
+inline Vector3d MakePerpendicularUnit(const Vector3d& n)
+{
+    //The coordinate of n along X at or above which the basis is taken from the Y axis instead.
+    constexpr double s_BasisAxisThreshold = 0.9;
+
+    const Vector3d u = std::fabs(n.x) < s_BasisAxisThreshold ? Cross(n, {1, 0, 0}) : Cross(n, {0, 1, 0});
+
+    return u * (1.0 / Length(u));
+}
+
 //A square on the plane, centered on the projection of center onto it and large enough to contain the plane's
 //cross-section of the box [mins, maxs]: every box point is within half the box diagonal of center, and projecting onto
 //the plane does not increase that distance, so a square of the full diagonal contains it. The plane's normal must have
 //unit length.
 inline std::vector<Vector3d> MakePlaneSquare(const BSPWaterPlane& plane, const Vector3d& center, const Vector3d& mins, const Vector3d& maxs)
 {
-    //The coordinate of the plane normal at or above which the basis is chosen from the Y axis instead of the X axis, so
-    //the cross product never degenerates.
-    constexpr double s_BasisAxisThreshold = 0.9;
-
     const auto&    n      = plane.normal;
     const Vector3d origin = center + n * (plane.dist - Dot(n, center));
-
-    Vector3d u       = std::fabs(n.x) < s_BasisAxisThreshold ? Cross(n, {1, 0, 0}) : Cross(n, {0, 1, 0});
-    u                = u * (1.0 / Length(u));
-    const Vector3d v = Cross(n, u);
+    const Vector3d u      = MakePerpendicularUnit(n);
+    const Vector3d v      = Cross(n, u);
 
     const double radius = Length(maxs - mins);
 

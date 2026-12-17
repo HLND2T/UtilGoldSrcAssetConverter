@@ -9,6 +9,7 @@
 #    include "BSPWaterVolume.h"
 #    include "Vector3d.h"
 
+#    include <algorithm>
 #    include <cstddef>
 #    include <cstdint>
 #    include <vector>
@@ -29,6 +30,13 @@ constexpr double BSPWaterVertexRounding = 1.0 / 64;
 //coordinates and its plane's normal and distance add their roundings up. It exceeds BSPWaterVertexRounding past 65536
 //units.
 constexpr double BSPWaterRoundingPerUnit = 1.0 / (1 << 22);
+
+//How far apart two of a map's faces can be where they meet, when their largest coordinate is magnitude:
+//BSPWaterVertexRounding, or BSPWaterRoundingPerUnit of magnitude when that is more.
+inline double GetWaterTolerance(double magnitude)
+{
+    return std::max(BSPWaterVertexRounding, magnitude * BSPWaterRoundingPerUnit);
+}
 
 //A face the engine draws as turbulence (its texture's name starts with '!', "laser" or "water"), as the matching takes
 //it: the BSP plane it lies on, the side of that plane it faces and its polygon.

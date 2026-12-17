@@ -77,22 +77,10 @@ struct BSPWaterBodyPlaneFaces
 //A body's faces by their BSP planes.
 using BSPWaterBodyPlanes = std::unordered_map<std::uint32_t, BSPWaterBodyPlaneFaces>;
 
-//The largest absolute coordinate of the polygon's vertices.
-static double GetPolygonMagnitude(const std::vector<Vector3d>& polygon)
-{
-    double magnitude = 0;
-
-    for (const auto& vertex : polygon)
-        magnitude = std::max({magnitude, std::fabs(vertex.x), std::fabs(vertex.y), std::fabs(vertex.z)});
-
-    return magnitude;
-}
-
-//The tolerance of the faces on a plane: BSPWaterVertexRounding, or BSPWaterRoundingPerUnit of their largest coordinate
-//when that is more.
+//The tolerance of the faces on a plane (GetWaterTolerance of their largest coordinate).
 static BSPWaterPlaneTolerance MakePlaneTolerance(const BSPWaterPlaneFaces& planeFaces)
 {
-    const double tolerance = std::max(BSPWaterVertexRounding, planeFaces.magnitude * BSPWaterRoundingPerUnit);
+    const double tolerance = GetWaterTolerance(planeFaces.magnitude);
 
     return {tolerance / 2, tolerance * s_NoiseWidthPerTolerance};
 }
