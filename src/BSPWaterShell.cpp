@@ -1,6 +1,7 @@
 #include "BSPWaterShell.h"
 
 #include <limits>
+#include <utility>
 
 namespace GoldSrcAssetConverter
 {
@@ -65,7 +66,8 @@ std::vector<BSPWaterBodyShell> FindWaterBodyShells(const std::vector<BSPWaterBod
             continue;
         }
 
-        shell.faces.push_back({ClassifyFace(hull.leafContents[fragment.leaf]), fragment.outward, fragment.vertices});
+        BSPWaterBoundaryFace face{ClassifyFace(hull.leafContents[fragment.leaf]), fragment.plane, fragment.outward, fragment.vertices};
+        shell.faces.push_back(std::move(face));
     }
 
     return shells;
