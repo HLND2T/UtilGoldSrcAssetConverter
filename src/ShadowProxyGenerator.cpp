@@ -300,7 +300,9 @@ private:
     void             ReportPolygon(const ShadowCasterGroup& group, const CasterPolygon& polygon);
     nlohmann::json   MakePolygonEntry(const ShadowCasterGroup& group, const CasterPolygon& polygon) const;
     nlohmann::json   MakeHullCheck() const;
+    bool             IsValidMaterial(int material) const;
     bool             IsDoubleSided(int material) const;
+    bool             IsOrientedBoundary(int material) const;
     bool             AddMaterials(const ShadowCasterSet& casters, tinygltf::Model& proxy, std::string& error);
     int              AddMeshNode(const std::string& name, const ProxyMeshTriangles& triangles, CGLTFDocumentBuilder& document);
 
@@ -316,9 +318,37 @@ private:
     std::map<int, int> m_Materials;
 };
 
+//Whether the material bounds a volume: it has KHR_materials_volume with a thicknessFactor over 0. At 0, the extension's
+//default, the material is thin-walled.
+static bool IsVolumeBoundary(const tinygltf::Material& material)
+{
+    const auto found = material.extensions.find(VolumeExtension);
+
+    if (found == material.extensions.end())
+        return false;
+
+    const auto& thickness = found->second.Get("thicknessFactor");
+
+    return thickness.IsNumber() && thickness.GetNumberAsDouble() > 0;
+}
+
+bool CShadowProxyBuilder::IsValidMaterial(int material) const
+{
+    return material >= 0 && static_cast<std::size_t>(material) < m_World.materials.size();
+}
+
 bool CShadowProxyBuilder::IsDoubleSided(int material) const
 {
-    return material >= 0 && static_cast<std::size_t>(material) < m_World.materials.size() && m_World.materials[material].doubleSided;
+    return IsValidMaterial(material) && m_World.materials[material].doubleSided;
+}
+
+//Whether a bounding face of the material has space only in front of it: it is not double-sided, and it is no water
+//volume's boundary (IsVolumeBoundary), which faces out of its medium with space, the water, behind it too.
+bool CShadowProxyBuilder::IsOrientedBoundary(int material) const
+{
+    const bool bVolume = IsValidMaterial(material) && IsVolumeBoundary(m_World.materials[material]);
+
+    return !IsDoubleSided(material) && !bVolume;
 }
 
 void CShadowProxyBuilder::AddPolygonTriangle(const ShadowGroupPrimitive& primitive, std::size_t triangle, std::uint32_t polygon, GroupGeometry& geometry)
@@ -386,7 +416,7 @@ void CShadowProxyBuilder::ReadGroup(const ShadowCasterGroup& group, GroupGeometr
         if (primitive.role == ShadowPrimitiveRole::Masked)
             ++m_Report.maskedPrimitives;
 
-        const bool bOriented = primitive.role == ShadowPrimitiveRole::Stopper && !IsDoubleSided(primitive.material);
+        const bool bOriented = primitive.role == ShadowPrimitiveRole::Stopper && IsOrientedBoundary(primitive.material);
 
         for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
         {
@@ -869,8 +899,8 @@ static void IndexCorners(const std::vector<Vector3d>& corners, const std::vector
 
     for (std::size_t i = 0; i < corners.size(); ++i)
     {
-        const GoldSrcRender::Vector3 position{static_cast<float>(corners[i].x), static_cast<float>(corners[i].y), static_cast<float>(corners[i].z)};
-        const auto                   texcoord = pTexcoords ? (*pTexcoords)[i] : GoldSrcRender::Vector2{};
+        const auto position = ToVector3(corners[i]);
+        const auto texcoord = pTexcoords ? (*pTexcoords)[i] : GoldSrcRender::Vector2{};
 
         const std::array<std::uint32_t, s_KeyComponents> key{GetBits(position.x), GetBits(position.y), GetBits(position.z), GetBits(texcoord.x), GetBits(texcoord.y)};
 

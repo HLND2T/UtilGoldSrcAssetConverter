@@ -127,10 +127,11 @@ struct BSPConversionOptions
     float waterIOR{1.333f};
     float waterRoughness{0.02f};
 
-    //Volume attributes for the closed water shells generated from the BSP contents. bExportWaterVolumes enables them:
-    //the converter finds the volumes, reports the water that stays thin (WaterVolumeDegraded) and counts both in the
-    //statistics, but does not export them yet, so the attributes change no geometry, material or light, only the cache
-    //key (which area-lights.json records).
+    //Volume attributes for the closed water volumes generated from the BSP contents. bExportWaterVolumes enables them:
+    //the converter finds the volumes and exports each as a surface and a shell with a material of its own
+    //(KHR_materials_volume), reports the water that stays thin (WaterVolumeDegraded) and counts both in the statistics.
+    //A zero waterTransmissionFactor exports no volumes. The attenuation applies to water; slime and lava absorb nothing
+    //yet.
     //waterAttenuationColor is the Beer-Lambert attenuation color, every component finite and in (0, 1]: white absorbs
     //nothing, and a zero component, which would absorb that channel entirely, is rejected.
     //waterAttenuationDistance is its distance in GoldSrc units, finite and above 0.

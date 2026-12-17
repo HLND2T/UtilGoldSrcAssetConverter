@@ -1,9 +1,13 @@
 # `extras.goldsrc` schema
 
-Version 6 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 7 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 7 added the water volumes: `waterVolumes` of `models[]` (see "`models[].waterVolumes[]`"), `waterVolume`
+and `waterVolumeShell` of their primitives (see "Primitive extras") and `waterVolume` of their materials (see "Material
+extras").
 
 Version 6 added `liquidTexture` to the materials of transmissive liquids, whose base colour is white (see "Material
 extras").
@@ -33,7 +37,7 @@ General rules:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `6` |
+| `schemaVersion` | integer | `7` |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
 | `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
@@ -65,9 +69,30 @@ General rules:
 | `degenerateFaces` | integer[] | faces with no area: fewer than 3 edges, or (ConverterVersion 22) collinear corners; omitted when empty |
 | `unexportedFaces` | integer[] | faces that are neither drawn, water nor sky; omitted when empty |
 | `omittedSkyFaces` | integer[] | sky faces left out by `bPreserveSkyGeometry = false`; omitted when empty |
+| `waterVolumes` | object[] | the water volumes with bodies in the model, in `id` order (see below); omitted when empty |
 
-Every face of the model's range is in exactly one of: a face record of one of its meshes, `degenerateFaces`,
-`unexportedFaces`, `omittedSkyFaces`.
+With `bPreserveSurfaceMetadata`, every face of the model's range is in exactly one of: a face record of one of its
+meshes, `degenerateFaces`, `unexportedFaces`, `omittedSkyFaces`, the `omittedFaces` of one of its `waterVolumes`.
+Without it the primitives have no face records, and the lists alone account for the faces left out.
+
+### `models[].waterVolumes[]`
+
+The part of a water volume in the model (see "Water volumes" in [BSPConversion.md](BSPConversion.md)): a group of
+connected bodies of one liquid, which may have bodies in several models (a pool and a `func_water` in it), drawn with
+one material. Coordinates are the model's: a brush entity's volume moves with its node. An entity that may move has
+no volume.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | integer | the volume, the same in every model with bodies of it; the asset's volumes are numbered 0 to their count minus 1, within the asset, not across conversions |
+| `contents` | integer | the bodies' liquid contents: `-3` water (water currents included), `-4` slime, `-5` lava |
+| `liquidType` | string | `"water"`, `"slime"` or `"lava"` by `contents` |
+| `material` | integer | the glTF material of the volume's surface and shell |
+| `surfacePrimitive` | integer | the primitive of the model's water mesh holding the bodies' surface: the triangles on their water faces, with the faces' records and texture coordinates; `-1` when the bodies have none here |
+| `shellPrimitive` | integer | the primitive of the model's water mesh holding the rest of the bodies' boundary, pushed behind the solid (`waterVolumeShell`); `-1` when water faces cover all of it |
+| `mins`, `maxs` | vector | the bounds of the bodies' surface and shell |
+| `omittedFaces` | integer[] | water faces the volume replaces that no face record holds: those of the bodies' surfaces facing into the water, which the compile tools mirror and the volume's surface serves, and those on no surface that lie on the bodies' boundary with solid, sky or other water, such as a `func_water`'s sides against a wall |
+| `cells` | object[] | the bodies' convex cells: `leaf`, the hull 0 leaf, and `planes`, `[x, y, z, dist]` of each plane of the leaf's BSP path with its unit normal facing out of the cell; a point within the model's bounds lies in the cell when it is not in front of any plane (`dot(normal, point) <= dist`) and in the volume when it lies in one of its cells |
 
 ### `lightmaps`
 
@@ -149,7 +174,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `6` |
+| `schemaVersion` | integer | `7` |
 | `entityIndex` | integer | the entity's index in the lump: its stable identity (node names are not) |
 | `renderFlags` | integer | rendering ownership bits; `STATIC_PROP = 0x1` makes this inline entity subtree package-owned, independent of runtime entities; zero or absent keeps runtime ownership |
 | `classname` | string | the `classname` value (last occurrence), `""` when absent |
@@ -186,7 +211,7 @@ converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `6` |
+| `schemaVersion` | integer | `7` |
 | `lightStyle` | integer | the entity's `style` as `atoi` reads it, 0 to 255; `0` when absent or out of range |
 | `targetname` | string | the entity's `targetname`, when it has a non-empty one |
 | `angularSize` | number | directional light children only: full sun angular diameter in degrees, finite in `[0, 180]`; default `2`, configurable through `environmentLightAngularSizeDegrees` / `--environment-light-angular-size`. Zero requests the hard-shadow limit |
@@ -206,10 +231,12 @@ Assets converted before schema 4 have no value; consumers retain their previous 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `6` |
+| `schemaVersion` | integer | `7` |
 | `bspModelIndex` | integer | the model the primitive belongs to |
 | `geometryKind` | string | `"surface"`, `"sky"` or `"water"` |
 | `faceCount` | integer | number of faces in the primitive |
+| `waterVolume` | integer | the `id` of the water volume whose surface or shell the primitive holds; absent otherwise |
+| `waterVolumeShell` | boolean | `true` for a water volume's shell, which has no faces; absent otherwise |
 | `faces` | array[] | one record per face in file order, columns named by the asset's `faceRecordFields`; omitted without `bPreserveSurfaceMetadata` |
 
 Face record columns:
@@ -230,7 +257,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `6` |
+| `schemaVersion` | integer | `7` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -239,7 +266,8 @@ Face record columns:
 | `surfaceType` | string | `"regular"`, `"sky"` or `"water"`; `"skybox"` for the `Sky_Box` faces (see below) |
 | `isGoldSrcSky` | boolean | sky material: the runtime draws the sky box there (the material is a placeholder colour) |
 | `placeholder` | boolean | the base colour is a placeholder, not the texture (sky) |
-| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the compilers' name convention (`!lava`, `*slime`, …) |
+| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the compilers' name convention (`!lava`, `*slime`, …); a water volume's by its bodies' contents |
+| `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture |
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
 | `lightmapped` | boolean | the faces have a lightmap (`TEXCOORD_1`) |

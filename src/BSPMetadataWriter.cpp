@@ -304,6 +304,12 @@ nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint3
     extras["geometryKind"]  = GetGeometryKindName(kind);
     extras["faceCount"]     = primitive.faces.size();
 
+    if (primitive.waterVolume != BSPNoWaterVolume)
+        extras["waterVolume"] = primitive.waterVolume;
+
+    if (primitive.bWaterVolumeShell)
+        extras["waterVolumeShell"] = true;
+
     if (!source.pRequest->options.bPreserveSurfaceMetadata)
         return extras;
 

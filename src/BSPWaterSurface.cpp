@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <unordered_map>
 #include <utility>
 
@@ -18,12 +19,12 @@ constexpr std::uint64_t s_ClipsPerEdge = 2;
 //the faces' moved edges meet: a gap or an overhang wider than the tolerance leaves a piece as wide as the excess.
 constexpr double s_NoiseWidthPerTolerance = 1.0 / 1024;
 
-//The faces on one BSP plane: the indices of the air faces on it, in the order of their bodies, and the largest
-//coordinate of a vertex of them, of the bodies' faces of other kinds on it or of the turbulent faces with area on it,
-//which sets the plane's tolerance.
+//The faces on one BSP plane the turbulent faces on it are compared with, in the order of their bodies: the indices of
+//the air faces when placing them, of the faces of other kinds when burying them; and the largest coordinate of a vertex
+//of the faces indexed on it, of either kind or turbulent, which sets the plane's tolerance.
 struct BSPWaterPlaneFaces
 {
-    std::vector<std::size_t> airFaces{};
+    std::vector<std::size_t> faces{};
     double                   magnitude{};
 };
 
@@ -116,6 +117,7 @@ public:
     //   face charged more work than grouping it.
     //3. Places each turbulent face on the bodies whose air faces it lies on, and flags those it overhangs.
     //4. Checks that the faces each body takes cover its air faces.
+    //5. Buries the turbulent faces placed on no air face in the bodies whose faces of other kinds they lie on.
     //False when the work or the vertices held exceed the budget, which each step checks as it spends them, before the
     //next.
     bool MatchSurfaces()
@@ -133,13 +135,15 @@ public:
         GroupBodyFaces(m_AirFaces, m_BodyFaces);
         GroupBodyFaces(m_BoundFaces, m_BodyFaces);
 
+        m_Placed.resize(m_TurbulentFaces.size());
+
         for (std::size_t coverIndex = 0; coverIndex < m_CoverFaces.size(); ++coverIndex)
         {
             if (!PlaceFace(coverIndex))
                 return false;
         }
 
-        return CheckCoverage();
+        return CheckCoverage() && BuryFaces();
     }
 
     std::vector<BSPWaterBodySurface> TakeSurfaces()
@@ -197,7 +201,7 @@ private:
                 if (!IndexFace(face.vertices, planeFaces, airFace.edges))
                     return false;
 
-                planeFaces.airFaces.push_back(m_AirFaces.size());
+                planeFaces.faces.push_back(m_AirFaces.size());
                 m_AirFaces.push_back(std::move(airFace));
             }
         }
@@ -385,7 +389,7 @@ private:
     //their bodies, so the contacts with a body follow one another. False when the budget runs out.
     bool FindContacts(const std::vector<Vector3d>& inner, const BSPWaterPlaneFaces& planeFaces, const BSPWaterPlaneTolerance& tolerance, const Vector3d& normal, std::vector<BSPWaterFaceContact>& contacts)
     {
-        for (const auto airFaceIndex : planeFaces.airFaces)
+        for (const auto airFaceIndex : planeFaces.faces)
         {
             const auto& airFace   = m_AirFaces[airFaceIndex];
             bool        bOverlaps = false;
@@ -486,6 +490,9 @@ private:
 
         AddToSurfaces(coverIndex, contacts);
 
+        if (!contacts.empty())
+            m_Placed[GetTurbulentIndex(*cover.pFace)] = true;
+
         if (!FlagOverhangs(inner, cover, tolerance, contacts))
             return false;
 
@@ -551,6 +558,150 @@ private:
         return true;
     }
 
+    //The index of a turbulent face of the model into its turbulent faces.
+    std::size_t GetTurbulentIndex(const BSPTurbulentFace& face) const
+    {
+        return static_cast<std::size_t>(&face - m_TurbulentFaces.data());
+    }
+
+    //Makes the planes to bury the turbulent faces placed on no air face on: theirs, each with the magnitude the air
+    //faces on it give it, if any, so that the plane's tolerance only grows from that the placing took.
+    std::unordered_map<std::uint32_t, BSPWaterPlaneFaces> MakeBuryPlanes() const
+    {
+        std::unordered_map<std::uint32_t, BSPWaterPlaneFaces> planes;
+
+        for (std::size_t index = 0; index < m_TurbulentFaces.size(); ++index)
+        {
+            if (m_Placed[index])
+                continue;
+
+            const auto plane        = m_TurbulentFaces[index].plane;
+            const auto found        = m_PlaneFaces.find(plane);
+            planes[plane].magnitude = found == m_PlaneFaces.end() ? 0.0 : found->second.magnitude;
+        }
+
+        return planes;
+    }
+
+    //Indexes every body's faces of other kinds on the bury planes, and drops the planes without one. False when the
+    //budget runs out.
+    bool IndexBuryBounds(std::unordered_map<std::uint32_t, BSPWaterPlaneFaces>& planes)
+    {
+        for (std::uint32_t body = 0; body < m_Shells.size(); ++body)
+        {
+            for (const auto& face : m_Shells[body].faces)
+            {
+                const auto found = planes.find(face.plane);
+
+                if (face.kind == BSPWaterFaceKind::Air || found == planes.end())
+                    continue;
+
+                auto&             planeFaces = found->second;
+                BSPWaterShellFace bound{body, &face, &planeFaces, {}};
+
+                if (!IndexFace(face.vertices, planeFaces, bound.edges))
+                    return false;
+
+                planeFaces.faces.push_back(m_BuryBounds.size());
+                m_BuryBounds.push_back(std::move(bound));
+            }
+        }
+
+        for (auto plane = planes.begin(); plane != planes.end();)
+            plane = plane->second.faces.empty() ? planes.erase(plane) : std::next(plane);
+
+        return true;
+    }
+
+    //Indexes the turbulent faces placed on no air face, with area, on the bury planes left. False when the budget runs
+    //out.
+    bool IndexBuriedFaces(std::unordered_map<std::uint32_t, BSPWaterPlaneFaces>& planes, std::vector<BSPWaterCoverFace>& buried)
+    {
+        for (std::size_t index = 0; index < m_TurbulentFaces.size(); ++index)
+        {
+            const auto& face  = m_TurbulentFaces[index];
+            const auto  found = planes.find(face.plane);
+
+            if (m_Placed[index] || found == planes.end())
+                continue;
+
+            if (!m_Meter.SpendWork(face.vertices.size()))
+                return false;
+
+            if (!HasPolygonArea(face.vertices))
+                continue;
+
+            BSPWaterCoverFace candidate{&face, &found->second, {}};
+
+            if (!IndexFace(face.vertices, found->second, candidate.edges))
+                return false;
+
+            buried.push_back(std::move(candidate));
+        }
+
+        return true;
+    }
+
+    //Buries a turbulent face in the bodies whose faces of other kinds on its plane its inner polygon overlaps, each
+    //once. The faces on a plane are in the order of their bodies. False when the budget runs out.
+    bool BuryFace(const BSPWaterCoverFace& candidate)
+    {
+        const auto tolerance = MakePlaneTolerance(*candidate.pPlaneFaces);
+
+        std::vector<Vector3d> inner;
+
+        if (!FindInnerPolygon(candidate.pFace->vertices, candidate.edges, tolerance, inner))
+            return false;
+
+        //A face no wider than the tolerance lies on nothing, and holds no inner polygon.
+        if (inner.empty())
+            return true;
+
+        auto lastBody = static_cast<std::uint32_t>(m_Shells.size());
+
+        for (const auto boundIndex : candidate.pPlaneFaces->faces)
+        {
+            const auto& bound     = m_BuryBounds[boundIndex];
+            bool        bOverlaps = false;
+
+            if (bound.body == lastBody)
+                continue;
+
+            if (!FindOverlap(inner, bound.edges, tolerance, bOverlaps))
+                return false;
+
+            if (!bOverlaps)
+                continue;
+
+            m_Surfaces[bound.body].buriedFaces.push_back(candidate.pFace->face);
+            lastBody = bound.body;
+        }
+
+        m_Meter.ReleaseVertices(inner.size());
+
+        return true;
+    }
+
+    //Buries the turbulent faces placed on no air face (step 5 of MatchSurfaces): indexes the bodies' faces of other
+    //kinds on their planes, then the faces with area on those planes, so that each plane's tolerance takes all of them,
+    //and buries each. False when the budget runs out.
+    bool BuryFaces()
+    {
+        auto                           planes = MakeBuryPlanes();
+        std::vector<BSPWaterCoverFace> buried;
+
+        if (!IndexBuryBounds(planes) || !IndexBuriedFaces(planes, buried))
+            return false;
+
+        for (const auto& candidate : buried)
+        {
+            if (!BuryFace(candidate))
+                return false;
+        }
+
+        return true;
+    }
+
     const std::vector<BSPWaterBodyShell>& m_Shells;
     const std::vector<BSPTurbulentFace>&  m_TurbulentFaces;
     CWaterBudgetMeter                     m_Meter;
@@ -564,6 +715,11 @@ private:
     std::vector<BSPWaterBodyPlanes>                       m_BodyFaces{};
     std::vector<BSPWaterPlaneCovers>                      m_BodyCovers{};
     std::vector<BSPWaterBodySurface>                      m_Surfaces{};
+
+    //Whether each turbulent face lies on an air face, and the bodies' faces of other kinds the faces on none are buried
+    //on.
+    std::vector<bool>              m_Placed{};
+    std::vector<BSPWaterShellFace> m_BuryBounds{};
 };
 
 BSPWaterSurfaces MatchWaterSurfaces(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPWaterBudget& budget)

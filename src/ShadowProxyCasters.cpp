@@ -169,6 +169,14 @@ static std::string GetExtrasString(const tinygltf::Value& object, const char* sz
     return value.IsString() ? value.Get<std::string>() : std::string{};
 }
 
+//Whether the primitive is a water volume's shell (extras.goldsrc.waterVolumeShell).
+static bool IsWaterVolumeShell(const tinygltf::Primitive& primitive)
+{
+    const auto& shell = GetExtrasMember(GetGoldSrcExtras(primitive.extras), "waterVolumeShell");
+
+    return shell.IsBool() && shell.Get<bool>();
+}
+
 //Whether the material has the aaatrigger tool texture: its originalTextureName, or without one its name, as the
 //backend reads it.
 static bool IsTriggerMaterial(const tinygltf::Material& material)
@@ -185,10 +193,14 @@ static bool IsTriggerMaterial(const tinygltf::Material& material)
 }
 
 //What a primitive is to the shadow proxy by its mode, indices and material; false for one that is left out: not
-//indexed triangles, a trigger or a BLEND material.
+//indexed triangles, a water volume's shell, which lies behind the solid it closes the water against, a trigger or a
+//BLEND material.
 static bool ClassifyPrimitive(const tinygltf::Model& world, const tinygltf::Primitive& primitive, ShadowPrimitiveRole& role)
 {
     if (primitive.mode != TINYGLTF_MODE_TRIANGLES || primitive.indices < 0)
+        return false;
+
+    if (IsWaterVolumeShell(primitive))
         return false;
 
     role = ShadowPrimitiveRole::Opaque;

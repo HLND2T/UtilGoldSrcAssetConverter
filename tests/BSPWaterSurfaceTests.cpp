@@ -970,19 +970,22 @@ static void TestFacesOfOtherKinds()
         auto shell = MakeSurfaceShell({air});
         shell.faces.push_back(buriedFace);
 
-        Require(IsMatched(MatchShells({shell}, {overAir}).front()), "a body's face of another kind needs no cover");
+        const auto onAir = MatchShells({shell}, {overAir}).front();
+        Require(IsMatched(onAir) && onAir.buriedFaces.empty(), "a body's face of another kind needs no cover");
 
         const auto both = MatchShells({shell}, {overBoth}).front();
         Require(IsMatched(both) && HasFaces(both, {{s_FirstFace, true}}), "a face over the air face and the body's face of another kind matches");
 
         const auto onKind = MatchShells({shell}, {overKind}).front();
         Require(onKind.bUncovered && onKind.faces.empty(), "a face only over the body's face of another kind lies on no air face");
+        Require(onKind.buriedFaces == std::vector<std::uint32_t>{s_FirstFace}, "a face only over the body's face of another kind is buried in it");
 
         BSPWaterBodyShell other;
         other.faces.push_back(buriedFace);
 
         const auto bodies = MatchShells({MakeSurfaceShell({air}), other}, {overBoth});
         Require(bodies.front().bOverhanging && bodies.back().faces.empty(), "a face over another body's face of another kind overhangs its own");
+        Require(bodies.back().buriedFaces.empty(), "a face on an air face is buried in no body");
 
         const BSPWaterBoundaryFace underFace{kind, s_SurfacePlane, {0, 0, -1}, buried};
 
@@ -990,6 +993,73 @@ static void TestFacesOfOtherKinds()
         facingDown.faces.push_back(underFace);
         Require(MatchShells({facingDown}, {overBoth}).front().bOverhanging, "a face over the body's face of another kind that faces the other way overhangs it");
     }
+}
+
+//A turbulent face on no air face is buried in each body whose faces of other kinds on its plane it lies on, once
+//however many of them it covers, whichever way it faces; a face on another plane, or no wider than the tolerance, is
+//buried nowhere. Burying spends the budget's work and holds its vertices.
+static void TestBuriedFaces()
+{
+    const std::vector<std::uint32_t> first = {s_FirstFace};
+    const double                     westX = -s_ModelExtent / 2.0;
+
+    BSPWaterBodyShell walled;
+    walled.faces = {
+        {BSPWaterFaceKind::Solid, s_SurfacePlane, {0, 0, 1}, MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, 0)},
+        {BSPWaterFaceKind::Solid, s_SurfacePlane, {0, 0, 1}, MakeSurfaceRectangle(-s_ModelExtent, 0, 0, s_ModelExtent)},
+    };
+
+    BSPWaterBodyShell submerged;
+    submerged.faces = {{BSPWaterFaceKind::Liquid, s_SurfacePlane, {0, 0, 1}, MakeSurfaceRectangle(0, s_ModelExtent, -s_ModelExtent, s_ModelExtent)}};
+
+    const std::vector<BSPWaterBodyShell> shells = {walled, submerged};
+    const auto                           across = MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent);
+
+    const auto both = MatchShells(shells, {across});
+    Require(both.front().buriedFaces == first && both.back().buriedFaces == first, "a face over both bodies' faces of other kinds is buried in each, once");
+    Require(both.front().faces.empty() && both.back().faces.empty(), "a buried face is in no surface");
+
+    const auto down = MatchShells(shells, {MakeSurfaceFace(s_FirstFace, false, 0, s_ModelExtent)});
+    Require(down.front().buriedFaces.empty() && down.back().buriedFaces == first, "a face facing down is buried in the body it lies on only");
+
+    const auto elsewhere = MatchShells(shells, {MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, s_ModelExtent, s_OtherPlane)});
+    Require(elsewhere.front().buriedFaces.empty() && elsewhere.back().buriedFaces.empty(), "a face on another plane is buried nowhere");
+
+    const auto narrow = MatchShells(shells, {MakeSurfaceFace(s_FirstFace, true, westX, westX + BSPWaterVertexRounding)});
+    Require(narrow.front().buriedFaces.empty(), "a face no wider than the tolerance is buried nowhere");
+
+    const auto full = MatchWaterSurfaces(shells, {across});
+    Require(full.bWithinBudget && full.work > 0 && full.peakHeldVertices > 0, "burying spends work and holds vertices");
+
+    BSPWaterBudget budget;
+    budget.maxWork = full.work - 1;
+    Require(!MatchWaterSurfaces(shells, {across}, budget).bWithinBudget, "one unit of work less than burying takes is over the budget");
+
+    budget                 = {};
+    budget.maxHeldVertices = full.peakHeldVertices - 1;
+    Require(!MatchWaterSurfaces(shells, {across}, budget).bWithinBudget, "one vertex less than burying holds is over the budget");
+
+    //The air faces on the plane widen its tolerance for burying as for placing: far from the origin, a face as wide as
+    //their tolerance is buried nowhere, though it is wider than the tolerance of the faces it lies on.
+    const double farTolerance = (s_FarPoolX + s_ModelExtent) * BSPWaterRoundingPerUnit;
+    const auto   farNarrow    = MakeSurfaceFace(s_FirstFace, true, westX, westX + farTolerance);
+    Require(MatchShells({walled}, {farNarrow}).front().buriedFaces == first, "a face wider than the tolerance near the origin is buried");
+
+    auto farWalled = walled;
+    farWalled.faces.push_back({BSPWaterFaceKind::Air, s_SurfacePlane, {0, 0, 1}, MakeSurfaceRectangle(s_FarPoolX - s_ModelExtent, s_FarPoolX + s_ModelExtent, -s_ModelExtent, s_ModelExtent)});
+    Require(MatchShells({farWalled}, {farNarrow}).front().buriedFaces.empty(), "a face no wider than the far air face's tolerance is buried nowhere");
+
+    //A face of another kind on a plane whose turbulent faces all lie on air faces buries nothing, and costs only its
+    //indexing for the placing.
+    const auto westAir    = MakeSurfaceRectangle(-s_ModelExtent, 0, -s_ModelExtent, s_ModelExtent);
+    auto       airAndKind = MakeSurfaceShell({westAir});
+    airAndKind.faces.push_back({BSPWaterFaceKind::Solid, s_SurfacePlane, {0, 0, 1}, MakeSurfaceRectangle(0, s_ModelExtent, -s_ModelExtent, s_ModelExtent)});
+
+    const auto          onAir     = MakeSurfaceFace(s_FirstFace, true, -s_ModelExtent, 0);
+    const auto          alone     = MatchWaterSurfaces({MakeSurfaceShell({westAir})}, {onAir});
+    const auto          withKind  = MatchWaterSurfaces({airAndKind}, {onAir});
+    const std::uint64_t indexWork = s_RectangleVertices * s_RectangleVertices + s_RectangleVertices;
+    Require(withKind.bodies.front().buriedFaces.empty() && withKind.work == alone.work + indexWork, "a face of another kind where every turbulent face is placed costs only its indexing");
 }
 
 //How often the matching clips a piece it cuts by an edge: once for each side.
@@ -1085,6 +1155,7 @@ int main()
     TestBrushWaterSurface();
     TestInvisibleWater();
     TestFacesOfOtherKinds();
+    TestBuriedFaces();
     TestSurfaceWork();
     TestSurfaceBudget();
 

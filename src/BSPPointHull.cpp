@@ -1,5 +1,7 @@
 #include "BSPPointHull.h"
 
+#include "BSPWaterGeometry.h"
+
 #include <cmath>
 #include <utility>
 
@@ -170,7 +172,7 @@ bool GetPointHullContents(const BSPPointHull& hull, std::uint32_t model, const V
     if (model >= hull.headNodes.size() || hull.headNodes[model] < 0)
         return false;
 
-    const Vector3 floatPoint{static_cast<float>(point.x), static_cast<float>(point.y), static_cast<float>(point.z)};
+    const auto floatPoint = ToVector3(point);
 
     auto child = hull.headNodes[model];
 

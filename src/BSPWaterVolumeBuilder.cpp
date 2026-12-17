@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace GoldSrcAssetConverter
@@ -44,6 +45,38 @@ static BSPModelWater FindSourceWater(const BSPPointHull& hull, const BSPWaterPla
         return FindModelWater(hull, placement.model, placement.mins, placement.maxs, budget);
 
     return FindBrushWater(hull, placement.model, placement.mins, placement.maxs, placement.contents, budget);
+}
+
+//The plane of a node on a cell's BSP path, facing out of the cell, which lies on the half-space's side of it.
+static BSPWaterPlane MakeOutwardCellPlane(const BSPRawPlane& raw, const BSPCellHalfSpace& halfSpace)
+{
+    const auto plane = MakeWaterPlane(raw);
+
+    if (!halfSpace.bFront)
+        return plane;
+
+    return {plane.normal * -1.0, -plane.dist, plane.rawNormal * -1.0, -plane.rawDist, plane.rawScale};
+}
+
+//The cells of a body of the model's water, each with the planes of its BSP path facing out of it.
+static std::vector<BSPWaterVolumeCell> MakeBodyCells(const BSPPointHull& hull, const BSPModelWater& water, const BSPWaterBody& body)
+{
+    std::vector<BSPWaterVolumeCell> cells;
+
+    for (const auto index : body.cells)
+    {
+        const auto& waterCell = water.cells[index];
+
+        BSPWaterVolumeCell cell;
+        cell.leaf = waterCell.leaf;
+
+        for (const auto& halfSpace : waterCell.halfSpaces)
+            cell.planes.push_back(MakeOutwardCellPlane(hull.planes[halfSpace.plane], halfSpace));
+
+        cells.push_back(std::move(cell));
+    }
+
+    return cells;
 }
 
 //A body as RelateWaterBodies takes it before its mesh is built: Unmatched, without neighbors, with its liquid and the
@@ -107,6 +140,25 @@ static bool TakeGroupMaterial(const BSPWaterVolumeBody& body, const std::unorder
     return true;
 }
 
+//Whether welding the body's mesh left a turbulent face of its surface that faces out of it without triangles: no air
+//triangle of the mesh lies on it, so a volume would draw none of it, though it covers part of the body's air faces.
+static bool LosesSurfaceFace(const BSPWaterBodyMesh& mesh, const std::vector<BSPWaterSurfaceFace>& surface)
+{
+    std::unordered_set<std::uint32_t> drawnFaces;
+
+    for (const auto& triangle : mesh.triangles)
+    {
+        if (triangle.kind == BSPWaterFaceKind::Air)
+            drawnFaces.insert(triangle.source);
+    }
+
+    const auto IsLost = [&drawnFaces](const BSPWaterSurfaceFace& surfaceFace) {
+        return surfaceFace.bFacesOut && drawnFaces.count(surfaceFace.face) == 0;
+    };
+
+    return std::any_of(surface.begin(), surface.end(), IsLost);
+}
+
 //Builds the volumes of the sources, as BuildWaterVolumes describes.
 class CWaterVolumeBuilder
 {
@@ -128,7 +180,10 @@ public:
             BuildModel(model);
 
         AssignGroups(RelateWaterBodies(m_Placed));
-        MarkNoSurfaceGroups(MarkSeveralMaterialGroups());
+
+        const auto groupMaterials = MarkSeveralMaterialGroups();
+        MarkNoSurfaceGroups(groupMaterials);
+        AssignGroupMaterials(groupMaterials);
         DropThinWaterMeshes();
 
         return std::move(m_Volumes);
@@ -164,6 +219,7 @@ private:
 
             BSPWaterVolumeBody volumeBody;
             volumeBody.contents = body.contents;
+            volumeBody.cells    = MakeBodyCells(m_Hull, water, body);
             volume.bodies.push_back(std::move(volumeBody));
         }
 
@@ -221,8 +277,19 @@ private:
         }
     }
 
-    //Gives the bodies of a source their pushed meshes' results and the water hiding them, and keeps their meshes and
-    //surfaces.
+    //Whether a body could be a volume but for its neighbors and the face its mesh lost: no reason is known against it,
+    //its model does not move, and its mesh is closed, pushed or not. A body that cannot be one keeps its own reason, of
+    //which a lost face is often only a consequence.
+    static bool CanBeVolume(const BSPPlacedWaterBodies& placed, const BSPPlacedWaterBody& body)
+    {
+        const bool bMeshed = body.result == BSPWaterMeshResult::Closed || body.result == BSPWaterMeshResult::Exposed;
+
+        return body.block == BSPWaterVolumeBlock::None && !placed.bMoves && bMeshed;
+    }
+
+    //Gives the bodies of a source their pushed meshes' results and the water hiding them, and LostSurface to those
+    //that could be volumes but whose meshes lost a face of their surface, and keeps their meshes, surfaces and buried
+    //faces.
     void TakeMeshes(std::size_t model, BSPWaterMeshes& pushed, BSPWaterSurfaces& surfaces)
     {
         auto& bodies = m_Placed[model].bodies;
@@ -231,14 +298,19 @@ private:
         {
             auto& placedBody = bodies[body];
             auto& mesh       = pushed.bodies[body];
+            auto& surface    = surfaces.bodies[body];
 
             placedBody.result       = mesh.result;
             placedBody.bLiquidStays = mesh.bLiquidStays;
             placedBody.neighbors.insert(placedBody.neighbors.end(), mesh.hidingWater.begin(), mesh.hidingWater.end());
 
-            auto& volumeBody   = m_Volumes.models[model].bodies[body];
-            volumeBody.mesh    = std::move(mesh);
-            volumeBody.surface = std::move(surfaces.bodies[body].faces);
+            if (CanBeVolume(m_Placed[model], placedBody) && LosesSurfaceFace(mesh, surface.faces))
+                placedBody.block = BSPWaterVolumeBlock::LostSurface;
+
+            auto& volumeBody       = m_Volumes.models[model].bodies[body];
+            volumeBody.mesh        = std::move(mesh);
+            volumeBody.surface     = std::move(surface.faces);
+            volumeBody.buriedFaces = std::move(surface.buriedFaces);
         }
     }
 
@@ -326,7 +398,19 @@ private:
         }
     }
 
-    //Drops the meshes and surfaces of the bodies whose groups stay thin water.
+    //Gives the volume groups the material of their surfaces, groupMaterials being MarkSeveralMaterialGroups'.
+    void AssignGroupMaterials(const std::vector<std::uint32_t>& groupMaterials)
+    {
+        auto& groups = m_Volumes.groups;
+
+        for (std::size_t group = 0; group < groups.size(); ++group)
+        {
+            if (groups[group].block == BSPWaterVolumeBlock::None)
+                groups[group].material = groupMaterials[group];
+        }
+    }
+
+    //Drops the meshes, surfaces, buried faces and cells of the bodies whose groups stay thin water.
     void DropThinWaterMeshes()
     {
         for (auto& model : m_Volumes.models)
@@ -336,8 +420,10 @@ private:
                 if (m_Volumes.groups[body.group].block == BSPWaterVolumeBlock::None)
                     continue;
 
-                body.mesh    = {};
-                body.surface = {};
+                body.mesh        = {};
+                body.surface     = {};
+                body.buriedFaces = {};
+                body.cells       = {};
             }
         }
     }
@@ -352,6 +438,26 @@ private:
     std::vector<BSPPlacedWaterBodies> m_Placed{};
     BSPWaterVolumes                   m_Volumes{};
 };
+
+bool IsWaterVolumeSurfaceTriangle(const BSPWaterVolumeBody& body, const BSPWaterMeshTriangle& triangle)
+{
+    return triangle.kind == BSPWaterFaceKind::Air && !body.surface.empty();
+}
+
+std::set<std::uint32_t> CollectWaterVolumeFaces(const std::vector<const BSPWaterVolumeBody*>& bodies)
+{
+    std::set<std::uint32_t> faces;
+
+    for (const auto* pBody : bodies)
+    {
+        for (const auto& surfaceFace : pBody->surface)
+            faces.insert(surfaceFace.face);
+
+        faces.insert(pBody->buriedFaces.begin(), pBody->buriedFaces.end());
+    }
+
+    return faces;
+}
 
 BSPWaterVolumes BuildWaterVolumes(const BSPPointHull& hull, const std::vector<BSPWaterVolumeSource>& sources, const BSPWaterBudget& budget)
 {

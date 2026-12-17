@@ -83,6 +83,9 @@ tinygltf::Value ToGLTFValue(const nlohmann::json& json);
 
 constexpr char EmissiveStrengthExtension[] = "KHR_materials_emissive_strength";
 
+//The extension that gives a material's closed mesh a medium (a BSP water volume's material).
+constexpr char VolumeExtension[] = "KHR_materials_volume";
+
 //Stores the multiplier separately so the core emissive factor stays in [0, 1].
 void SetEmissiveStrength(tinygltf::Material& material, double strength);
 

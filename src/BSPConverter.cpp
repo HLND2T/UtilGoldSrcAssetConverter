@@ -567,12 +567,20 @@ static std::string MakeUniqueMaterialName(const std::string& name, std::set<std:
     return unique;
 }
 
+//The liquid type of water (GetLiquidType), which the water* options cover.
+constexpr char s_WaterLiquid[] = "water";
+
+static bool IsWaterLiquid(const char* szLiquid)
+{
+    return std::strcmp(szLiquid, s_WaterLiquid) == 0;
+}
+
 //Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava keep the
 //initial defaults above until Phase 4 calibrates them (lava refracts more as the denser liquid). A zero
 //waterTransmissionFactor keeps every liquid opaque.
 static void GetLiquidDielectric(const BSPConversionOptions& options, const char* szLiquid, float& transmission, float& ior, float& roughness)
 {
-    if (std::strcmp(szLiquid, "water") == 0)
+    if (IsWaterLiquid(szLiquid))
     {
         transmission = options.waterTransmissionFactor;
         ior          = options.waterIOR;
@@ -585,12 +593,48 @@ static void GetLiquidDielectric(const BSPConversionOptions& options, const char*
     roughness    = s_LiquidRoughness;
 }
 
-static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, CBSPTextureConverter& textures, CGLTFDocumentBuilder& document)
+//The liquid of a water material: a water volume's by the contents of its bodies, thin water's by its miptex name, water
+//without miptex.
+static const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media)
+{
+    if (key.waterVolume != BSPNoWaterVolume)
+        return GetLiquidContentsType(media[key.waterVolume].contents);
+
+    const auto& miptexes = source.reader.GetMiptexes();
+    const bool  bMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent;
+
+    return bMiptex ? GetLiquidType(miptexes[key.miptex].name) : s_WaterLiquid;
+}
+
+//KHR_materials_volume of a water volume's material: its medium's thickness in the mesh's units (GoldSrc units, which
+//the root node scales), and for water the options' attenuation, its distance in the scene's units. Slime and lava
+//absorb nothing until Phase 4 calibrates them.
+static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, const char* szLiquid, const BSPWaterVolumeMedium& medium)
+{
+    tinygltf::Value::Object volume;
+    volume["thicknessFactor"] = tinygltf::Value(medium.thickness);
+
+    if (IsWaterLiquid(szLiquid))
+    {
+        tinygltf::Value::Array color;
+
+        for (const auto component : options.waterAttenuationColor)
+            color.push_back(tinygltf::Value(static_cast<double>(component)));
+
+        volume["attenuationColor"]    = tinygltf::Value(std::move(color));
+        volume["attenuationDistance"] = tinygltf::Value(static_cast<double>(options.waterAttenuationDistance) * options.scaleFactor);
+    }
+
+    return tinygltf::Value(std::move(volume));
+}
+
+static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPWaterVolumeMedium>& media, CBSPTextureConverter& textures, CGLTFDocumentBuilder& document)
 {
     auto& model = document.GetModel();
     bool  bSkyMaterial{};
     bool  bEmissiveMaterial{};
     bool  bWaterDielectric{};
+    bool  bWaterVolume{};
 
     std::set<std::string> usedNames;
 
@@ -603,19 +647,17 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
         const auto slot = key.binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[key.binding];
 
-        //Water, slime and lava are thin dielectric boundaries; Phase 1b gives the water shells volume. The water*
-        //options cover water only, and a zero transmission factor keeps every liquid opaque (the roughness below
-        //still applies).
-        float transmission{};
-        float ior{};
-        float roughness{};
+        //Water, slime and lava are thin dielectric boundaries, and a water volume's material closes its medium. The
+        //water* options cover water only, and a zero transmission factor keeps every liquid opaque (the roughness
+        //below still applies).
+        float       transmission{};
+        float       ior{};
+        float       roughness{};
+        const char* szLiquid{};
 
         if (key.kind == BSPGeometryKind::Water)
         {
-            const auto& miptexes = source.reader.GetMiptexes();
-            const auto* pMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent ? &miptexes[key.miptex] : nullptr;
-            const char* szLiquid = pMiptex ? GetLiquidType(pMiptex->name) : "water";
-
+            szLiquid = GetMaterialLiquidType(source, key, media);
             GetLiquidDielectric(source.pRequest->options, szLiquid, transmission, ior, roughness);
         }
 
@@ -669,16 +711,30 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
                 bWaterDielectric = true;
             }
+
+            if (key.waterVolume != BSPNoWaterVolume)
+            {
+                material.extensions[VolumeExtension] = MakeVolumeExtension(source.pRequest->options, szLiquid, media[key.waterVolume]);
+                bWaterVolume                         = true;
+            }
         }
 
-        //GoldSrc draws water from both sides (EmitWaterPolys reverses the pieces seen from behind).
-        material.doubleSided = key.kind == BSPGeometryKind::Water;
+        //GoldSrc draws water from both sides (EmitWaterPolys reverses the pieces seen from behind). A water volume's
+        //material is single-sided, as KHR_materials_volume asks: its faces face out of the medium, and a renderer hits
+        //them from inside as its boundary all the same (RTXPT never culls a volume's back faces).
+        material.doubleSided = key.kind == BSPGeometryKind::Water && key.waterVolume == BSPNoWaterVolume;
 
         nlohmann::json extras;
         extras["goldsrc"] = MakeMaterialExtras(source, key, textures);
 
         if (bLiquidTexture)
             extras["goldsrc"]["liquidTexture"] = texture;
+
+        if (key.waterVolume != BSPNoWaterVolume)
+        {
+            extras["goldsrc"]["liquidType"]  = szLiquid;
+            extras["goldsrc"]["waterVolume"] = key.waterVolume;
+        }
 
         material.extras = ToGLTFValue(extras);
 
@@ -696,6 +752,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         model.extensionsUsed.push_back(s_TransmissionExtension);
         model.extensionsUsed.push_back(s_IorExtension);
     }
+
+    if (bWaterVolume)
+        model.extensionsUsed.push_back(VolumeExtension);
 }
 
 //Lightmap atlases of the exported lightstyle layers: every layer a surface uses, or only layer 0 without
@@ -1259,6 +1318,54 @@ static nlohmann::json MakeVectorJSON(const Vector3& vector)
     return nlohmann::json::array({vector.x, vector.y, vector.z});
 }
 
+static nlohmann::json MakeVectorJSON(const Vector3d& vector)
+{
+    return nlohmann::json::array({vector.x, vector.y, vector.z});
+}
+
+//The cells of a water volume: each its leaf and its planes, as [x, y, z, dist] of a unit normal facing out of it.
+static nlohmann::json MakeWaterVolumeCells(const std::vector<BSPWaterVolumeCell>& cells)
+{
+    nlohmann::json table = nlohmann::json::array();
+
+    for (const auto& cell : cells)
+    {
+        nlohmann::json planes = nlohmann::json::array();
+
+        for (const auto& plane : cell.planes)
+            planes.push_back(nlohmann::json::array({plane.normal.x, plane.normal.y, plane.normal.z, plane.dist}));
+
+        table.push_back({{"leaf", cell.leaf}, {"planes", std::move(planes)}});
+    }
+
+    return table;
+}
+
+//The water volumes of a model (BSPModelWaterVolume), in its coordinates.
+static nlohmann::json MakeWaterVolumeTable(const std::vector<BSPModelWaterVolume>& volumes)
+{
+    nlohmann::json table = nlohmann::json::array();
+
+    for (const auto& volume : volumes)
+    {
+        nlohmann::json entry;
+        entry["id"]               = volume.id;
+        entry["contents"]         = volume.contents;
+        entry["liquidType"]       = GetLiquidContentsType(volume.contents);
+        entry["material"]         = volume.material;
+        entry["surfacePrimitive"] = volume.surfacePrimitive;
+        entry["shellPrimitive"]   = volume.shellPrimitive;
+        entry["mins"]             = MakeVectorJSON(volume.bounds.mins);
+        entry["maxs"]             = MakeVectorJSON(volume.bounds.maxs);
+        entry["omittedFaces"]     = volume.omittedFaces;
+        entry["cells"]            = MakeWaterVolumeCells(volume.cells);
+
+        table.push_back(std::move(entry));
+    }
+
+    return table;
+}
+
 //extras.goldsrc sourceFormat of a layout, which also tells the layouts apart in the cache key: the same bytes convert
 //differently in each, as their extents and water bounds differ.
 static const char* GetSourceFormat(GoldSrcRender::BSPLayout layout)
@@ -1379,6 +1486,9 @@ static nlohmann::json MakeModelTable(const BSPConversionSource& source, const st
         if (!geometry.omittedSkyFaces.empty())
             model["omittedSkyFaces"] = geometry.omittedSkyFaces;
 
+        if (!geometry.waterVolumes.empty())
+            model["waterVolumes"] = MakeWaterVolumeTable(geometry.waterVolumes);
+
         if (geometry.model && modelEntities.empty())
         {
             ++statistics.unreferencedSubmodelCount;
@@ -1465,15 +1575,16 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //The water volumes and the scene nodes place the entities' models alike.
     const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
 
-    //The volumes are found, reported and counted; they are not exported yet, and their water stays thin water faces.
-    BuildBSPWaterVolumes(source, models, renderFlags, diagnostics, statistics);
+    //The volume groups replace their thin water faces with their surfaces and shells.
+    auto water = BuildBSPWaterVolumes(source, models, renderFlags, diagnostics, statistics);
+    AddBSPWaterVolumeGeometry(source, water, materials, models);
 
     const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
 
     CGLTFDocumentBuilder document(request.options.bEmbedTextures, s_ExternalImageDirectory);
     CBSPTextureConverter textures(source, document, diagnostics);
 
-    AddMaterials(source, materials, textures, document);
+    AddMaterials(source, materials, water.media, textures, document);
     textures.RetainEmissiveImages(document.GetModel());
 
     const auto lightmaps = AddLightmaps(source, atlas, document, statistics);

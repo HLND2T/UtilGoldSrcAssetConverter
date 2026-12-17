@@ -3311,8 +3311,9 @@ static std::vector<std::uint8_t> MakeBSPWithWorldWater()
 
 //The test BSP whose world holds a pool under its floor: the quad of the faces, [0, 64]^2 on z = 0, is the pool's
 //surface, its water down to s_PoolDepth below, and solid around it. Node 1's back child, the solid below the floor,
-//becomes a chain of nodes on new planes that leaves the pool in a new water leaf; the !water face covers the pool.
-static std::vector<std::uint8_t> MakeBSPWithWorldPool()
+//becomes a chain of nodes on new planes that leaves the pool in a new leaf of poolContents; the !water face covers the
+//pool.
+static std::vector<std::uint8_t> MakeBSPWithWorldPool(std::int32_t poolContents = BSPContentsWater)
 {
     constexpr float         s_PoolDepth          = -64.0f;
     constexpr float         s_PoolSide           = static_cast<float>(TestBSPQuadSize);
@@ -3367,7 +3368,7 @@ static std::vector<std::uint8_t> MakeBSPWithWorldPool()
     }
 
     CBSPWriter leafWriter;
-    leafWriter.Int32(BSPContentsWater);
+    leafWriter.Int32(poolContents);
     leafWriter.Int32(s_NoVisibility);
 
     for (std::uint32_t field = 0; field < s_LeafBoundsAndMarks; ++field)
@@ -3454,21 +3455,274 @@ static void TestBrushWaterVolumeBlocks()
     Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, still) && !HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, "the entity rotates its model " + still), "the static prop's water is not rotated");
 }
 
-//A closed pool under the world's floor, its surface the !water face, is a volume; the asset is the same whether the
-//generator runs or not.
+//Points of the world pool's water and of the air over it, and the pool's depth.
+static const Vec3     s_InPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, -(TestBSPQuadSize / 2.0)};
+static const Vec3     s_OverPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0};
+constexpr double      s_WorldPoolDepth  = TestBSPQuadSize;
+constexpr const char* s_VolumeExtension = "KHR_materials_volume";
+
+//The components of a cell plane, [x, y, z, dist], and of a vector's coordinates and texture coordinates.
+constexpr std::size_t s_CellPlaneComponents = 4;
+constexpr std::size_t s_CellPlaneDistance   = 3;
+constexpr std::size_t s_X                   = 0;
+constexpr std::size_t s_Y                   = 1;
+constexpr std::size_t s_Z                   = 2;
+constexpr std::size_t s_U                   = 0;
+constexpr std::size_t s_V                   = 1;
+
+//Whether the point lies behind every plane of the water volume's cell ([x, y, z, dist], facing out of it).
+static bool IsInWaterVolumeCell(const json& cell, const Vec3& point)
+{
+    for (const auto& plane : cell["planes"])
+    {
+        Require(plane.size() == s_CellPlaneComponents, "a cell plane is a normal and a distance");
+
+        const Vec3 normal{plane[s_X].get<double>(), plane[s_Y].get<double>(), plane[s_Z].get<double>()};
+
+        if (DotVec3(normal, point) > plane[s_CellPlaneDistance].get<double>())
+            return false;
+    }
+
+    return true;
+}
+
+//The texture coordinates of each position of a primitive, by position.
+static std::map<std::tuple<float, float, float>, std::pair<float, float>> MapPrimitiveTexcoords(const Document& document, const json& primitive)
+{
+    const auto positions = ReadFloats(document, primitive["attributes"]["POSITION"].get<int>(), BSPAxes);
+    const auto texcoords = ReadFloats(document, primitive["attributes"]["TEXCOORD_0"].get<int>(), BSPTextureAxes);
+
+    std::map<std::tuple<float, float, float>, std::pair<float, float>> map;
+
+    for (std::size_t vertex = 0; vertex < positions.size() / BSPAxes; ++vertex)
+    {
+        const auto* pPosition = &positions[vertex * BSPAxes];
+        const auto* pTexcoord = &texcoords[vertex * BSPTextureAxes];
+
+        map[{pPosition[s_X], pPosition[s_Y], pPosition[s_Z]}] = {pTexcoord[s_U], pTexcoord[s_V]};
+    }
+
+    return map;
+}
+
+//The volumes are numbered from 0 in the order of their groups, without the groups that stay thin water.
+static void TestNumberWaterVolumes()
+{
+    BSPWaterVolumes volumes;
+    volumes.groups.resize(4);
+    volumes.groups[0].block = BSPWaterVolumeBlock::Moves;
+    volumes.groups[2].block = BSPWaterVolumeBlock::NotClosed;
+
+    const std::vector<std::uint32_t> expected = {BSPNoWaterVolume, 0, BSPNoWaterVolume, 1};
+    Require(NumberWaterVolumes(volumes) == expected, "the volume groups are numbered from 0, the thin ones not at all");
+}
+
+//Taking faces out of water primitives keeps the other faces' records, order and vertices, renumbered from 0, and
+//removes a primitive left without faces; the taken faces' records come back by face.
+static void TestTakeWaterFaces()
+{
+    constexpr std::uint32_t s_FaceA    = 3;
+    constexpr std::uint32_t s_FaceB    = 5;
+    constexpr std::uint32_t s_FaceC    = 9;
+    constexpr std::uint32_t s_FaceD    = 11;
+    constexpr std::uint32_t s_Triangle = 3;
+    constexpr std::uint32_t s_TexInfoA = 1;
+    constexpr std::uint32_t s_TexInfoC = 2;
+    constexpr std::uint32_t s_Vertices = 7;
+    constexpr std::uint32_t s_Material = 4;
+    constexpr float         s_Lightmap = 0.5f;
+
+    //Faces A, B and C in one primitive, B sharing vertex 2 with A; face D alone in another.
+    BSPPrimitive shared;
+    shared.material = s_Material;
+
+    for (std::uint32_t vertex = 0; vertex < s_Vertices; ++vertex)
+    {
+        const auto value = static_cast<float>(vertex);
+        shared.positions.push_back({value, value, value});
+        shared.normals.push_back({0, 0, 1});
+        shared.texcoords.push_back({value, -value});
+        shared.lightmapTexcoords.push_back({value, s_Lightmap});
+    }
+
+    shared.indices = {0, 1, 2, 2, 3, 4, 4, 5, 6};
+    shared.faces   = {{s_FaceA, 0, s_Triangle, s_TexInfoA}, {s_FaceB, s_Triangle, s_Triangle}, {s_FaceC, 2 * s_Triangle, s_Triangle, s_TexInfoC}};
+
+    BSPPrimitive alone;
+    alone.positions = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    alone.normals   = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    alone.texcoords = {{0, 0}, {0, 0}, {0, 0}};
+    alone.indices   = {0, 1, 2};
+    alone.faces     = {{s_FaceD, 0, s_Triangle}};
+
+    std::vector<BSPPrimitive> primitives = {shared, alone};
+    const auto                taken      = TakeWaterFaces(primitives, {s_FaceB, s_FaceD});
+
+    Require(taken.size() == 2 && taken.at(s_FaceB).firstIndex == s_Triangle && taken.at(s_FaceD).face == s_FaceD, "the taken faces' records come back by face");
+    Require(primitives.size() == 1, "the primitive left without faces is removed");
+
+    const auto& kept = primitives.front();
+    Require(kept.material == s_Material && kept.faces.size() == 2 && kept.faces[0].face == s_FaceA && kept.faces[1].face == s_FaceC, "the other faces keep their order");
+    Require(kept.faces[0].firstIndex == 0 && kept.faces[1].firstIndex == s_Triangle && kept.faces[1].indexCount == s_Triangle && kept.faces[1].texInfo == s_TexInfoC, "their records follow their triangles");
+    Require(kept.indices.size() == 2 * s_Triangle && kept.positions.size() == 2 * s_Triangle, "only the kept faces' vertices are left");
+
+    for (std::size_t index = 0; index < kept.indices.size(); ++index)
+    {
+        const auto  vertex   = kept.indices[index];
+        const auto  original = index < s_Triangle ? shared.indices[index] : shared.indices[index + s_Triangle];
+        const auto& position = kept.positions[vertex];
+        const auto  value    = static_cast<float>(original);
+
+        Require(position.x == value && kept.texcoords[vertex].y == -value && kept.lightmapTexcoords[vertex].x == value && kept.normals.size() == kept.positions.size(), "each kept corner keeps its vertex's attributes");
+    }
+}
+
+//Without brush entities in the asset, their water neither has bodies nor joins the world's volumes.
+static void TestWaterVolumesWithoutBrushEntities()
+{
+    const auto file = MakeBSPWithBrushWater();
+
+    BSPConversionOptions withoutBrushes;
+    withoutBrushes.bPreserveBrushEntities = false;
+
+    const auto run = Convert(file, withoutBrushes);
+    Require(run.result.bSuccess && run.result.statistics.waterBodyCount == 0 && !HasDiagnostic(run.result, DiagnosticCode::WaterVolumeDegraded), "brush water left out of the asset has no bodies");
+}
+
+//The world's pool is a volume: its !water face leaves the thin water for the volume's surface primitive, which keeps
+//the face's record and texture coordinates, and a shell primitive closes it, both drawn with a material of the volume
+//whose KHR_materials_volume holds the pool's thickness and the options' attenuation. The model's extras describe the
+//volume with the cell of its water. Without volumes, the face stays thin water.
 static void TestWaterVolumeOfWorldPool()
 {
-    const auto file = MakeBSPWithWorldPool();
-    const auto run  = Convert(file, {});
-    Require(run.result.bSuccess, "the test BSP with a pool converts");
+    const auto    file = MakeBSPWithWorldPool();
+    ConversionRun run;
+    const auto    document = ConvertAndParse(file, {}, run);
 
     const auto& statistics = run.result.statistics;
     Require(statistics.waterBodyCount == 1 && statistics.waterVolumeCount == 1 && statistics.waterVolumeBodyCount == 1 && statistics.degradedWaterGroupCount == 0, "the pool is one body, a volume");
     Require(!HasDiagnostic(run.result, DiagnosticCode::WaterVolumeDegraded), "no water stays thin");
 
+    const auto& gltf    = document.gltf;
+    const auto& volumes = document.Goldsrc()["models"][BSPWorldModel]["waterVolumes"];
+    Require(volumes.size() == 1, "the world has one water volume");
+
+    const auto& volume = volumes.front();
+    Require(volume["id"] == 0 && volume["contents"] == BSPContentsWater && volume["liquidType"] == "water", "the volume is group 0 of water");
+    Require(volume["omittedFaces"].empty(), "the volume's surface keeps the pool's !water face, which faces out of it");
+
+    const auto  mesh       = ModelMesh(document, BSPWorldModel, "water");
+    const auto& primitives = gltf["meshes"][mesh]["primitives"];
+    const auto  surface    = volume["surfacePrimitive"].get<std::size_t>();
+    const auto  shell      = volume["shellPrimitive"].get<std::size_t>();
+    Require(primitives.size() == 2 && surface != shell && surface < primitives.size() && shell < primitives.size(), "the thin water primitive is gone; the surface and the shell are left");
+
+    const auto faces = MeshFaces(document, mesh);
+    Require(faces.size() == 1 && faces.count(TestBSPWaterFace) && faces.find(TestBSPWaterFace)->second.primitive == surface, "the surface keeps the face's record");
+
+    const auto& surfaceExtras = primitives[surface]["extras"]["goldsrc"];
+    const auto& shellExtras   = primitives[shell]["extras"]["goldsrc"];
+    Require(surfaceExtras["waterVolume"] == 0 && !surfaceExtras.contains("waterVolumeShell"), "the surface names its volume");
+    Require(shellExtras["waterVolume"] == 0 && shellExtras["waterVolumeShell"] == true && shellExtras["faceCount"] == 0, "the shell names its volume and has no faces");
+
+    const auto materialIndex = volume["material"].get<std::size_t>();
+    Require(primitives[surface]["material"] == materialIndex && primitives[shell]["material"] == materialIndex, "the surface and the shell share the volume's material");
+
+    const auto& material  = gltf["materials"][materialIndex];
+    const auto  thickness = ExtensionProperty(material, s_VolumeExtension, "thicknessFactor");
+    Require(material["extras"]["goldsrc"]["waterVolume"] == 0 && material["extras"]["goldsrc"]["liquidType"] == "water", "the material names its volume and liquid");
+    Require(!material.value("doubleSided", false), "the volume's material is single-sided, as KHR_materials_volume asks");
+    Require(thickness >= s_WorldPoolDepth && volume["mins"][s_Z].get<double>() <= -s_WorldPoolDepth && volume["maxs"][s_Z].get<double>() == 0,
+            "the volume reaches from the pool's surface to its pushed floor, its thickness");
+
+    const BSPConversionOptions defaults;
+    const auto&                volumeExtension = material["extensions"][s_VolumeExtension];
+    Require(volumeExtension["attenuationDistance"].get<double>() == static_cast<double>(defaults.waterAttenuationDistance) * defaults.scaleFactor, "water absorbs over the options' distance");
+
+    for (std::size_t component = 0; component < BSPAxes; ++component)
+        Require(volumeExtension["attenuationColor"][component].get<double>() == static_cast<double>(defaults.waterAttenuationColor[component]), "water absorbs the options' color");
+
+    const auto& extensionsUsed = gltf["extensionsUsed"];
+    Require(std::find(extensionsUsed.begin(), extensionsUsed.end(), s_VolumeExtension) != extensionsUsed.end(), "the asset uses KHR_materials_volume");
+
+    const auto& cells = volume["cells"];
+    Require(cells.size() == 1 && IsInWaterVolumeCell(cells.front(), s_InPool) && !IsInWaterVolumeCell(cells.front(), s_OverPool), "the volume's cell holds the pool's water, not the air over it");
+
+    WriteOutput("converter_water_volume.glb", run.result.data);
+
+    //The shadow proxy keeps the surface as a stopper and leaves out the shell, all of whose faces lie under it.
+    tinygltf::Model world;
+    ShadowCasterSet casters;
+    std::string     error;
+    Require(LoadShadowProxyWorldModel(run.result.data, world, error) && ReadShadowCasters(world, casters, error), "the shadow proxy reads the pool's casters");
+
+    std::size_t stoppers{};
+
+    for (const auto& group : casters.groups)
+    {
+        for (const auto& primitive : group.primitives)
+        {
+            if (primitive.role != ShadowPrimitiveRole::Stopper)
+                continue;
+
+            ++stoppers;
+
+            for (const auto& position : primitive.positions)
+                Require(position.z >= -s_PositionTolerance, "no stopper of the shadow proxy lies under the pool's surface: the shell is left out");
+        }
+    }
+
+    Require(stoppers > 0, "the pool's surface stops the shadow proxy's rays");
+
+    //Without volumes the face is thin water; the surface maps the texture as it does.
     BSPConversionOptions withoutVolumes;
     withoutVolumes.bExportWaterVolumes = false;
-    Require(Convert(file, withoutVolumes).result.data == run.result.data, "the asset is the same either way");
+
+    ConversionRun thinRun;
+    const auto    thin       = ConvertAndParse(file, withoutVolumes, thinRun);
+    const auto    thinMesh   = ModelMesh(thin, BSPWorldModel, "water");
+    const auto    thinFaces  = MeshFaces(thin, thinMesh);
+    const auto&   thinVolume = thin.Goldsrc()["models"][BSPWorldModel];
+    Require(thinFaces.size() == 1 && thinFaces.count(TestBSPWaterFace) && !thinVolume.contains("waterVolumes"), "without volumes the face stays thin water");
+
+    const auto thinTexcoords = MapPrimitiveTexcoords(thin, thin.gltf["meshes"][thinMesh]["primitives"].front());
+
+    for (const auto& vertex : MapPrimitiveTexcoords(document, primitives[surface]))
+    {
+        const auto found = thinTexcoords.find(vertex.first);
+        Require(found != thinTexcoords.end() && found->second == vertex.second, "the surface maps the face's texture as the thin water does");
+    }
+}
+
+//The volume's material of a pool of slime under a !water face: its liquid comes from the leaf's contents, not the
+//texture's name, and slime absorbs nothing. Scaling the map scales the attenuation distance of water, in the scene's
+//units, but not the thickness, in the mesh's.
+static void TestWaterVolumeMaterials()
+{
+    constexpr float s_Scale = 2.0f;
+
+    ConversionRun run;
+    const auto    slime  = ConvertAndParse(MakeBSPWithWorldPool(BSPContentsSlime), {}, run);
+    const auto&   volume = slime.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front();
+    Require(volume["contents"] == BSPContentsSlime && volume["liquidType"] == "slime", "the pool's volume is slime by its contents");
+
+    const auto& slimeMaterial = slime.gltf["materials"][volume["material"].get<std::size_t>()];
+    const auto& slimeVolume   = slimeMaterial["extensions"][s_VolumeExtension];
+    Require(slimeMaterial["extras"]["goldsrc"]["liquidType"] == "slime" && !slimeVolume.contains("attenuationDistance") && !slimeVolume.contains("attenuationColor"),
+            "slime's volume material names its liquid and absorbs nothing");
+
+    BSPConversionOptions scaled;
+    scaled.scaleFactor = s_Scale;
+
+    const auto  defaultPool = ConvertAndParse(MakeBSPWithWorldPool(), {}, run);
+    const auto  scaledPool  = ConvertAndParse(MakeBSPWithWorldPool(), scaled, run);
+    const auto& defaultMaterial =
+        defaultPool.gltf["materials"][defaultPool.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front()["material"].get<std::size_t>()];
+    const auto& scaledMaterial = scaledPool.gltf["materials"][scaledPool.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front()["material"].get<std::size_t>()];
+    Require(ExtensionProperty(scaledMaterial, s_VolumeExtension, "attenuationDistance") == ExtensionProperty(defaultMaterial, s_VolumeExtension, "attenuationDistance") * s_Scale,
+            "the attenuation distance scales with the map");
+    Require(ExtensionProperty(scaledMaterial, s_VolumeExtension, "thicknessFactor") == ExtensionProperty(defaultMaterial, s_VolumeExtension, "thicknessFactor"),
+            "the thickness stays in the mesh's units");
 }
 
 //The water volume generator runs on the map's water when the options export volumes, and reports each group of
@@ -3599,7 +3853,11 @@ int main(int argc, char** argv)
     TestWaterOptions();
     TestWaterVolumeStatistics();
     TestBrushWaterVolumeBlocks();
+    TestNumberWaterVolumes();
+    TestTakeWaterFaces();
+    TestWaterVolumesWithoutBrushEntities();
     TestWaterVolumeOfWorldPool();
+    TestWaterVolumeMaterials();
     TestLiquidMaterials();
     TestSpecialFaceExtents();
     TestTildeTextureName();
