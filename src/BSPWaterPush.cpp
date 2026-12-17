@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <unordered_map>
 #include <utility>
 
@@ -18,12 +17,18 @@ namespace GoldSrcAssetConverter
 //The model index of the world, whose tree holds the solid the shells are pushed into.
 constexpr std::uint32_t s_WorldModel = 0;
 
-//The axes of a vector or a 3 x 3 matrix.
-constexpr std::size_t s_Axes = 3;
+//The axes of a vector or a 3 x 3 matrix, and the indices of X and Y among them.
+constexpr std::size_t s_Axes  = 3;
+constexpr std::size_t s_AxisX = 0;
+constexpr std::size_t s_AxisY = 1;
 
-//How far each moved triangle's hull reaches, in times its vertices' offsets: as deep again behind the moved triangle,
-//so the shells on either side of a thin wall stay apart.
+//How far each moved triangle's hull reaches, in times its vertices' offsets: as deep again behind the moved triangle.
+//The hull reaches the body's weld distance further, so the shells on either side of a wall twice the distance thick
+//stay apart rather than meet in its middle.
 constexpr double s_HullReach = 2.0;
+
+//What each try divides the distance by for the next.
+constexpr double s_DistanceDivisor = 2.0;
 
 //The sine of the angle below which two unit normals are parallel: the faces of one plane, whose strip cannot continue
 //the plane of the face that stays.
@@ -36,11 +41,18 @@ constexpr double s_FreeEigenShare = 1.0 / (1024.0 * 1024.0 * 1024.0);
 //so far fewer reach double precision.
 constexpr int s_JacobiSweeps = 32;
 
-//The bits of a mask of a hull's points, one for each: a hull has at most a strip's eight points.
-using BSPWaterPointMask = std::uint32_t;
-
 //The bits of a vertex index in a directed edge's key.
 constexpr std::uint32_t s_IndexBits = 32;
+
+//The work of comparing two triangles' bounds in the crossing test's sweep.
+constexpr std::uint64_t s_BoundsComparisonWork = 1;
+
+//The work of checking that a mesh is closed, for each triangle: a pass over its corners pairing the edges, and one
+//for its volume.
+constexpr std::uint64_t s_ClosureWorkPerTriangle = BSPTriangleCorners + 1;
+
+//The bits of a mask of a hull's points, one for each: a hull has at most a strip's eight points.
+using BSPWaterPointMask = std::uint32_t;
 
 //A symmetric 3 x 3 matrix, by rows.
 using BSPWaterMatrix3 = std::array<std::array<double, s_Axes>, s_Axes>;
@@ -73,14 +85,23 @@ struct BSPWaterPushRun
     std::vector<BSPWaterRunEnd>     ends{};
 };
 
-//A strip from a moved triangle's edge a, b to its moved copy a2, b2: the triangles a, b, b2 and a, b2, a2, but only
-//the one with area where a pinned vertex stays.
+//A strip from an edge a, b of a moved triangle (an index into the mesh's triangles) to its moved copy a2, b2: the
+//triangles a, b, b2 and a, b2, a2, but only the one with area where a pinned vertex stays.
 struct BSPWaterPushStrip
 {
+    std::uint32_t triangle{};
     std::uint32_t a{};
     std::uint32_t b{};
     std::uint32_t b2{};
     std::uint32_t a2{};
+};
+
+//The plane of a shell face a hull starts from, in the model's coordinates: a piece of the hull's faces outside the
+//solid within the weld distance of it may be the rounding of the map's faces.
+struct BSPWaterShellPlane
+{
+    Vector3d point{};
+    Vector3d normal{};
 };
 
 //A constraint on a moved vertex's offset x: Dot(normal, x) = target.
@@ -112,15 +133,6 @@ struct BSPWaterPushPiece
     std::int32_t          child{};
 };
 
-//How a try of a distance and strips fares: it passes, or fails only because the solid does not reach high enough
-//over a strip from the top, or fails otherwise.
-enum class BSPWaterPushTry : std::uint32_t
-{
-    Passed,
-    LowSolid,
-    Failed
-};
-
 //The axis-aligned bounds of a triangle.
 struct BSPWaterTriangleBounds
 {
@@ -128,10 +140,28 @@ struct BSPWaterTriangleBounds
     Vector3d maxs{};
 };
 
-//The coordinate of a vector along an axis: 0 for X, 1 for Y, 2 for Z.
+//The coordinate of a vector along an axis: s_AxisX for X, s_AxisY for Y, else Z.
 static double GetAxisCoordinate(const Vector3d& vector, std::size_t axis)
 {
-    return axis == 0 ? vector.x : (axis == 1 ? vector.y : vector.z);
+    return axis == s_AxisX ? vector.x : (axis == s_AxisY ? vector.y : vector.z);
+}
+
+//The vector whose coordinate along the axis is value, the others zero.
+static Vector3d MakeAxisVector(std::size_t axis, double value)
+{
+    return {axis == s_AxisX ? value : 0, axis == s_AxisY ? value : 0, axis > s_AxisY ? value : 0};
+}
+
+//The corner of a triangle after the one given, counterclockwise.
+static std::uint32_t GetNextCorner(std::uint32_t corner)
+{
+    return (corner + 1) % BSPTriangleCorners;
+}
+
+//The corner of a triangle before the one given, counterclockwise.
+static std::uint32_t GetPreviousCorner(std::uint32_t corner)
+{
+    return (corner + BSPTriangleCorners - 1) % BSPTriangleCorners;
 }
 
 //The eigenvalues and unit eigenvectors, vectors[i] for values[i], of a symmetric 3 x 3 matrix, by Jacobi rotations.
@@ -151,8 +181,11 @@ static void DiagonalizeSymmetric(BSPWaterMatrix3 matrix, std::array<double, s_Ax
                 if (matrix[p][q] == 0)
                     continue;
 
-                //The rotation in the p-q plane that zeroes matrix[p][q], its tangent the smaller root.
-                const double theta   = (matrix[q][q] - matrix[p][p]) / (2 * matrix[p][q]);
+                //The rotation in the p-q plane that zeroes matrix[p][q], its tangent the smaller root: theta is the
+                //cotangent of twice its angle.
+                constexpr double s_DoubleAngle = 2.0;
+
+                const double theta   = (matrix[q][q] - matrix[p][p]) / (s_DoubleAngle * matrix[p][q]);
                 const double tangent = (theta >= 0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1));
                 const double cosine  = 1 / std::sqrt(tangent * tangent + 1);
                 const double sine    = tangent * cosine;
@@ -254,8 +287,7 @@ static Vector3d SolveOffset(const std::vector<BSPWaterOffsetConstraint>& planes,
 
         for (std::size_t i = 0; i < first.free.size(); ++i)
         {
-            const double along = Dot(strip.normal, first.free[i]);
-            row                = row + Vector3d{i == 0 ? along : 0, i == 1 ? along : 0, i == 2 ? along : 0};
+            row = row + MakeAxisVector(i, Dot(strip.normal, first.free[i]));
         }
 
         AddNormalRow(row, strip.target - Dot(strip.normal, first.solution), freeMatrix, freeRhs);
@@ -370,6 +402,8 @@ static std::array<Vector3d, BSPTriangleCorners> GetTriangleCorners(const BSPWate
 class CWaterMeshPusher
 {
 public:
+    //A pusher of the bodies of the model placement places, whose meshes WeldWaterBodyMeshes welded from shells,
+    //surfaces and turbulentFaces, into the solid of the world's tree in hull, within budget.
     CWaterMeshPusher(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterBudget& budget) :
         m_Shells(shells), m_Surfaces(surfaces), m_Hull(hull), m_Placement(placement), m_Meter(budget)
     {
@@ -397,11 +431,13 @@ public:
         return true;
     }
 
+    //The work the pushing has spent so far.
     std::uint64_t GetWork() const
     {
         return m_Meter.GetWork();
     }
 
+    //The most vertices the pushing has held at once so far.
     std::size_t GetPeakHeldVertices() const
     {
         return m_Meter.GetPeakHeldVertices();
@@ -422,11 +458,11 @@ private:
     //Pushes one closed mesh, as PushWaterBodyMeshes describes. False when the budget runs out.
     bool PushMesh(std::size_t body, BSPWaterBodyMesh& mesh)
     {
-        const bool bSolid = std::any_of(mesh.triangles.begin(), mesh.triangles.end(), [](const BSPWaterMeshTriangle& triangle) {
+        const bool bHasSolidTriangle = std::any_of(mesh.triangles.begin(), mesh.triangles.end(), [](const BSPWaterMeshTriangle& triangle) {
             return triangle.kind == BSPWaterFaceKind::Solid;
         });
 
-        if (!bSolid)
+        if (!bHasSolidTriangle)
             return true;
 
         if (m_Hull.headNodes.empty() || m_Hull.headNodes[s_WorldModel] < 0)
@@ -442,20 +478,24 @@ private:
 
         m_WeldDistance = BSPWaterWeldTolerances * GetWaterTolerance(GetPolygonMagnitude(mesh.vertices));
 
-        if (!FindRuns(mesh))
+        if (!PairDirectedEdges(mesh) || !FindRuns(mesh) || !CountPushedMesh(mesh))
             return false;
 
-        for (double distance = BSPWaterPushDistance; distance >= BSPWaterMinPushDistance; distance /= 2)
+        for (double distance = BSPWaterPushDistance; distance >= BSPWaterMinPushDistance; distance /= s_DistanceDivisor)
         {
             for (const bool bSloped : {false, true})
             {
-                BSPWaterBodyMesh pushed;
-                auto             outcome = BSPWaterPushTry::Failed;
+                //Sloping changes only the strips from the top.
+                if (bSloped && !m_bHasWaterline)
+                    break;
 
-                if (!TryPush(mesh, distance, bSloped, pushed, outcome))
+                BSPWaterBodyMesh pushed;
+                bool             bPassed = false;
+
+                if (!TryPush(mesh, distance, bSloped, pushed, bPassed))
                     return false;
 
-                if (outcome == BSPWaterPushTry::Passed)
+                if (bPassed)
                 {
                     pushed.result           = BSPWaterMeshResult::Closed;
                     pushed.pushDistance     = distance;
@@ -463,9 +503,6 @@ private:
                     mesh                    = std::move(pushed);
                     return true;
                 }
-
-                if (outcome != BSPWaterPushTry::LowSolid)
-                    break;
             }
         }
 
@@ -474,12 +511,11 @@ private:
         return true;
     }
 
-    //Finds the runs of Solid triangles around each vertex, walking each vertex's fan across the edges into it, and
-    //numbers the copies the runs need after the mesh's vertices. False when the budget runs out.
-    bool FindRuns(const BSPWaterBodyMesh& mesh)
+    //Pairs each directed edge of the mesh with its triangle and corner. False when the budget runs out.
+    bool PairDirectedEdges(const BSPWaterBodyMesh& mesh)
     {
-        //One for each corner pairing the edges, and one walking the fans.
-        if (!m_Meter.SpendWork(2 * BSPTriangleCorners * mesh.triangles.size()))
+        //One for each corner.
+        if (!m_Meter.SpendWork(BSPTriangleCorners * mesh.triangles.size()))
             return false;
 
         m_Edges.clear();
@@ -489,8 +525,20 @@ private:
             const auto& vertices = mesh.triangles[triangle].vertices;
 
             for (std::uint32_t corner = 0; corner < BSPTriangleCorners; ++corner)
-                m_Edges[MakeDirectedEdgeKey(vertices[corner], vertices[(corner + 1) % BSPTriangleCorners])] = {triangle, corner};
+                m_Edges[MakeDirectedEdgeKey(vertices[corner], vertices[GetNextCorner(corner)])] = {triangle, corner};
         }
+
+        return true;
+    }
+
+    //Finds the runs of Solid triangles around each vertex, walking each vertex's fan across the paired edges into it,
+    //numbers the copies the runs need after the mesh's vertices, and whether any run has strips from the top. False
+    //when the budget runs out.
+    bool FindRuns(const BSPWaterBodyMesh& mesh)
+    {
+        //One for each corner walking the fans.
+        if (!m_Meter.SpendWork(BSPTriangleCorners * mesh.triangles.size()))
+            return false;
 
         std::vector<std::vector<BSPWaterPushCorner>> fans(mesh.vertices.size());
 
@@ -511,6 +559,11 @@ private:
         for (std::uint32_t vertex = 0; vertex < fans.size(); ++vertex)
             AddVertexRuns(mesh, vertex, fans[vertex], copies);
 
+        m_PushedVertices = copies;
+        m_bHasWaterline  = std::any_of(m_Runs.begin(), m_Runs.end(), [](const BSPWaterPushRun& run) {
+            return !run.bPinned && !run.ends.empty();
+        });
+
         return true;
     }
 
@@ -518,8 +571,6 @@ private:
     //last. The mesh is closed: every directed edge has one running back.
     std::vector<BSPWaterPushCorner> WalkFan(const BSPWaterBodyMesh& mesh, BSPWaterPushCorner start) const
     {
-        constexpr std::uint32_t s_NextStep = 1;
-
         std::vector<BSPWaterPushCorner> fan;
         auto                            at = start;
 
@@ -528,31 +579,31 @@ private:
             fan.push_back(at);
 
             const auto& vertices = mesh.triangles[at.triangle].vertices;
-            const auto  across   = m_Edges.at(MakeDirectedEdgeKey(vertices[(at.corner + s_NextStep) % BSPTriangleCorners], vertices[at.corner]));
-            at                   = {across.triangle, (across.corner + s_NextStep) % BSPTriangleCorners};
+            const auto  across   = m_Edges.at(MakeDirectedEdgeKey(vertices[GetNextCorner(at.corner)], vertices[at.corner]));
+            at                   = {across.triangle, GetNextCorner(across.corner)};
         } while (at.triangle != start.triangle || at.corner != start.corner);
 
         return fan;
     }
 
     //Adds the runs of Solid triangles in a vertex's fan: one moving the vertex itself when they surround it, else one
-    //for each run between other triangles, moving a copy numbered from copies on.
+    //for each run between other triangles, moving a copy numbered from copies on unless it is pinned.
     void AddVertexRuns(const BSPWaterBodyMesh& mesh, std::uint32_t vertex, const std::vector<BSPWaterPushCorner>& fan, std::uint32_t& copies)
     {
         const auto isSolid = [&](const BSPWaterPushCorner& corner) {
             return mesh.triangles[corner.triangle].kind == BSPWaterFaceKind::Solid;
         };
 
-        const auto fixed = std::find_if_not(fan.begin(), fan.end(), isSolid);
+        const auto firstFixed = std::find_if_not(fan.begin(), fan.end(), isSolid);
 
-        if (fixed == fan.end())
+        if (firstFixed == fan.end())
         {
             m_Runs.push_back({vertex, vertex, false, fan, {}});
             return;
         }
 
         //From the first fixed corner on, each run ends where a fixed corner follows it.
-        const auto      start = static_cast<std::size_t>(fixed - fan.begin());
+        const auto      start = static_cast<std::size_t>(firstFixed - fan.begin());
         BSPWaterPushRun run;
 
         for (std::size_t step = 1; step <= fan.size(); ++step)
@@ -563,13 +614,11 @@ private:
 
             if (isSolid(corner))
             {
+                //The edge into the run from the fixed triangle before it.
                 if (run.corners.empty())
                 {
-                    //The edge into the run from the fixed triangle before it.
-                    constexpr std::uint32_t s_IncomingStep = 2;
-
                     run = {vertex, vertex, false, {}, {}};
-                    run.ends.push_back({corner.triangle, previous.triangle, vertices[(corner.corner + s_IncomingStep) % BSPTriangleCorners]});
+                    run.ends.push_back({corner.triangle, previous.triangle, vertices[GetPreviousCorner(corner.corner)]});
                 }
 
                 run.corners.push_back(corner);
@@ -582,7 +631,7 @@ private:
             //The edge out of the run to this fixed triangle.
             const auto& last         = run.corners.back();
             const auto& lastVertices = mesh.triangles[last.triangle].vertices;
-            run.ends.push_back({last.triangle, corner.triangle, lastVertices[(last.corner + 1) % BSPTriangleCorners]});
+            run.ends.push_back({last.triangle, corner.triangle, lastVertices[GetNextCorner(last.corner)]});
             run.bPinned = std::any_of(run.ends.begin(), run.ends.end(), [&](const BSPWaterRunEnd& end) {
                 return IsPinningEnd(mesh, end);
             });
@@ -596,13 +645,55 @@ private:
     }
 
     //Whether a run's end pins its vertex: the triangle that stays is not Air, or lies in the moved triangle's plane. A
-    //strip there would lie in another liquid, which the world's tree does not tell from air, or in the sky, or would
-    //stand square to the plane, against what lies beyond the triangle that stays.
+    //strip there would lie in another liquid, which the world's tree does not tell from air, or in the sky, or could
+    //not continue the plane of the triangle that stays, and would stand against what lies beyond it.
     bool IsPinningEnd(const BSPWaterBodyMesh& mesh, const BSPWaterRunEnd& end) const
     {
         const bool bParallel = Length(Cross(m_Normals[end.moved], m_Normals[end.fixed])) <= s_ParallelSine;
 
         return mesh.triangles[end.fixed].kind != BSPWaterFaceKind::Air || bParallel;
+    }
+
+    //Counts the vertices and triangles' corners every pushed mesh has, which neither the distance nor the strips' slope
+    //changes, as the vertices a try holds: the mesh's and the runs' copies, and a strip triangle for each moved end of
+    //each edge between a Solid and an Air triangle. False when the budget runs out.
+    bool CountPushedMesh(const BSPWaterBodyMesh& mesh)
+    {
+        //One for each corner.
+        if (!m_Meter.SpendWork(BSPTriangleCorners * mesh.triangles.size()))
+            return false;
+
+        std::vector<bool> movedCorners(BSPTriangleCorners * mesh.triangles.size());
+
+        for (const auto& run : m_Runs)
+        {
+            for (const auto& corner : run.corners)
+                movedCorners[BSPTriangleCorners * corner.triangle + corner.corner] = !run.bPinned;
+        }
+
+        std::size_t triangles = mesh.triangles.size();
+
+        for (std::uint32_t triangle = 0; triangle < mesh.triangles.size(); ++triangle)
+        {
+            if (mesh.triangles[triangle].kind != BSPWaterFaceKind::Solid)
+                continue;
+
+            for (std::uint32_t corner = 0; corner < BSPTriangleCorners; ++corner)
+            {
+                const auto& vertices = mesh.triangles[triangle].vertices;
+                const auto  across   = m_Edges.at(MakeDirectedEdgeKey(vertices[GetNextCorner(corner)], vertices[corner]));
+
+                if (mesh.triangles[across.triangle].kind == BSPWaterFaceKind::Solid)
+                    continue;
+
+                triangles += movedCorners[BSPTriangleCorners * triangle + corner] ? 1 : 0;
+                triangles += movedCorners[BSPTriangleCorners * triangle + GetNextCorner(corner)] ? 1 : 0;
+            }
+        }
+
+        m_HeldVertices = m_PushedVertices + BSPTriangleCorners * triangles;
+
+        return true;
     }
 
     //The constraint keeping a moved vertex in the plane of the strip from a run's end, which does not pin it: the plane
@@ -656,16 +747,20 @@ private:
         return SolveOffset(planes, strips);
     }
 
-    //Builds the mesh pushed by distance with the strips bSloped gives, and checks it, as PushWaterBodyMeshes
-    //describes. False when the budget runs out.
-    bool TryPush(const BSPWaterBodyMesh& mesh, double distance, bool bSloped, BSPWaterBodyMesh& pushed, BSPWaterPushTry& outcome)
+    //Builds the mesh pushed by distance with the strips bSloped gives, holding its vertices and corners first, and
+    //checks it, as PushWaterBodyMeshes describes: bPassed whether every check passed. False when the budget runs out.
+    bool TryPush(const BSPWaterBodyMesh& mesh, double distance, bool bSloped, BSPWaterBodyMesh& pushed, bool& bPassed)
     {
-        outcome = BSPWaterPushTry::Failed;
+        bPassed = false;
+
+        if (!m_Meter.HoldVertices(m_HeldVertices))
+            return false;
 
         std::uint64_t solved = 0;
         pushed.vertices      = mesh.vertices;
         pushed.triangles     = mesh.triangles;
-        m_Offsets.assign(mesh.vertices.size(), {});
+        pushed.vertices.resize(m_PushedVertices);
+        m_Offsets.assign(m_PushedVertices, {});
 
         for (const auto& run : m_Runs)
         {
@@ -675,21 +770,13 @@ private:
             const auto offset = GetRunOffset(mesh, run, distance, bSloped, solved);
 
             if (!std::isfinite(offset.x) || !std::isfinite(offset.y) || !std::isfinite(offset.z))
+            {
+                m_Meter.ReleaseVertices(m_HeldVertices);
                 return m_Meter.SpendWork(solved);
-
-            if (run.moved == run.vertex)
-            {
-                pushed.vertices[run.vertex] = mesh.vertices[run.vertex] + offset;
-            }
-            else
-            {
-                pushed.vertices.push_back(mesh.vertices[run.vertex] + offset);
             }
 
-            if (m_Offsets.size() <= run.moved)
-                m_Offsets.resize(run.moved + 1);
-
-            m_Offsets[run.moved] = offset;
+            pushed.vertices[run.moved] = mesh.vertices[run.vertex] + offset;
+            m_Offsets[run.moved]       = offset;
 
             for (const auto& corner : run.corners)
                 pushed.triangles[corner.triangle].vertices[corner.corner] = run.moved;
@@ -698,20 +785,13 @@ private:
         const std::size_t moved = pushed.triangles.size();
         AddStrips(mesh, pushed);
 
-        const std::size_t corners = BSPTriangleCorners * pushed.triangles.size();
-
-        if (!m_Meter.SpendWork(solved + corners) || !m_Meter.HoldVertices(pushed.vertices.size() + corners))
+        if (!m_Meter.SpendWork(solved + BSPTriangleCorners * pushed.triangles.size()))
             return false;
 
-        bool bPassed = false;
-
-        if (!CheckPushed(mesh, pushed, moved, distance, bSloped, outcome, bPassed))
+        if (!CheckPushed(mesh, pushed, moved, distance, bPassed))
             return false;
 
-        m_Meter.ReleaseVertices(pushed.vertices.size() + corners);
-
-        if (!bPassed && outcome == BSPWaterPushTry::Passed)
-            outcome = BSPWaterPushTry::Failed;
+        m_Meter.ReleaseVertices(m_HeldVertices);
 
         return true;
     }
@@ -734,19 +814,19 @@ private:
             for (std::uint32_t corner = 0; corner < BSPTriangleCorners; ++corner)
             {
                 const auto a      = original.vertices[corner];
-                const auto b      = original.vertices[(corner + 1) % BSPTriangleCorners];
+                const auto b      = original.vertices[GetNextCorner(corner)];
                 const auto across = m_Edges.at(MakeDirectedEdgeKey(b, a));
 
                 if (mesh.triangles[across.triangle].kind == BSPWaterFaceKind::Solid)
                     continue;
 
                 const auto a2 = pushed.triangles[triangle].vertices[corner];
-                const auto b2 = pushed.triangles[triangle].vertices[(corner + 1) % BSPTriangleCorners];
+                const auto b2 = pushed.triangles[triangle].vertices[GetNextCorner(corner)];
 
                 if (a2 == a && b2 == b)
                     continue;
 
-                m_Strips.push_back({a, b, b2, a2});
+                m_Strips.push_back({triangle, a, b, b2, a2});
 
                 if (b2 != b)
                     pushed.triangles.push_back({{a, b, b2}, original.kind, original.source});
@@ -757,15 +837,13 @@ private:
         }
     }
 
-    //Checks the pushed mesh: its first moved triangles are the original mesh's, the rest strips. outcome is Passed,
-    //LowSolid when only the solid over a strip from the top falls short, or Failed; bPassed whether every check passed.
-    //False when the budget runs out.
-    bool CheckPushed(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved, double distance, bool bSloped, BSPWaterPushTry& outcome, bool& bPassed)
+    //Checks the pushed mesh: its first moved triangles are the original mesh's, the rest strips. bPassed whether every
+    //check passed. False when the budget runs out.
+    bool CheckPushed(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved, double distance, bool& bPassed)
     {
-        outcome = BSPWaterPushTry::Failed;
         bPassed = false;
 
-        if (!HaveArea(mesh, pushed, moved))
+        if (!HaveAreaAndFacing(mesh, pushed, moved))
             return true;
 
         bool bInSolid = false;
@@ -778,18 +856,15 @@ private:
 
         bool bSolidBeyond = false;
 
-        if (!IsSolidBeyondStrips(pushed, distance, bSolidBeyond))
+        if (!IsSolidBeyondStrips(mesh, pushed, distance, bSolidBeyond))
             return false;
 
         if (!bSolidBeyond)
-        {
-            outcome = bSloped ? BSPWaterPushTry::Failed : BSPWaterPushTry::LowSolid;
             return true;
-        }
 
         bool bClosed = false;
 
-        if (!IsClosed(pushed, bClosed))
+        if (!IsClosedWithPositiveVolume(pushed, bClosed))
             return false;
 
         if (!bClosed)
@@ -797,17 +872,16 @@ private:
 
         bool bCrossing = true;
 
-        if (!DoesCross(pushed, moved, bCrossing))
+        if (!HasCrossingTriangles(pushed, moved, bCrossing))
             return false;
 
         bPassed = !bCrossing;
-        outcome = bPassed ? BSPWaterPushTry::Passed : BSPWaterPushTry::Failed;
 
         return true;
     }
 
-    //Whether each moved triangle still faces its way and has area, as each strip triangle has.
-    bool HaveArea(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved) const
+    //Whether each moved triangle still faces its way and has area, as each strip triangle has area.
+    bool HaveAreaAndFacing(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved) const
     {
         for (std::size_t i = 0; i < pushed.triangles.size(); ++i)
         {
@@ -830,8 +904,8 @@ private:
         return true;
     }
 
-    //Whether the convex hull of each moved triangle and its moved vertices offset s_HullReach times as far lies in the
-    //solid, but for its face on the triangle. False when the budget runs out.
+    //Whether the convex hull of each moved triangle and its moved vertices offset s_HullReach times as far, and the
+    //weld distance further, lies in the solid, but for its face on the triangle. False when the budget runs out.
     bool AreHullsInSolid(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved, bool& bInSolid)
     {
         bInSolid = false;
@@ -851,7 +925,7 @@ private:
                 const auto& offset = m_Offsets[pushed.triangles[i].vertices[corner]];
 
                 if (offset.x != 0 || offset.y != 0 || offset.z != 0)
-                    points.push_back(start + offset * s_HullReach);
+                    points.push_back(start + offset * s_HullReach + MakeUnitVector(offset) * m_WeldDistance);
             }
 
             //Every vertex pinned: the triangle stays.
@@ -870,9 +944,10 @@ private:
                 });
             };
 
-            bool bHullInSolid = false;
+            const BSPWaterShellPlane shellPlane{mesh.vertices[mesh.triangles[i].vertices[0]], m_Normals[i]};
+            bool                     bHullInSolid = false;
 
-            if (!IsHullInSolid(points, isShellFace, bHullInSolid))
+            if (!IsHullInSolid(points, isShellFace, shellPlane, bHullInSolid))
                 return false;
 
             if (!bHullInSolid)
@@ -888,7 +963,7 @@ private:
     //nothing at the edge that stays, where the water meets what it lies against: the hull of the strip and its moved
     //edge moved by distance along the strip's outward normal lies in the solid. A strip level with the ground beyond a
     //pool's waterline lies on the ground, and fails. False when the budget runs out.
-    bool IsSolidBeyondStrips(const BSPWaterBodyMesh& pushed, double distance, bool& bSolidBeyond)
+    bool IsSolidBeyondStrips(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, double distance, bool& bSolidBeyond)
     {
         bSolidBeyond = false;
 
@@ -914,9 +989,10 @@ private:
             if (strip.a2 != strip.a)
                 points.insert(points.end(), {a2, a2 + reach});
 
-            bool bHullInSolid = false;
+            const BSPWaterShellPlane shellPlane{mesh.vertices[strip.a], m_Normals[strip.triangle]};
+            bool                     bHullInSolid = false;
 
-            if (!IsHullInSolid(points, nullptr, bHullInSolid))
+            if (!IsHullInSolid(points, nullptr, shellPlane, bHullInSolid))
                 return false;
 
             if (!bHullInSolid)
@@ -928,9 +1004,9 @@ private:
         return true;
     }
 
-    //Whether the convex hull of the points lies in the solid, as PushWaterBodyMeshes checks it, but for the faces
-    //isSkipped picks, when given. False when the budget runs out.
-    bool IsHullInSolid(const std::vector<Vector3d>& points, const std::function<bool(const BSPWaterHullFace&)>& isSkipped, bool& bInSolid)
+    //Whether the convex hull of the points, which starts from the shell face on shellPlane, lies in the solid, as
+    //PushWaterBodyMeshes checks it, but for the faces isSkipped picks, when given. False when the budget runs out.
+    bool IsHullInSolid(const std::vector<Vector3d>& points, const std::function<bool(const BSPWaterHullFace&)>& isSkipped, const BSPWaterShellPlane& shellPlane, bool& bInSolid)
     {
         bInSolid = false;
 
@@ -950,7 +1026,7 @@ private:
 
             bool bFaceInSolid = false;
 
-            if (!IsFaceInSolid(face, bFaceInSolid))
+            if (!IsFaceInSolid(face, shellPlane, bFaceInSolid))
                 return false;
 
             if (!bFaceInSolid)
@@ -986,11 +1062,26 @@ private:
         stack.clear();
     }
 
-    //Whether every piece of the hull's face, offset into the world's coordinates, that is wider than the body's weld
-    //distance reaches a solid leaf of the world's tree; a piece on a node's plane goes to the side the hull's inside
-    //is. The top's vertices, from the turbulent faces, stray from the shell's planes by up to the weld distance, and
-    //leave slivers along its edges in the water. False when the budget runs out.
-    bool IsFaceInSolid(const BSPWaterHullFace& face, bool& bInSolid)
+    //Whether a piece outside the solid may be the rounding of the map's faces: no wider than the body's weld distance,
+    //and every vertex within it of the shell face's plane the hull starts from, offset into the world's coordinates.
+    //The top's vertices, from the turbulent faces, stray from the shell's planes by up to the weld distance, and leave
+    //slivers along its edges in the water.
+    bool IsRoundingPiece(const std::vector<Vector3d>& polygon, const BSPWaterShellPlane& shellPlane) const
+    {
+        if (IsPolygonWiderThan(polygon, m_WeldDistance))
+            return false;
+
+        const auto point = shellPlane.point + m_Placement.origin;
+
+        return std::all_of(polygon.begin(), polygon.end(), [&](const Vector3d& vertex) {
+            return std::fabs(Dot(vertex - point, shellPlane.normal)) <= m_WeldDistance;
+        });
+    }
+
+    //Whether every piece with area of the hull's face, offset into the world's coordinates, reaches a solid leaf of the
+    //world's tree, or is a rounding piece (IsRoundingPiece) near shellPlane; a piece on a node's plane goes to the side
+    //the hull's inside is. False when the budget runs out.
+    bool IsFaceInSolid(const BSPWaterHullFace& face, const BSPWaterShellPlane& shellPlane, bool& bInSolid)
     {
         bInSolid = false;
 
@@ -1017,8 +1108,9 @@ private:
             if (piece.child < 0)
             {
                 const auto contents = m_Hull.leafContents[static_cast<std::size_t>(GetBSPChildLeaf(piece.child))];
+                const bool bOutside = ClassifyPlacedContents(contents) != BSPWaterFaceKind::Solid;
 
-                if (IsPolygonWiderThan(piece.polygon, m_WeldDistance) && ClassifyPlacedContents(contents) != BSPWaterFaceKind::Solid)
+                if (bOutside && HasPolygonArea(piece.polygon) && !IsRoundingPiece(piece.polygon, shellPlane))
                 {
                     ReleaseStack(stack);
                     return true;
@@ -1061,10 +1153,9 @@ private:
 
     //Whether every edge of the pushed mesh pairs with one running back and the triangles enclose a positive volume,
     //measured from the first vertex. False when the budget runs out.
-    bool IsClosed(const BSPWaterBodyMesh& pushed, bool& bClosed)
+    bool IsClosedWithPositiveVolume(const BSPWaterBodyMesh& pushed, bool& bClosed)
     {
-        //A pass over the corners pairing the edges, and one for each triangle's volume.
-        if (!m_Meter.SpendWork((BSPTriangleCorners + 1) * pushed.triangles.size()))
+        if (!m_Meter.SpendWork(s_ClosureWorkPerTriangle * pushed.triangles.size()))
             return false;
 
         bClosed = false;
@@ -1075,7 +1166,7 @@ private:
         {
             for (std::uint32_t corner = 0; corner < BSPTriangleCorners; ++corner)
             {
-                const auto key = MakeDirectedEdgeKey(triangle.vertices[corner], triangle.vertices[(corner + 1) % BSPTriangleCorners]);
+                const auto key = MakeDirectedEdgeKey(triangle.vertices[corner], triangle.vertices[GetNextCorner(corner)]);
 
                 if (++uses[key] > 1)
                     return true;
@@ -1104,10 +1195,11 @@ private:
         return true;
     }
 
-    //Whether two triangles of the pushed mesh that share no vertex cross (DoTrianglesCross), one of them moved or a
-    //strip: its first moved triangles are the original mesh's, those after strips. The triangles are swept along X by
-    //their bounds. False when the budget runs out.
-    bool DoesCross(const BSPWaterBodyMesh& pushed, std::size_t moved, bool& bCrossing)
+    //Whether two triangles of the pushed mesh cross (DoTrianglesCross), one of them moved or a strip: its first moved
+    //triangles are the original mesh's, those after strips. Triangles that share an edge, or only touch at a vertex
+    //they share, do not cross; two that share a vertex may still cross along a segment from it. The triangles are swept
+    //along X by their bounds. False when the budget runs out.
+    bool HasCrossingTriangles(const BSPWaterBodyMesh& pushed, std::size_t moved, bool& bCrossing)
     {
         bCrossing = true;
 
@@ -1153,12 +1245,12 @@ private:
             {
                 const auto b = order[j];
 
-                if (!m_Meter.SpendWork(1))
+                if (!m_Meter.SpendWork(s_BoundsComparisonWork))
                     return false;
 
                 const bool bNear = bounds[b].mins.y <= box.maxs.y && box.mins.y <= bounds[b].maxs.y && bounds[b].mins.z <= box.maxs.z && box.mins.z <= bounds[b].maxs.z;
 
-                if (!bNear || (!isChanged(a) && !isChanged(b)) || ShareVertex(pushed.triangles[a], pushed.triangles[b]))
+                if (!bNear || (!isChanged(a) && !isChanged(b)))
                     continue;
 
                 if (DoTrianglesCross(GetTriangleCorners(pushed, pushed.triangles[a]), GetTriangleCorners(pushed, pushed.triangles[b])))
@@ -1171,23 +1263,14 @@ private:
         return true;
     }
 
-    //Whether two triangles share a vertex.
-    static bool ShareVertex(const BSPWaterMeshTriangle& a, const BSPWaterMeshTriangle& b)
-    {
-        for (const auto vertex : a.vertices)
-        {
-            if (std::find(b.vertices.begin(), b.vertices.end(), vertex) != b.vertices.end())
-                return true;
-        }
-
-        return false;
-    }
-
+    //The bodies' shells and surfaces, the BSP's hull 0 trees, and where the model's water is in the map.
     const std::vector<BSPWaterBodyShell>&   m_Shells;
     const std::vector<BSPWaterBodySurface>& m_Surfaces;
     const BSPPointHull&                     m_Hull;
     const BSPWaterPlacement&                m_Placement;
-    CWaterBudgetMeter                       m_Meter;
+
+    //The work and the vertices held, against the budget.
+    CWaterBudgetMeter m_Meter;
 
     //The hull's planes as GoldSrc tests points against them.
     std::vector<BSPWaterPlane> m_Planes{};
@@ -1195,14 +1278,18 @@ private:
     //The turbulent faces' normals by their indices into the BSP's faces.
     std::unordered_map<std::uint32_t, Vector3d> m_TurbulentNormals{};
 
-    //The body being pushed: its triangles' outward normals, its directed edges' triangles and corners, the runs of
-    //Solid triangles around its vertices, and, in the try, each moved vertex's offset and the strips.
+    //The body being pushed: its triangles' outward normals, its weld distance, its directed edges' triangles and
+    //corners, the runs of Solid triangles around its vertices, whether any has strips from the top, the vertices of
+    //every pushed mesh and what a try holds; and, in the try, each moved vertex's offset and the strips.
     std::vector<Vector3d>                                 m_Normals{};
+    double                                                m_WeldDistance{};
     std::unordered_map<std::uint64_t, BSPWaterPushCorner> m_Edges{};
     std::vector<BSPWaterPushRun>                          m_Runs{};
+    bool                                                  m_bHasWaterline{};
+    std::size_t                                           m_PushedVertices{};
+    std::size_t                                           m_HeldVertices{};
     std::vector<Vector3d>                                 m_Offsets{};
     std::vector<BSPWaterPushStrip>                        m_Strips{};
-    double                                                m_WeldDistance{};
 };
 
 BSPWaterMeshes PushWaterBodyMeshes(const BSPWaterMeshes& meshes, const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterBudget& budget)

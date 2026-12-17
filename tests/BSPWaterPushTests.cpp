@@ -33,12 +33,16 @@ static void Require(bool bCondition, const char* pMessage)
 constexpr double s_HalfWidth = 16.0;
 constexpr double s_Depth     = 16.0;
 
-//The plane types of the axial planes along X, Y and Z.
-constexpr std::int32_t s_PlaneX = 0;
-constexpr std::int32_t s_PlaneY = 1;
-constexpr std::int32_t s_PlaneZ = 2;
+//Where the pool's walls and bottom are pushed the full distance to.
+constexpr double s_PushedHalfWidth = s_HalfWidth + BSPWaterPushDistance;
 
-//The pool's BSP planes, one per side, numbered as the shell's faces name them.
+//The plane types of the axial planes along X, Y and Z, and of a plane nearest Z but not axial.
+constexpr std::int32_t s_PlaneX    = 0;
+constexpr std::int32_t s_PlaneY    = 1;
+constexpr std::int32_t s_PlaneZ    = 2;
+constexpr std::int32_t s_PlaneAnyZ = BSPAxialPlaneTypes + s_PlaneZ;
+
+//The pool's BSP planes, one per side, numbered as the shell's faces name them; the shell's faces are in this order.
 constexpr std::uint32_t s_TopPlane    = 0;
 constexpr std::uint32_t s_BottomPlane = 1;
 constexpr std::uint32_t s_EastPlane   = 2;
@@ -53,20 +57,51 @@ constexpr std::uint32_t s_TopFace = 10;
 constexpr std::int32_t s_SolidLeaf = 0;
 constexpr std::int32_t s_EmptyLeaf = 1;
 
+//The nodes of the pool's hull (MakePoolHull), and the planes they split by, in the hull's planes.
+constexpr std::int32_t  s_RootNode         = 0;
+constexpr std::int32_t  s_EastNode         = 1;
+constexpr std::int32_t  s_WestNode         = 2;
+constexpr std::int32_t  s_NorthNode        = 3;
+constexpr std::int32_t  s_SouthNode        = 4;
+constexpr std::int32_t  s_BottomNode       = 5;
+constexpr std::int32_t  s_OuterNode        = 6;
+constexpr std::uint32_t s_WallTopHullPlane = 0;
+constexpr std::uint32_t s_EastHullPlane    = 1;
+constexpr std::uint32_t s_WestHullPlane    = 2;
+constexpr std::uint32_t s_NorthHullPlane   = 3;
+constexpr std::uint32_t s_SouthHullPlane   = 4;
+constexpr std::uint32_t s_BottomHullPlane  = 5;
+constexpr std::uint32_t s_OuterHullPlane   = 6;
+
 //The height of the world's walls around the pool when they rise above the water.
 constexpr float s_WallTop = 8.0f;
 
 //The vertices and triangles of the pool pushed: its top's four corners stay, its waterline's four get copies that
 //move, its bottom's four move; each of the top's four edges gets a strip of two triangles.
-constexpr std::size_t s_PoolCorners     = 8;
-constexpr std::size_t s_WaterlineCopies = 4;
-constexpr std::size_t s_PoolTriangles   = 12;
-constexpr std::size_t s_StripTriangles  = 8;
-constexpr std::size_t s_PushedVertices  = s_PoolCorners + s_WaterlineCopies;
-constexpr std::size_t s_PushedTriangles = s_PoolTriangles + s_StripTriangles;
+constexpr std::size_t s_PoolCorners       = 8;
+constexpr std::size_t s_WaterlineCopies   = 4;
+constexpr std::size_t s_PoolTriangles     = 12;
+constexpr std::size_t s_TopEdges          = 4;
+constexpr std::size_t s_TrianglesPerStrip = 2;
+constexpr std::size_t s_StripTriangles    = s_TopEdges * s_TrianglesPerStrip;
+constexpr std::size_t s_PushedVertices    = s_PoolCorners + s_WaterlineCopies;
+constexpr std::size_t s_PushedTriangles   = s_PoolTriangles + s_StripTriangles;
 
 //How near a pushed vertex must be to where it is expected: the offsets are solved, not exact.
 constexpr double s_PositionTolerance = BSPWaterLengthEpsilon;
+
+//The distance after a number of halvings from the first.
+static double GetHalvedDistance(int halvings)
+{
+    constexpr double s_Halving = 2.0;
+
+    double distance = BSPWaterPushDistance;
+
+    for (int i = 0; i < halvings; ++i)
+        distance /= s_Halving;
+
+    return distance;
+}
 
 //A rectangle: center plus or minus the half extents u and v, wound counterclockwise seen along u x v.
 static std::vector<Vector3d> MakeRectangle(const Vector3d& center, const Vector3d& u, const Vector3d& v)
@@ -89,8 +124,10 @@ static BSPWaterBoundaryFace MakeFace(BSPWaterFaceKind kind, std::uint32_t plane,
 //A face of the kind on the axis-aligned rectangle from mins to maxs, flat along the axis outward points along.
 static BSPWaterBoundaryFace MakeFlatFace(BSPWaterFaceKind kind, std::uint32_t plane, const Vector3d& outward, const Vector3d& mins, const Vector3d& maxs)
 {
-    const auto center = (mins + maxs) * 0.5;
-    const auto half   = (maxs - mins) * 0.5;
+    constexpr double s_Half = 0.5;
+
+    const auto center = (mins + maxs) * s_Half;
+    const auto half   = (maxs - mins) * s_Half;
 
     const Vector3d x{half.x, 0, 0};
     const Vector3d y{0, half.y, 0};
@@ -139,6 +176,15 @@ static BSPWaterBodySurface MakeSurface(const BSPTurbulentFace& face)
     return surface;
 }
 
+//A matched surface of a body without turbulent faces: its air faces are its top.
+static BSPWaterBodySurface MakeInvisibleSurface()
+{
+    BSPWaterBodySurface surface;
+    surface.bInvisible = true;
+
+    return surface;
+}
+
 //The world's placement of its own water.
 static BSPWaterPlacement MakeWorldPlacement()
 {
@@ -152,14 +198,6 @@ static BSPWaterPlacement MakeWorldPlacement()
 //wallTop and in the pool. When eastThickness is above 0, the solid east of the pool ends that far from it.
 static BSPPointHull MakePoolHull(float wallTop, float eastThickness)
 {
-    constexpr std::int32_t s_RootNode   = 0;
-    constexpr std::int32_t s_EastNode   = 1;
-    constexpr std::int32_t s_WestNode   = 2;
-    constexpr std::int32_t s_NorthNode  = 3;
-    constexpr std::int32_t s_SouthNode  = 4;
-    constexpr std::int32_t s_BottomNode = 5;
-    constexpr std::int32_t s_OuterNode  = 6;
-
     const auto  solid = GetBSPLeafChild(s_SolidLeaf);
     const auto  empty = GetBSPLeafChild(s_EmptyLeaf);
     const float c     = static_cast<float>(s_HalfWidth);
@@ -178,13 +216,13 @@ static BSPPointHull MakePoolHull(float wallTop, float eastThickness)
     const auto east = eastThickness > 0 ? s_OuterNode : solid;
 
     hull.nodes = {
-        {static_cast<std::uint32_t>(s_RootNode), {empty, s_EastNode}},
-        {static_cast<std::uint32_t>(s_EastNode), {east, s_WestNode}},
-        {static_cast<std::uint32_t>(s_WestNode), {s_NorthNode, solid}},
-        {static_cast<std::uint32_t>(s_NorthNode), {solid, s_SouthNode}},
-        {static_cast<std::uint32_t>(s_SouthNode), {s_BottomNode, solid}},
-        {static_cast<std::uint32_t>(s_BottomNode), {empty, solid}},
-        {static_cast<std::uint32_t>(s_OuterNode), {empty, solid}},
+        {s_WallTopHullPlane, {empty, s_EastNode}},
+        {s_EastHullPlane, {east, s_WestNode}},
+        {s_WestHullPlane, {s_NorthNode, solid}},
+        {s_NorthHullPlane, {solid, s_SouthNode}},
+        {s_SouthHullPlane, {s_BottomNode, solid}},
+        {s_BottomHullPlane, {empty, solid}},
+        {s_OuterHullPlane, {empty, solid}},
     };
 
     hull.leafContents = {BSPContentsSolid, BSPContentsEmpty};
@@ -193,16 +231,28 @@ static BSPPointHull MakePoolHull(float wallTop, float eastThickness)
     return hull;
 }
 
+//Adds a node splitting by the plane to the hull, its children front and back, and returns its index.
+static std::int32_t AddNode(BSPPointHull& hull, const BSPRawPlane& plane, std::int32_t front, std::int32_t back)
+{
+    hull.planes.push_back(plane);
+    hull.nodes.push_back({static_cast<std::uint32_t>(hull.planes.size() - 1), {front, back}});
+
+    return static_cast<std::int32_t>(hull.nodes.size() - 1);
+}
+
 //A world's hull 0 that is solid everywhere.
 static BSPPointHull MakeSolidHull()
 {
+    constexpr std::uint32_t s_OnlyPlane = 0;
+    constexpr float         s_OnlyDist  = 0.0f;
+
     const auto solid = GetBSPLeafChild(s_SolidLeaf);
 
     BSPPointHull hull;
-    hull.planes       = {{{0, 0, 1}, 0.0f, s_PlaneZ}};
-    hull.nodes        = {{0, {solid, solid}}};
+    hull.planes       = {{{0, 0, 1}, s_OnlyDist, s_PlaneZ}};
+    hull.nodes        = {{s_OnlyPlane, {solid, solid}}};
     hull.leafContents = {BSPContentsSolid, BSPContentsEmpty};
-    hull.headNodes    = {0};
+    hull.headNodes    = {s_RootNode};
 
     return hull;
 }
@@ -230,6 +280,15 @@ static BSPWaterBodyMesh PushPool(const BSPWaterBodyShell& shell, const BSPPointH
 {
     const auto top    = MakeTopFace();
     auto       pushed = WeldAndPush(shell, MakeSurface(top), {top}, hull, {}).pushed;
+    Require(pushed.bWithinBudget && pushed.bodies.size() == 1, "the default budget pushes the body");
+
+    return std::move(pushed.bodies.front());
+}
+
+//The body without turbulent faces pushed in the hull.
+static BSPWaterBodyMesh PushInvisible(const BSPWaterBodyShell& shell, const BSPPointHull& hull)
+{
+    auto pushed = WeldAndPush(shell, MakeInvisibleSurface(), {}, hull, {}).pushed;
     Require(pushed.bWithinBudget && pushed.bodies.size() == 1, "the default budget pushes the body");
 
     return std::move(pushed.bodies.front());
@@ -268,40 +327,62 @@ static bool HasCorners(const BSPWaterBodyMesh& mesh, double reach, double z)
 //top stays, and the strips from it continue its plane into the walls.
 static void TestPool()
 {
-    const auto mesh  = PushPool(MakePoolShell(), MakePoolHull(s_WallTop, 0));
-    const auto reach = s_HalfWidth + BSPWaterPushDistance;
+    const auto mesh = PushPool(MakePoolShell(), MakePoolHull(s_WallTop, 0));
 
     Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance && !mesh.bSlopedWaterline, "the pool is pushed the full distance, its strips level");
     Require(mesh.vertices.size() == s_PushedVertices && mesh.triangles.size() == s_PushedTriangles, "the waterline's vertices get copies, and each of the top's edges a strip");
     Require(HasCorners(mesh, s_HalfWidth, 0), "the top's corners stay");
-    Require(HasCorners(mesh, reach, 0), "the waterline's copies move straight back, level with the top");
-    Require(HasCorners(mesh, reach, -s_Depth - BSPWaterPushDistance), "the bottom's corners move to the mitre of the walls and the bottom");
+    Require(HasCorners(mesh, s_PushedHalfWidth, 0), "the waterline's copies move straight back, level with the top");
+    Require(HasCorners(mesh, s_PushedHalfWidth, -s_Depth - BSPWaterPushDistance), "the bottom's corners move to the mitre of the walls and the bottom");
 }
 
 //A pool whose ground is level with the water: no solid rises over the level strips, so the strips slope down at 45
 //degrees into the walls.
 static void TestLevelGround()
 {
-    const auto mesh  = PushPool(MakePoolShell(), MakePoolHull(0, 0));
-    const auto reach = s_HalfWidth + BSPWaterPushDistance;
+    const auto mesh = PushPool(MakePoolShell(), MakePoolHull(0, 0));
 
     Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance && mesh.bSlopedWaterline, "the pool in level ground is pushed the full distance, its strips sloped");
-    Require(HasCorners(mesh, reach, -BSPWaterPushDistance), "the waterline's copies move back and down by the distance");
+    Require(HasCorners(mesh, s_PushedHalfWidth, -BSPWaterPushDistance), "the waterline's copies move back and down by the distance");
 }
 
-//A pool whose east wall is one unit thick: pushed half a unit, as deep again stays within the wall.
+//A pool whose east bank falls gently away from the waterline: the level push reaches over the bank, where its hull
+//fails before the strips are checked, and the sloped strips fit at the full distance.
+static void TestFallingBank()
+{
+    //How far the bank falls for each unit east of the pool.
+    constexpr float s_BankFall = 0.1f;
+
+    const float c     = static_cast<float>(s_HalfWidth);
+    const auto  solid = GetBSPLeafChild(s_SolidLeaf);
+    const auto  empty = GetBSPLeafChild(s_EmptyLeaf);
+
+    auto       hull = MakePoolHull(s_WallTop, 0);
+    const auto bank = AddNode(hull, {{s_BankFall, 0, 1}, s_BankFall * c, s_PlaneAnyZ}, empty, solid);
+
+    hull.nodes[s_EastNode].children[BSPFrontChild] = bank;
+
+    const auto mesh = PushPool(MakePoolShell(), hull);
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance && mesh.bSlopedWaterline, "the pool by a falling bank is pushed the full distance, its strips sloped");
+}
+
+//A pool whose east wall is one unit thick: pushed a quarter unit. At half a unit, the hull as deep again would reach
+//the wall's far side, where a body beyond it pushed as far would meet this one.
 static void TestThinWall()
 {
-    constexpr float s_Thickness = 1.0f;
+    constexpr float s_Thickness        = 1.0f;
+    constexpr int   s_ThinWallHalvings = 2;
 
     const auto mesh = PushPool(MakePoolShell(), MakePoolHull(s_WallTop, s_Thickness));
-    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == s_Thickness / 2, "a pool by a thin wall is pushed half its thickness");
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == GetHalvedDistance(s_ThinWallHalvings), "a pool by a wall one unit thick is pushed a quarter unit");
 }
 
 //A pool whose east wall is thinner than twice the least distance: it cannot be pushed, and keeps its welded mesh.
 static void TestTooThinWall()
 {
-    constexpr float s_Thickness = static_cast<float>(BSPWaterMinPushDistance * 1.5);
+    //The wall's thickness in times the least distance: more than it, less than twice it.
+    constexpr double s_ThicknessShare = 1.5;
+    constexpr float  s_Thickness      = static_cast<float>(BSPWaterMinPushDistance * s_ThicknessShare);
 
     const auto mesh = PushPool(MakePoolShell(), MakePoolHull(s_WallTop, s_Thickness));
     Require(mesh.result == BSPWaterMeshResult::Exposed && mesh.pushDistance == 0, "a pool by a wall too thin is exposed");
@@ -313,49 +394,43 @@ static void TestTooThinWall()
 //them, and the rest moves.
 static void TestLiquidSide()
 {
-    const double c     = s_HalfWidth;
-    auto         shell = MakePoolShell();
+    const double halfWidth = s_HalfWidth;
+    auto         shell     = MakePoolShell();
 
-    shell.faces[2] = MakeFlatFace(BSPWaterFaceKind::Solid, s_EastPlane, {1, 0, 0}, {c, -c, -s_Depth}, {c, 0, 0});
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Liquid, s_EastPlane, {1, 0, 0}, {c, 0, -s_Depth}, {c, c, 0}));
+    shell.faces[s_EastPlane] = MakeFlatFace(BSPWaterFaceKind::Solid, s_EastPlane, {1, 0, 0}, {halfWidth, -halfWidth, -s_Depth}, {halfWidth, 0, 0});
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Liquid, s_EastPlane, {1, 0, 0}, {halfWidth, 0, -s_Depth}, {halfWidth, halfWidth, 0}));
 
     const auto mesh  = PushPool(shell, MakePoolHull(s_WallTop, 0));
-    const auto reach = c + BSPWaterPushDistance;
+    const auto reach = s_PushedHalfWidth;
 
     Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance, "the pool with a liquid side is pushed the full distance");
-    Require(HasVertex(mesh, {c, c, 0}) && HasVertex(mesh, {c, 0, 0}) && HasVertex(mesh, {c, 0, -s_Depth}) && HasVertex(mesh, {c, c, -s_Depth}), "the liquid part's corners stay");
-    Require(!HasVertex(mesh, {reach, 0, 0}) && !HasVertex(mesh, {reach, 0, -reach}) && !HasVertex(mesh, {c, reach, 0}), "the vertices on the liquid part's edge get no moved copies");
+    Require(HasVertex(mesh, {halfWidth, halfWidth, 0}) && HasVertex(mesh, {halfWidth, 0, 0}) && HasVertex(mesh, {halfWidth, 0, -s_Depth}) && HasVertex(mesh, {halfWidth, halfWidth, -s_Depth}), "the liquid part's corners stay");
+    Require(!HasVertex(mesh, {reach, 0, 0}) && !HasVertex(mesh, {reach, 0, -reach}) && !HasVertex(mesh, {halfWidth, reach, 0}), "the vertices on the liquid part's edge get no moved copies");
     Require(HasVertex(mesh, {reach, -reach, 0}) && HasVertex(mesh, {reach, -reach, -reach}), "the solid part's far corners move to the mitre");
 
     for (const auto& vertex : mesh.vertices)
     {
-        const bool bBesideLiquid = vertex.y > s_PositionTolerance && vertex.x > c + s_PositionTolerance;
+        const bool bBesideLiquid = vertex.y > s_PositionTolerance && vertex.x > halfWidth + s_PositionTolerance;
         Require(!bBesideLiquid, "no vertex moves into the other liquid beyond the liquid part");
     }
 }
 
 //A body in solid everywhere whose top is air over its west half and a ceiling flush with it over its east half: the
-//vertices where the ceiling meets the air stay, pinned, as no strip can stand square to the plane against the air; the
-//ceiling's far corners move up into the solid.
+//vertices where the ceiling meets the air stay, pinned, as no strip could continue the air's plane from the ceiling;
+//the ceiling's far corners move up into the solid.
 static void TestFlushCeiling()
 {
-    const double c     = s_HalfWidth;
-    auto         shell = MakePoolShell();
+    const double halfWidth = s_HalfWidth;
+    auto         shell     = MakePoolShell();
 
-    shell.faces[0] = MakeFlatFace(BSPWaterFaceKind::Air, s_TopPlane, {0, 0, 1}, {-c, -c, 0}, {0, c, 0});
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, s_TopPlane, {0, 0, 1}, {0, -c, 0}, {c, c, 0}));
+    shell.faces[s_TopPlane] = MakeFlatFace(BSPWaterFaceKind::Air, s_TopPlane, {0, 0, 1}, {-halfWidth, -halfWidth, 0}, {0, halfWidth, 0});
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, s_TopPlane, {0, 0, 1}, {0, -halfWidth, 0}, {halfWidth, halfWidth, 0}));
 
-    BSPWaterBodySurface invisible;
-    invisible.bInvisible = true;
-
-    const auto pushed = WeldAndPush(shell, invisible, {}, MakeSolidHull(), {}).pushed;
-    Require(pushed.bWithinBudget, "the default budget pushes the body under the ceiling");
-
-    const auto& mesh  = pushed.bodies.front();
-    const auto  reach = c + BSPWaterPushDistance;
+    const auto mesh  = PushInvisible(shell, MakeSolidHull());
+    const auto reach = s_PushedHalfWidth;
 
     Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == BSPWaterPushDistance, "the body under the ceiling is pushed the full distance");
-    Require(HasVertex(mesh, {0, c, 0}) && HasVertex(mesh, {0, -c, 0}), "the vertices where the ceiling meets the air stay");
+    Require(HasVertex(mesh, {0, halfWidth, 0}) && HasVertex(mesh, {0, -halfWidth, 0}), "the vertices where the ceiling meets the air stay");
     Require(!HasVertex(mesh, {0, reach, BSPWaterPushDistance}) && !HasVertex(mesh, {0, -reach, BSPWaterPushDistance}), "they get no copies moved up");
     Require(HasVertex(mesh, {reach, reach, BSPWaterPushDistance}) && HasVertex(mesh, {reach, -reach, BSPWaterPushDistance}), "the ceiling's far corners move up into the corner of the solid");
 }
@@ -365,14 +440,13 @@ static void TestFlushCeiling()
 //pool exposed.
 static void TestStrayWall()
 {
-    constexpr float       s_NarrowGap      = static_cast<float>(BSPWaterWeldTolerances * BSPWaterVertexRounding / 2);
-    constexpr float       s_WideGap        = static_cast<float>(BSPWaterWeldTolerances * BSPWaterVertexRounding * 2);
-    constexpr std::size_t s_EastPlaneIndex = 1;
+    constexpr float s_NarrowGap = static_cast<float>(BSPWaterWeldTolerances * BSPWaterVertexRounding / 2);
+    constexpr float s_WideGap   = static_cast<float>(BSPWaterWeldTolerances * BSPWaterVertexRounding * 2);
 
     for (const float gap : {s_NarrowGap, s_WideGap})
     {
         auto hull = MakePoolHull(s_WallTop, 0);
-        hull.planes[s_EastPlaneIndex].dist += gap;
+        hull.planes[s_EastHullPlane].dist += gap;
 
         const auto mesh = PushPool(MakePoolShell(), hull);
 
@@ -387,46 +461,107 @@ static void TestStrayWall()
     }
 }
 
+//A pool whose east wall has a crack no wider than the weld distance half a unit in, parallel to it: far from the
+//shell's face, it is no rounding of it, and the pool is pushed only as far as its hulls stay short of the crack.
+static void TestCrackInWall()
+{
+    constexpr float s_CrackDepth    = 0.5f;
+    constexpr float s_CrackWidth    = static_cast<float>(BSPWaterWeldTolerances * BSPWaterVertexRounding / 2);
+    constexpr int   s_CrackHalvings = 3;
+
+    const float c     = static_cast<float>(s_HalfWidth);
+    const auto  solid = GetBSPLeafChild(s_SolidLeaf);
+    const auto  empty = GetBSPLeafChild(s_EmptyLeaf);
+
+    auto       hull       = MakePoolHull(s_WallTop, 0);
+    const auto crackEnd   = AddNode(hull, {{1, 0, 0}, c + s_CrackDepth + s_CrackWidth, s_PlaneX}, solid, empty);
+    const auto crackStart = AddNode(hull, {{1, 0, 0}, c + s_CrackDepth, s_PlaneX}, crackEnd, solid);
+
+    hull.nodes[s_EastNode].children[BSPFrontChild] = crackStart;
+
+    const auto mesh = PushPool(MakePoolShell(), hull);
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == GetHalvedDistance(s_CrackHalvings), "a crack inside the wall stops the push short of it");
+}
+
 //A body around a slot of solid narrower than twice the distance, in solid everywhere: pushed into the slot from both
 //sides, the slot's end would turn over, so the distance halves until both sides fit.
 static void TestNarrowSlot()
 {
-    constexpr double s_SlotWidth = 0.75;
+    constexpr double s_SlotWidth    = 0.75;
+    constexpr int    s_SlotHalvings = 2;
 
-    const double c = s_HalfWidth;
-    const double t = s_SlotWidth;
-    const double d = s_Depth;
+    const double halfWidth = s_HalfWidth;
+    const double slotWidth = s_SlotWidth;
+    const double depth     = s_Depth;
 
     std::uint32_t     plane = 0;
     BSPWaterBodyShell shell;
 
-    for (const double z : {0.0, -d})
+    //The top (air) and the bottom (solid), each in three pieces around the slot: west of it, east of it, and south of
+    //it across its width.
+    for (const double z : {0.0, -depth})
     {
         const auto kind = z == 0 ? BSPWaterFaceKind::Air : BSPWaterFaceKind::Solid;
         const auto up   = z == 0 ? 1.0 : -1.0;
-        shell.faces.push_back(MakeFlatFace(kind, plane, {0, 0, up}, {-c, -c, z}, {0, c, z}));
-        shell.faces.push_back(MakeFlatFace(kind, plane, {0, 0, up}, {t, -c, z}, {c, c, z}));
-        shell.faces.push_back(MakeFlatFace(kind, plane++, {0, 0, up}, {0, -c, z}, {t, 0, z}));
+        shell.faces.push_back(MakeFlatFace(kind, plane, {0, 0, up}, {-halfWidth, -halfWidth, z}, {0, halfWidth, z}));
+        shell.faces.push_back(MakeFlatFace(kind, plane, {0, 0, up}, {slotWidth, -halfWidth, z}, {halfWidth, halfWidth, z}));
+        shell.faces.push_back(MakeFlatFace(kind, plane++, {0, 0, up}, {0, -halfWidth, z}, {slotWidth, 0, z}));
     }
 
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {1, 0, 0}, {c, -c, -d}, {c, c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {-1, 0, 0}, {-c, -c, -d}, {-c, c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, -1, 0}, {-c, -c, -d}, {c, -c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane, {0, 1, 0}, {-c, c, -d}, {0, c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {t, c, -d}, {c, c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {1, 0, 0}, {0, 0, -d}, {0, c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {-1, 0, 0}, {t, 0, -d}, {t, c, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {0, 0, -d}, {t, 0, 0}));
+    //The outer walls, the north wall on either side of the slot, and the slot's two sides and end.
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {1, 0, 0}, {halfWidth, -halfWidth, -depth}, {halfWidth, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {-1, 0, 0}, {-halfWidth, -halfWidth, -depth}, {-halfWidth, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, -1, 0}, {-halfWidth, -halfWidth, -depth}, {halfWidth, -halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane, {0, 1, 0}, {-halfWidth, halfWidth, -depth}, {0, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {slotWidth, halfWidth, -depth}, {halfWidth, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {1, 0, 0}, {0, 0, -depth}, {0, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {-1, 0, 0}, {slotWidth, 0, -depth}, {slotWidth, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {0, 0, -depth}, {slotWidth, 0, 0}));
 
-    BSPWaterBodySurface invisible;
-    invisible.bInvisible = true;
+    const auto mesh = PushInvisible(shell, MakeSolidHull());
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == GetHalvedDistance(s_SlotHalvings), "the slot's sides fit at a quarter of the distance");
+}
 
-    const auto pushed = WeldAndPush(shell, invisible, {}, MakeSolidHull(), {}).pushed;
-    Require(pushed.bWithinBudget, "the default budget pushes the body around the slot");
+//A bipyramid in solid everywhere whose waist has a notch that narrows to its mouth: pushed the full distance, the
+//notch's sides cross near the mouth, and the triangles that cross share only the apex. They cross all the same, so
+//the distance halves until the sides fit.
+static void TestNotchCrossing()
+{
+    constexpr double s_Height = 40.0;
 
-    const auto& mesh     = pushed.bodies.front();
-    const auto  expected = BSPWaterPushDistance / 4;
-    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == expected, "the slot's sides fit at a quarter of the distance");
+    //The waist, counterclockwise seen from above: a square with a notch from its north side, one unit wide at its
+    //mouth and eight at its end.
+    const std::vector<Vector3d> waist{
+        {-10, -10, 0},
+        {10, -10, 0},
+        {10, 10, 0},
+        {0.5, 10, 0},
+        {4, 0, 0},
+        {-4, 0, 0},
+        {-0.5, 10, 0},
+        {-10, 10, 0},
+    };
+
+    const Vector3d top{0, 0, s_Height};
+    const Vector3d bottom{0, 0, -s_Height};
+
+    BSPWaterBodyShell shell;
+    std::uint32_t     plane = 0;
+
+    for (std::size_t i = 0; i < waist.size(); ++i)
+    {
+        const auto& a = waist[i];
+        const auto& b = waist[(i + 1) % waist.size()];
+
+        for (const auto& corners : {std::vector<Vector3d>{a, b, top}, std::vector<Vector3d>{b, a, bottom}})
+        {
+            const auto outward = MakeUnitVector(Cross(corners[1] - corners[0], corners[2] - corners[0]));
+            shell.faces.push_back(MakeFace(BSPWaterFaceKind::Solid, plane++, outward, corners));
+        }
+    }
+
+    const auto mesh = PushInvisible(shell, MakeSolidHull());
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance < BSPWaterPushDistance, "the notch's crossing sides halve the distance");
 }
 
 //A body that is not closed stays as it is, a body without solid faces stays where it is, closed, and so does one whose
@@ -443,21 +578,21 @@ static void TestUnpushedBodies()
     const auto pushed = PushWaterBodyMeshes(welded, {shell}, {unmatched}, {top}, MakePoolHull(s_WallTop, 0), MakeWorldPlacement());
     Require(pushed.bWithinBudget && pushed.bodies.front().result == BSPWaterMeshResult::Unmatched, "an unmatched body stays unmatched");
 
-    auto airShell = MakePoolShell();
+    auto liquidSideShell = MakePoolShell();
 
-    for (auto& face : airShell.faces)
+    for (auto& face : liquidSideShell.faces)
         face.kind = BSPWaterFaceKind::Liquid;
 
-    airShell.faces.front().kind = BSPWaterFaceKind::Air;
+    liquidSideShell.faces[s_TopPlane].kind = BSPWaterFaceKind::Air;
 
-    const auto mesh = PushPool(airShell, MakePoolHull(s_WallTop, 0));
+    const auto mesh = PushPool(liquidSideShell, MakePoolHull(s_WallTop, 0));
     Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == 0 && mesh.vertices.size() == s_PoolCorners, "a body of liquid sides stays where it is");
 
     //A solid bottom between liquid sides: each of its vertices is pinned, so it stays, though it counts as pushed.
-    auto bottomShell                      = airShell;
-    bottomShell.faces[s_BottomPlane].kind = BSPWaterFaceKind::Solid;
+    auto solidBottomShell                      = liquidSideShell;
+    solidBottomShell.faces[s_BottomPlane].kind = BSPWaterFaceKind::Solid;
 
-    const auto pinned = PushPool(bottomShell, MakePoolHull(s_WallTop, 0));
+    const auto pinned = PushPool(solidBottomShell, MakePoolHull(s_WallTop, 0));
     Require(pinned.result == BSPWaterMeshResult::Closed && pinned.vertices.size() == s_PoolCorners && pinned.triangles.size() == s_PoolTriangles, "a solid bottom between liquid sides stays where it is, pinned");
     Require(HasCorners(pinned, s_HalfWidth, -s_Depth), "the pinned bottom's corners stay");
 }
@@ -475,16 +610,26 @@ static void TestCrossingTriangles()
     const std::array<Vector3d, BSPTriangleCorners> standing{Vector3d{0, 0, 0}, Vector3d{0, 0, s_Size}, Vector3d{s_Size, 0, s_Size}};
     Require(!DoTrianglesCross(level, standing), "a triangle standing on another touches it");
 
-    const double                                   near = BSPWaterLengthEpsilon / 2;
-    const std::array<Vector3d, BSPTriangleCorners> grazing{Vector3d{0, 0, -near}, Vector3d{0, 0, s_Size}, Vector3d{s_Size, 0, s_Size}};
+    const double                                   grazeDepth = BSPWaterLengthEpsilon / 2;
+    const std::array<Vector3d, BSPTriangleCorners> grazing{Vector3d{0, 0, -grazeDepth}, Vector3d{0, 0, s_Size}, Vector3d{s_Size, 0, s_Size}};
     Require(!DoTrianglesCross(level, grazing), "a triangle through another by less than the epsilon touches it");
 
     const std::array<Vector3d, BSPTriangleCorners> above{Vector3d{-s_Size, -s_Size, s_Size}, Vector3d{s_Size, -s_Size, s_Size}, Vector3d{0, s_Size, s_Size}};
     const std::array<Vector3d, BSPTriangleCorners> shifted{Vector3d{0, -s_Size, 0}, Vector3d{s_Size, s_Size, 0}, Vector3d{-s_Size, s_Size, 0}};
     Require(!DoTrianglesCross(level, above) && !DoTrianglesCross(level, shifted), "parallel triangles, apart or in one plane, do not cross");
 
-    const std::array<Vector3d, BSPTriangleCorners> beside{Vector3d{2 * s_Size, 0, -s_Size}, Vector3d{2 * s_Size, 0, s_Size}, Vector3d{3 * s_Size, 0, 0}};
+    //An upright triangle a gap east of the level one's eastmost corner, through its plane.
+    const double                                   besideX = s_Size + s_Size;
+    const std::array<Vector3d, BSPTriangleCorners> beside{Vector3d{besideX, 0, -s_Size}, Vector3d{besideX, 0, s_Size}, Vector3d{besideX + s_Size, 0, 0}};
     Require(!DoTrianglesCross(level, beside), "a triangle through the other's plane beside it does not cross it");
+
+    //Two upright triangles from the level one's southwest corner along its diagonal: one into it crosses it, one away
+    //from it only touches it at the corner.
+    const double                                   far = s_Size + s_Size;
+    const std::array<Vector3d, BSPTriangleCorners> intoCorner{Vector3d{-s_Size, -s_Size, 0}, Vector3d{s_Size, s_Size, -s_Size}, Vector3d{s_Size, s_Size, s_Size}};
+    const std::array<Vector3d, BSPTriangleCorners> awayFromCorner{Vector3d{-s_Size, -s_Size, 0}, Vector3d{-far, -far, -s_Size}, Vector3d{-far, -far, s_Size}};
+    Require(DoTrianglesCross(level, intoCorner), "a triangle through another from a corner they share crosses it");
+    Require(!DoTrianglesCross(level, awayFromCorner), "a triangle away from another from a corner they share touches it");
 }
 
 //The budget's boundaries are exact to the unit: the work and the held vertices pushing the pool spends are enough,
@@ -495,23 +640,27 @@ static void TestPushBudget()
     const auto shell = MakePoolShell();
     const auto hull  = MakePoolHull(s_WallTop, 0);
 
-    const auto exact = WeldAndPush(shell, MakeSurface(top), {top}, hull, {}).pushed;
+    const auto pushWithin = [&](const BSPWaterBudget& budget) {
+        return WeldAndPush(shell, MakeSurface(top), {top}, hull, budget).pushed;
+    };
+
+    const auto exact = pushWithin({});
     Require(exact.bWithinBudget && exact.work > 0 && exact.peakHeldVertices > 0, "pushing the pool spends work and holds vertices");
 
     BSPWaterBudget budget;
     budget.maxWork = exact.work;
-    Require(WeldAndPush(shell, MakeSurface(top), {top}, hull, budget).pushed.bWithinBudget, "a work budget of exactly the work pushes the pool");
+    Require(pushWithin(budget).bWithinBudget, "a work budget of exactly the work pushes the pool");
 
     budget.maxWork      = exact.work - 1;
-    const auto overWork = WeldAndPush(shell, MakeSurface(top), {top}, hull, budget).pushed;
+    const auto overWork = pushWithin(budget);
     Require(!overWork.bWithinBudget && overWork.bodies.empty(), "a unit less work than needed pushes nothing");
 
     budget                 = {};
     budget.maxHeldVertices = exact.peakHeldVertices;
-    Require(WeldAndPush(shell, MakeSurface(top), {top}, hull, budget).pushed.bWithinBudget, "a held vertex budget of exactly the peak pushes the pool");
+    Require(pushWithin(budget).bWithinBudget, "a held vertex budget of exactly the peak pushes the pool");
 
     budget.maxHeldVertices = exact.peakHeldVertices - 1;
-    const auto overHeld    = WeldAndPush(shell, MakeSurface(top), {top}, hull, budget).pushed;
+    const auto overHeld    = pushWithin(budget);
     Require(!overHeld.bWithinBudget && overHeld.bodies.empty(), "a vertex less than the peak pushes nothing");
 }
 
@@ -519,12 +668,15 @@ int main()
 {
     TestPool();
     TestLevelGround();
+    TestFallingBank();
     TestThinWall();
     TestTooThinWall();
     TestLiquidSide();
     TestFlushCeiling();
     TestStrayWall();
+    TestCrackInWall();
     TestNarrowSlot();
+    TestNotchCrossing();
     TestUnpushedBodies();
     TestCrossingTriangles();
     TestPushBudget();

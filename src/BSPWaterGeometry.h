@@ -11,8 +11,8 @@
 #    include <algorithm>
 #    include <array>
 #    include <cmath>
-#    include <limits>
 #    include <cstddef>
+#    include <limits>
 #    include <utility>
 #    include <vector>
 
@@ -337,12 +337,15 @@ inline std::array<double, BSPTriangleCorners> GetPlaneDistances(const std::array
     return {Dot(corners[0] - origin, normal), Dot(corners[1] - origin, normal), Dot(corners[2] - origin, normal)};
 }
 
-//The part of the line along direction that the triangle covers where it crosses a plane, given its corners' distances
-//from the plane: from low to high, as positions along direction.
-inline void GetCrossingSpan(const std::array<Vector3d, BSPTriangleCorners>& corners, const std::array<double, BSPTriangleCorners>& distances, const Vector3d& direction, double& low, double& high)
+//The span, from low to high as positions along direction, of the segment where the triangle crosses a plane, given its
+//corners' distances from the plane.
+inline std::pair<double, double> GetCrossingSpan(const std::array<Vector3d, BSPTriangleCorners>& corners, const std::array<double, BSPTriangleCorners>& distances, const Vector3d& direction)
 {
-    low  = std::numeric_limits<double>::infinity();
-    high = -std::numeric_limits<double>::infinity();
+    //Each edge meets the plane at most at its first corner and at one point inside it.
+    constexpr std::size_t s_EdgeMeetings = 2;
+
+    double low  = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
 
     for (std::size_t i = 0; i < BSPTriangleCorners; ++i)
     {
@@ -350,12 +353,14 @@ inline void GetCrossingSpan(const std::array<Vector3d, BSPTriangleCorners>& corn
         const double      a = distances[i];
         const double      b = distances[j];
 
-        std::array<Vector3d, 2> points{};
-        std::size_t             count = 0;
+        std::array<Vector3d, s_EdgeMeetings> points{};
+        std::size_t                          count = 0;
 
+        //The edge's first corner on the plane.
         if (a == 0)
             points[count++] = corners[i];
 
+        //The edge crossing the plane between its corners.
         if ((a < 0 && b > 0) || (a > 0 && b < 0))
             points[count++] = corners[i] + (corners[j] - corners[i]) * (a / (a - b));
 
@@ -366,6 +371,8 @@ inline void GetCrossingSpan(const std::array<Vector3d, BSPTriangleCorners>& corn
             high               = std::max(high, along);
         }
     }
+
+    return {low, high};
 }
 
 //Whether two triangles cross: each has corners farther than BSPWaterLengthEpsilon on both sides of the other's plane,
@@ -386,14 +393,10 @@ inline bool DoTrianglesCross(const std::array<Vector3d, BSPTriangleCorners>& a, 
     if (!StraddlesPlane(bDistances) || !StraddlesPlane(aDistances))
         return false;
 
-    double aLow  = 0;
-    double aHigh = 0;
-    double bLow  = 0;
-    double bHigh = 0;
-    GetCrossingSpan(a, aDistances, line, aLow, aHigh);
-    GetCrossingSpan(b, bDistances, line, bLow, bHigh);
+    const auto aSpan = GetCrossingSpan(a, aDistances, line);
+    const auto bSpan = GetCrossingSpan(b, bDistances, line);
 
-    return std::min(aHigh, bHigh) - std::max(aLow, bLow) > BSPWaterLengthEpsilon;
+    return std::min(aSpan.second, bSpan.second) - std::max(aSpan.first, bSpan.first) > BSPWaterLengthEpsilon;
 }
 
 //A square on the plane, centered on the projection of center onto it and large enough to contain the plane's
