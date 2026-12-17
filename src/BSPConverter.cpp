@@ -1462,6 +1462,9 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);
 
+    //The volumes are found, reported and counted; they are not exported yet, and their water stays thin water faces.
+    BuildBSPWaterVolumes(source, models, diagnostics, statistics);
+
     const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
 
     CGLTFDocumentBuilder document(request.options.bEmbedTextures, s_ExternalImageDirectory);

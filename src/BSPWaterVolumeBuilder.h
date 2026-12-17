@@ -1,0 +1,84 @@
+#if !defined(BSP_WATER_VOLUME_BUILDER_H)
+#    define BSP_WATER_VOLUME_BUILDER_H
+
+#    ifdef _WIN32
+#        pragma once
+#    endif
+
+#    include "BSPPointHull.h"
+#    include "BSPWaterMesh.h"
+#    include "BSPWaterPlacement.h"
+#    include "BSPWaterRelations.h"
+#    include "BSPWaterSurface.h"
+#    include "BSPWaterVolume.h"
+
+#    include <cstdint>
+#    include <vector>
+
+//Runs the water volume generator over the water a map places: finds the bodies of each model's water, their shells,
+//surfaces and meshes, relates the bodies of all the models into groups and decides which groups are volumes. The water
+//of a group that is none stays the thin water faces the converter exports anyway.
+namespace GoldSrcAssetConverter
+{
+//A model's water as the map places it: where (the world's placement of model 0, or a brush water entity's), whether it
+//may move (BSPBrushWaterEntity::bMoves), why none of its bodies can be a volume whatever they are (RotatedEntity,
+//SharedModel), None when there is no such reason, and the turbulent faces the converter exports as its water, each with
+//the material that draws it. A rotated entity's water is not placed: the other models' water does not meet it.
+struct BSPWaterVolumeSource
+{
+    BSPWaterPlacement             placement{};
+    bool                          bMoves{};
+    BSPWaterVolumeBlock           block{};
+    std::vector<BSPTurbulentFace> faces{};
+    std::vector<std::uint32_t>    materials{}; //materials[i] for faces[i]
+};
+
+//A body of a model's water: its liquid (BSPWaterBody::contents), its group, why it cannot be a volume itself
+//(BSPWaterBodyRelation::block), and, when its group is a volume, its mesh as PushWaterBodyMeshes leaves it and the
+//turbulent faces of its surface (BSPWaterBodySurface::faces), which are empty otherwise.
+struct BSPWaterVolumeBody
+{
+    std::int32_t                     contents{};
+    std::uint32_t                    group{};
+    BSPWaterVolumeBlock              block{};
+    BSPWaterBodyMesh                 mesh{};
+    std::vector<BSPWaterSurfaceFace> surface{};
+};
+
+//The bodies of a model's water. bOutOfBudget is true when a step of the generator took more than the budget on the
+//water: its bodies cannot be volumes (OutOfBudget), and it has none when finding the fragments of its cells did.
+struct BSPWaterVolumeModel
+{
+    bool                            bOutOfBudget{};
+    std::vector<BSPWaterVolumeBody> bodies{};
+};
+
+//A group of bodies (BSPWaterBodyRelation::group): why it is not a volume, None when it is, the body that reason comes
+//from (the first of the group that cannot be a volume, the first of the group for NoClosedBody and NoSurface, the first
+//drawn with another material than the bodies before it for SeveralMaterials), and how many bodies it has.
+struct BSPWaterVolumeGroup
+{
+    BSPWaterVolumeBlock block{};
+    std::uint32_t       model{}; //index into the sources
+    std::uint32_t       body{};
+    std::uint32_t       bodyCount{};
+};
+
+//The bodies of each source's water, and the groups they form, numbered as RelateWaterBodies numbers them.
+struct BSPWaterVolumes
+{
+    std::vector<BSPWaterVolumeModel> models{}; //models[i] for sources[i]
+    std::vector<BSPWaterVolumeGroup> groups{};
+};
+
+//Finds the bodies of each source's water and decides which groups of them are volumes. A model's water goes through
+//FindModelWater (the world's) or FindBrushWater, FindWaterFragments and FindWaterBodies; unless the source gives a
+//reason against volumes, its bodies then go through FindWaterBodyShells, PlaceWaterBodyShells, MatchWaterSurfaces,
+//WeldWaterBodyMeshes and PushWaterBodyMeshes, among the placements of the other brush water sources. RelateWaterBodies
+//then joins the bodies of all the sources, and a group it makes a volume stays one when its surfaces are drawn with one
+//material: a group whose surfaces have several (SeveralMaterials), or none (NoSurface), would leave the volume without
+//the one material it is drawn with. The sources' entities must differ, and only the world's may be 0.
+BSPWaterVolumes BuildWaterVolumes(const BSPPointHull& hull, const std::vector<BSPWaterVolumeSource>& sources, const BSPWaterBudget& budget = {});
+} // namespace GoldSrcAssetConverter
+
+#endif

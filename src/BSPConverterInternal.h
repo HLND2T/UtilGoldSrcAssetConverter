@@ -8,6 +8,7 @@
 #    include "GoldSrcAssetConverterCore.h"
 #    include "BSPEntityLumpParser.h"
 #    include "BSPFileReader.h"
+#    include "BSPWaterVolumeBuilder.h"
 #    include "ConversionCommon.h"
 #    include "GLTFDocumentBuilder.h"
 #    include "SHA256.h"
@@ -181,6 +182,19 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 //(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
 //with the plane normal and the texture coordinates of its texinfo.
 void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive);
+
+//The water volumes of a map: the placement of each model's water the generator took, and what it built of it.
+struct BSPMapWaterVolumes
+{
+    std::vector<BSPWaterPlacement> placements{}; //placements[i] for volumes.models[i]
+    BSPWaterVolumes                volumes{};
+};
+
+//Builds the volumes of the map's water (BSPWaterVolumeConverter.cpp), when the options export them, from the water
+//faces the geometry exports: the world's water and each brush water entity's (see BuildWaterVolumes). Each group that
+//stays thin water is a WaterVolumeDegraded diagnostic, and the bodies and groups are counted in the statistics. Empty
+//when the options export no volumes.
+BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
 //GL_Upload8 converts it: palette index 255 of '{' textures is transparent black. False with a reason when the record

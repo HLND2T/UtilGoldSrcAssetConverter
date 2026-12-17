@@ -1885,6 +1885,7 @@ int main(int argc, char** argv)
               << ", unreferenced submodels " << statistics.unreferencedSubmodelCount << '\n'
               << "  meshes " << statistics.meshCount << ", materials " << statistics.materialCount << ", textures " << statistics.textureCount << " (" << statistics.missingTextureCount
               << " missing), lightmap pages " << statistics.lightmapPageCount << ", lightmap layers " << statistics.lightmapCount << '\n'
+              << "  water bodies " << statistics.waterBodyCount << ", water volumes " << statistics.waterVolumeCount << " (" << statistics.waterVolumeBodyCount << " bodies), thin water groups " << statistics.degradedWaterGroupCount << '\n'
               << "  visibility bytes " << statistics.visibilityDataBytes << ", collision bytes " << statistics.collisionDataBytes << '\n'
               << "  shadow proxy " << GetShadowProxyOutcomeName(shadowProxy.outcome) << '\n'
               << "  warnings " << summary.warningCount + shadowProxy.warningCount << ", cache key " << summary.szCacheKey << '\n';

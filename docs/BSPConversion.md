@@ -25,7 +25,8 @@ face lightmap extents up to 1024 texels, wider initial bounds for face texture c
 3. **Entities.** The entity lump is tokenized as `COM_Parse` reads it (`InvalidEntityLump` on a syntax error). Every
    entity keeps its index in the lump and its key values in file order, duplicates included. The worldspawn is found
    by class name, not by position; a missing or repeated worldspawn is a warning.
-4. **Geometry.** Every face of every model (see below), materials, lightmap atlases, meshes and the scene nodes.
+4. **Geometry.** Every face of every model (see below), the water volumes (see "Water volumes"), materials,
+   lightmap atlases, meshes and the scene nodes.
 5. **Output.** tinygltf writes the document; the asset goes to the request's output sink, which is required, with the
    external images, the sky's cube map, the area light descriptor and the render manifest after it (see "Output
    layout").
@@ -185,7 +186,9 @@ ConverterVersion 25 (`UtilGoldSrcAssetConverterAPI_014`) exports water, slime an
 boundaries, with the water options, and rebuilds water faces as fans instead of subdividing them. ConverterVersion 26
 and extras schema 6 give transmissive liquids a white base color, their texture named by the material extras'
 `liquidTexture`, keep every liquid opaque at a zero `waterTransmissionFactor`, and require the water attenuation color
-in (0, 1] and its distance above 0 (see "Materials and textures").
+in (0, 1] and its distance above 0 (see "Materials and textures"). `UtilGoldSrcAssetConverterAPI_015` adds the
+`WaterVolumeDegraded` diagnostic and the water volume counts of `ConversionStatistics` (see "Water volumes") and leaves
+the conversion's output and versions as they are.
 
 ## Environment light
 
@@ -402,12 +405,41 @@ default white base color; its texture stays in the asset, as the material extras
 still gives the magenta placeholder. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
 transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes, which
-the converter does not generate yet: they are validated (color components in (0, 1], white meaning no absorption;
-distance finite and above 0) and part of the cache key, which `area-lights.json` records, and change no geometry,
-material or light.
+the converter finds and reports but does not export yet (see "Water volumes"): they are validated (color components in
+(0, 1], white meaning no absorption; distance finite and above 0) and part of the cache key, which `area-lights.json`
+records, and change no geometry, material or light.
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.
+
+## Water volumes
+
+When `bExportWaterVolumes` is on and `waterTransmissionFactor` above 0, the converter finds which of the map's water
+could be a closed volume, a medium a path tracer enters through its surface. It is not exported yet: every water face
+stays the thin water described in "Materials and textures", and the output is the same with the option off.
+
+The water is the world's (its leaves of liquid contents) and each brush water entity's (an entity whose `skin` is
+liquid contents and whose model is an inline submodel: the non-empty leaves of the model, as the engine gives a point
+there the skin). The connected cells of one liquid of a model are a body. Each body's boundary is matched with the
+water faces the converter exports for its model, welded into a mesh, and its faces on walls and floors pushed into the
+solid behind them, and those against other water into that water. Bodies whose boundaries meet another model's water
+join a group: a group is one volume or none. A group is none, its water staying thin, for the first reason found:
+
+- an entity rotates its model, or more than one entity shows the model (one mesh would serve all of them);
+- finding a model's water takes more than the generator's budget;
+- a body borders water of another liquid of its model, or meets another model's water of another liquid;
+- an entity may move: it has a `targetname`, is a door that starts open, or is of a class that moves by itself;
+- a body's surface does not close it, or no body of the group is closed;
+- a body meets water the generator does not place (a rotated entity's), or a leaf of more than one body;
+- two bodies meet face to face, the liquid faces of both staying where they are;
+- the water faces of the group have more than one texture, or the group has none, so there is no one material to
+  draw it with.
+
+Each group that is none is an `Info` diagnostic `WaterVolumeDegraded` naming the group, its bodies, the reason and the
+body it comes from; so is a model whose water exceeds the budget before it has bodies, and the map's water when its
+hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the bodies (`waterBodyCount`), the groups that are
+volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`), and the groups that stay thin water
+(`degradedWaterGroupCount`); all are 0 when the options export no volumes.
 
 ## Shadow proxy
 
