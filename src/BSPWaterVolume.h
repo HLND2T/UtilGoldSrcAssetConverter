@@ -31,6 +31,10 @@ bool IsLiquidContents(std::int32_t contents);
 //"water", "slime" or "lava" of a liquid contents, or null when contents is not liquid.
 const char* GetLiquidContentsType(std::int32_t contents);
 
+//The liquid a contents names: BSPContentsWater for water and its currents, BSPContentsSlime, BSPContentsLava, or 0 for
+//contents that are not liquid. Currents compare equal to water, as the engine treats them.
+std::int32_t NormalizeLiquidContents(std::int32_t contents);
+
 //A half-space of a convex cell: the plane of a node on the cell's BSP path, and whether the cell is on its front side.
 struct BSPCellHalfSpace
 {
@@ -49,6 +53,7 @@ struct BSPWaterCell
 //The liquid cells of one model, and the model's bounds, which close every cell with six axial half-spaces.
 struct BSPModelWater
 {
+    std::uint32_t             model{};
     Vector3d                  mins{};
     Vector3d                  maxs{};
     std::vector<BSPWaterCell> cells{};

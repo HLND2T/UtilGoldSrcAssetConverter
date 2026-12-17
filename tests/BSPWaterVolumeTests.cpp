@@ -216,6 +216,15 @@ static void TestLiquidContentsType()
     Require(GetLiquidContentsType(s_ClipContents) == nullptr && GetLiquidContentsType(s_TranslucentContents) == nullptr, "the contents next to the current range name no liquid");
 }
 
+static void TestNormalizeLiquidContents()
+{
+    Require(NormalizeLiquidContents(BSPContentsWater) == BSPContentsWater, "water is water");
+    Require(NormalizeLiquidContents(BSPContentsCurrent0) == BSPContentsWater && NormalizeLiquidContents(BSPContentsCurrentDown) == BSPContentsWater, "the water currents are water");
+    Require(NormalizeLiquidContents(BSPContentsSlime) == BSPContentsSlime && NormalizeLiquidContents(BSPContentsLava) == BSPContentsLava, "slime and lava keep their liquid");
+    Require(NormalizeLiquidContents(BSPContentsSolid) == 0 && NormalizeLiquidContents(BSPContentsEmpty) == 0 && NormalizeLiquidContents(BSPContentsSky) == 0, "solid, empty and sky name no liquid");
+    Require(NormalizeLiquidContents(s_ClipContents) == 0 && NormalizeLiquidContents(s_TranslucentContents) == 0, "the contents next to the current range name no liquid");
+}
+
 int main()
 {
     TestFindWaterCells();
@@ -224,6 +233,7 @@ int main()
     TestFindBrushWater();
     TestFindWaterWithoutRoot();
     TestLiquidContentsType();
+    TestNormalizeLiquidContents();
 
     std::cout << "UtilGoldSrcAssetConverter water volume tests passed\n";
 

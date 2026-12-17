@@ -38,15 +38,20 @@ constexpr std::size_t BSPMaxWaterCells = 1024;
 struct BSPWaterBody
 {
     std::uint32_t              id{};       // the body's order by its smallest cell index
-    std::int32_t               contents{}; // the liquid contents its cells share
+    std::int32_t               contents{}; // the liquid its cells share, as NormalizeLiquidContents names it
     std::vector<std::uint32_t> cells{};    // indices into the BSPModelWater::cells of the body, ascending
 };
 
 //Partitions the water's cells into connected bodies of one liquid: two cells join a body when they share a boundary of
 //positive area (the portal of the BSP node where their paths part on opposite sides). Cells that only touch at a vertex
-//or edge stay apart, as do cells of different liquids. The water must come from FindModelWater or FindBrushWater on a
-//usable hull. Empty when the water has no cells or more cells than the generator connects.
+//or edge stay apart, as do cells of different liquids; a water current is water. The water must come from
+//FindModelWater or FindBrushWater on a usable hull. Empty when the water has no cells or more cells than the generator
+//connects.
 std::vector<BSPWaterBody> FindWaterBodies(const BSPModelWater& water, const BSPPointHull& hull);
+
+//The convex polygon of the portal on planeIndex, clipped by the box and every half-space of clip; empty when the portal
+//has no area. The vertices lie on the plane.
+std::vector<Vector3d> MakePortalPolygon(const BSPPointHull& hull, std::uint32_t planeIndex, const std::vector<BSPCellHalfSpace>& clip, const Vector3d& mins, const Vector3d& maxs);
 } // namespace GoldSrcAssetConverter
 
 #endif

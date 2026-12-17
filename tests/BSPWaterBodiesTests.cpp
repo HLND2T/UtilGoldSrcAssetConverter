@@ -243,6 +243,24 @@ static void TestFindWaterBodiesMixedLiquids()
     Require(bodies[0].contents == BSPContentsWater && bodies[1].contents == BSPContentsLava, "each body keeps its liquid");
 }
 
+static void TestFindWaterBodiesCurrent()
+{
+    //A water current is water, as the engine treats it: the current walked first joins the still water behind it, and
+    //the body names their liquid, water.
+    const BSPPointHull hull = {
+        {{{0, 0, 1}, 0.0f, s_PlaneZ}},
+        {{0, {GetBSPLeafChild(0), GetBSPLeafChild(1)}}},
+        {BSPContentsCurrent0, BSPContentsWater},
+        {0},
+    };
+
+    const auto water  = FindModelWater(hull, s_WorldModel, MakeModelMins(), MakeModelMaxs());
+    const auto bodies = FindWaterBodies(water, hull);
+
+    Require(bodies.size() == 1, "a water current next to still water is one body");
+    Require(bodies[0].contents == BSPContentsWater, "the body's liquid is water");
+}
+
 static void TestFindWaterBodiesTranslated()
 {
     //The model lies far from the world origin, so the portal square must be centered on the model, not the origin.
@@ -342,6 +360,7 @@ int main()
     TestFindWaterBodiesEdgeTouch();
     TestFindWaterBodiesVertexTouch();
     TestFindWaterBodiesMixedLiquids();
+    TestFindWaterBodiesCurrent();
     TestFindWaterBodiesTranslated();
     TestFindWaterBodiesObliqueEdgeTouch();
     TestFindWaterBodiesTransitive();

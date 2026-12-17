@@ -27,6 +27,17 @@ const char* GetLiquidContentsType(std::int32_t contents)
     }
 }
 
+std::int32_t NormalizeLiquidContents(std::int32_t contents)
+{
+    if (contents == BSPContentsSlime)
+        return BSPContentsSlime;
+
+    if (contents == BSPContentsLava)
+        return BSPContentsLava;
+
+    return IsLiquidContents(contents) ? BSPContentsWater : 0;
+}
+
 //Whether a leaf's contents is the non-empty region of a brush: PM_LinkContents returns the entity's skin for a point
 //there, so the brush's non-empty leaves are its water.
 static bool IsNonEmptyContents(std::int32_t contents)
@@ -39,8 +50,9 @@ static bool IsNonEmptyContents(std::int32_t contents)
 static BSPModelWater FindModelCells(const BSPPointHull& hull, std::uint32_t model, const Vector3d& mins, const Vector3d& maxs, bool (*predicate)(std::int32_t))
 {
     BSPModelWater water;
-    water.mins = mins;
-    water.maxs = maxs;
+    water.model = model;
+    water.mins  = mins;
+    water.maxs  = maxs;
 
     if (model >= hull.headNodes.size() || hull.headNodes[model] < 0)
         return water;
