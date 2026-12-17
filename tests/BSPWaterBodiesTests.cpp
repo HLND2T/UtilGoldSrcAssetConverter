@@ -4,6 +4,7 @@
 #include "BSPWaterBodies.h"
 #include "BSPWaterGeometry.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -160,6 +161,38 @@ static void TestFindBrushWaterEntities()
 
         const auto& found = water[waterIndex++];
         Require(found.entity == i && found.model == cases[i].model && found.contents == cases[i].contents, "a water entity keeps its index, model and contents");
+    }
+}
+
+//The skin key matches as the game's entvars fields do, ignoring case and trailing spaces, the last pair winning.
+static void TestBrushWaterSkinKey()
+{
+    //The skin keys of the cases, each on an entity of its own, and whether the entity is water.
+    const std::vector<std::vector<BSPEntityKeyValue>> skins = {
+        {{"Skin", "-3"}},
+        {{"SKIN ", "-3"}},
+        {{"skin", "-3"}, {"Skin", "0"}},
+        {{"skin", "0"}, {"SKIN", "-3"}},
+    };
+    const std::vector<bool> bWater = {true, true, false, true};
+
+    std::vector<BSPEntity> entities;
+
+    for (std::size_t i = 0; i < skins.size(); ++i)
+    {
+        auto entity = MakeEntity(static_cast<std::uint32_t>(i), "func_water", "*1", nullptr);
+        entity.keyValues.insert(entity.keyValues.end(), skins[i].begin(), skins[i].end());
+        entities.push_back(std::move(entity));
+    }
+
+    const auto water = FindBrushWaterEntities(entities, InterpretEntities(entities));
+
+    for (std::size_t i = 0; i < skins.size(); ++i)
+    {
+        const bool bFound = std::any_of(water.begin(), water.end(), [&](const BSPBrushWaterEntity& found) {
+            return found.entity == i;
+        });
+        Require(bFound == bWater[i], "the skin key ignores case and trailing spaces, the last one winning");
     }
 }
 
@@ -657,6 +690,7 @@ static void TestFindWaterBodiesCombinedGap()
 int main()
 {
     TestFindBrushWaterEntities();
+    TestBrushWaterSkinKey();
     TestBrushWaterMoves();
     TestFindWaterBodiesAdjacent();
     TestFindWaterBodiesSeparate();
