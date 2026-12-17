@@ -24,11 +24,13 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 using namespace GoldSrcConverterTest;
@@ -1289,9 +1291,35 @@ static void TestLightmaps()
 static const json& FaceMaterial(const Document& document, int mesh, std::uint32_t face)
 {
     const auto faces = MeshFaces(document, mesh);
-    const auto index = document.gltf["meshes"][mesh]["primitives"][faces.find(face)->second.primitive]["material"].get<int>();
+    const auto found = faces.find(face);
+    Require(found != faces.end(), "the mesh holds the face whose material is read");
+    const auto index = document.gltf["meshes"][mesh]["primitives"][found->second.primitive]["material"].get<int>();
 
     return document.gltf["materials"][index];
+}
+
+//The texture index a material reads that none names.
+constexpr int s_NoTexture = -1;
+
+//The material's base color texture, s_NoTexture without one. The readers below check each key before they read it:
+//const json::operator[] on a missing key is undefined, so a regression that drops it fails the comparison instead.
+static int BaseColorTexture(const json& material)
+{
+    if (!material.contains("pbrMetallicRoughness") || !material["pbrMetallicRoughness"].contains("baseColorTexture"))
+        return s_NoTexture;
+
+    return material["pbrMetallicRoughness"]["baseColorTexture"].value("index", s_NoTexture);
+}
+
+//The value szProperty of the material's extension szExtension, NaN without it.
+static double ExtensionProperty(const json& material, const char* szExtension, const char* szProperty)
+{
+    constexpr double s_Missing = std::numeric_limits<double>::quiet_NaN();
+
+    if (!material.contains("extensions") || !material["extensions"].contains(szExtension))
+        return s_Missing;
+
+    return material["extensions"][szExtension].value(szProperty, s_Missing);
 }
 
 //Ordinary and alpha-tested surfaces accept new scene lighting without using the BSP's baked lightmaps.
@@ -2209,7 +2237,12 @@ static void TestSpecialSurfaces()
 
     const auto& waterMaterial = FaceMaterial(document, water, TestBSPWaterFace);
     Require(waterMaterial["extras"]["goldsrc"]["surfaceType"] == "water" && waterMaterial["extras"]["goldsrc"]["liquidType"] == "water" && waterMaterial["doubleSided"] == true, "water material");
-    Require(waterMaterial["pbrMetallicRoughness"].contains("baseColorTexture"), "the water texture is resolved from the WAD");
+
+    //Transmission is tinted by the base color: transmissive water keeps it white and names its texture in the extras.
+    const std::vector<double> white{1, 1, 1, 1};
+    const auto                liquidTexture = waterMaterial["extras"]["goldsrc"].value("liquidTexture", s_NoTexture);
+    Require(!waterMaterial["pbrMetallicRoughness"].contains("baseColorTexture") && waterMaterial["pbrMetallicRoughness"].value("baseColorFactor", white) == white, "transmissive water keeps a white base color");
+    Require(liquidTexture >= 0 && liquidTexture < static_cast<int>(document.gltf["textures"].size()) && waterMaterial["extras"]["goldsrc"]["missingTexture"] == false, "the water texture is resolved from the WAD and named by the extras");
 
     //Water is a thin dielectric boundary: water-smooth, fully transmissive, refracting by the default IOR.
     const BSPConversionOptions defaults;
@@ -3201,14 +3234,42 @@ static void TestWaterOptions()
         Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water roughness outside [0, 1] is rejected");
     }
 
-    constexpr float s_InvalidAttenuationDistances[] = {-1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    //KHR_materials_volume requires a distance above 0; the converter also rejects zero color components, which RTXPT
+    //would turn into an infinite absorption coefficient. The values are the bounds themselves (zero of either sign),
+    //the floats just past them, and the nonfinite ones.
+    constexpr float s_Infinity                      = std::numeric_limits<float>::infinity();
+    constexpr float s_LargestNegative               = -std::numeric_limits<float>::denorm_min();
+    const float     s_SmallestAboveOne              = std::nextafter(1.0f, s_Infinity);
+    constexpr float s_InvalidAttenuationDistances[] = {0.0f, -0.0f, s_LargestNegative, std::numeric_limits<float>::quiet_NaN(), s_Infinity, -s_Infinity};
     for (const auto value : s_InvalidAttenuationDistances)
     {
         BSPConversionOptions options;
         options.waterAttenuationDistance = value;
         const auto run                   = Convert(file, options);
-        Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water attenuation distances below 0 or nonfinite are rejected");
+        Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water attenuation distances not above 0 or nonfinite are rejected");
     }
+
+    const float    s_InvalidAttenuationComponents[] = {0.0f, -0.0f, s_LargestNegative, s_SmallestAboveOne, std::numeric_limits<float>::quiet_NaN(), s_Infinity, -s_Infinity};
+    constexpr auto s_AttenuationColorComponents     = std::extent_v<decltype(BSPConversionOptions::waterAttenuationColor)>;
+    for (const auto value : s_InvalidAttenuationComponents)
+    {
+        for (std::size_t component = 0; component < s_AttenuationColorComponents; ++component)
+        {
+            BSPConversionOptions options;
+            options.waterAttenuationColor[component] = value;
+            const auto run                           = Convert(file, options);
+            Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty() && run.result.externalFiles.empty(), "water attenuation color components outside (0, 1] are rejected");
+        }
+    }
+
+    //White absorbs nothing: it is how to turn absorption off.
+    BSPConversionOptions clear;
+    std::fill(std::begin(clear.waterAttenuationColor), std::end(clear.waterAttenuationColor), 1.0f);
+    Require(Convert(file, clear).result.bSuccess, "a white water attenuation color is accepted");
+
+    ConversionRun defaultRun;
+    const auto    defaultDocument = ConvertAndParse(file, {}, defaultRun);
+    const auto&   defaultMaterial = FaceMaterial(defaultDocument, ModelMesh(defaultDocument, 0, "water"), TestBSPWaterFace);
 
     BSPConversionOptions opaque;
     opaque.waterTransmissionFactor = 0;
@@ -3217,6 +3278,77 @@ static void TestWaterOptions()
     const auto    water    = ModelMesh(document, 0, "water");
     const auto&   material = FaceMaterial(document, water, TestBSPWaterFace);
     Require(!material.contains("extensions") || material["extensions"].empty(), "a zero water transmission factor writes no material extensions");
+    const auto opaqueTexture = BaseColorTexture(material);
+    Require(opaqueTexture != s_NoTexture && opaqueTexture == defaultMaterial["extras"]["goldsrc"].value("liquidTexture", s_NoTexture) && !material["extras"]["goldsrc"].contains("liquidTexture"),
+            "opaque water shows the texture that transmissive water names in its extras");
+}
+
+//The test BSP whose water miptex is renamed to szLiquid, a name of the same length or shorter. No WAD holds it, so
+//its texture is missing.
+static std::vector<std::uint8_t> MakeBSPWithLiquid(const char* szLiquid)
+{
+    static const std::uint8_t s_WaterName[] = {'!', 'w', 'a', 't', 'e', 'r', 0};
+
+    const auto liquidBytes = std::strlen(szLiquid) + 1;
+    Require(liquidBytes <= std::size(s_WaterName), "the liquid name fits in the water miptex name");
+
+    auto       file  = MakeConverterTestBSP();
+    const auto first = std::search(file.begin(), file.end(), std::begin(s_WaterName), std::end(s_WaterName));
+    Require(first != file.end() && std::search(first + 1, file.end(), std::begin(s_WaterName), std::end(s_WaterName)) == file.end(), "the test BSP names one water miptex");
+    std::fill(first, first + std::size(s_WaterName), std::uint8_t{});
+    std::copy(szLiquid, szLiquid + liquidBytes, first);
+
+    return file;
+}
+
+//Slime and lava are thin dielectric boundaries with built-in values: fully transmissive whatever transmission water
+//takes, except that a zero waterTransmissionFactor turns them off as it does water. Their textures are missing here,
+//so they keep the magenta placeholder and name no texture.
+static void TestLiquidMaterials()
+{
+    struct LiquidCase
+    {
+        const char* szMiptex;
+        const char* szLiquidType;
+        double      ior;
+    };
+
+    constexpr double     s_FullTransmission         = 1;
+    constexpr float      s_PartialWaterTransmission = 0.5f;
+    constexpr double     s_SlimeIOR                 = 1.333;
+    constexpr double     s_LavaIOR                  = 1.5;
+    constexpr LiquidCase s_Liquids[]                = {{"!slime", "slime", s_SlimeIOR}, {"!lava", "lava", s_LavaIOR}};
+
+    //The converter's magenta for a missing texture.
+    const std::vector<double> placeholder{1, 0, 1, 1};
+
+    for (const auto& liquid : s_Liquids)
+    {
+        const auto file = MakeBSPWithLiquid(liquid.szMiptex);
+
+        BSPConversionOptions partialWater;
+        partialWater.waterTransmissionFactor = s_PartialWaterTransmission;
+
+        for (const auto& options : {BSPConversionOptions{}, partialWater})
+        {
+            ConversionRun transmissiveRun;
+            const auto    transmissive = ConvertAndParse(file, options, transmissiveRun);
+            const auto&   material     = FaceMaterial(transmissive, ModelMesh(transmissive, 0, "water"), TestBSPWaterFace);
+            const auto&   goldsrc      = material["extras"]["goldsrc"];
+            Require(goldsrc.value("liquidType", std::string{}) == liquid.szLiquidType && goldsrc.value("missingTexture", false) && !goldsrc.contains("liquidTexture"), "the renamed liquid is typed by its name and has no texture");
+            Require(std::fabs(ExtensionProperty(material, "KHR_materials_transmission", "transmissionFactor") - s_FullTransmission) < s_UnitTolerance &&
+                        std::fabs(ExtensionProperty(material, "KHR_materials_ior", "ior") - liquid.ior) < s_UnitTolerance,
+                    "slime and lava are fully transmissive with their built-in IOR, whatever transmission water takes");
+            Require(material["pbrMetallicRoughness"].value("baseColorFactor", std::vector<double>{}) == placeholder, "a transmissive liquid without texture keeps the placeholder");
+        }
+
+        BSPConversionOptions opaqueOptions;
+        opaqueOptions.waterTransmissionFactor = 0;
+        ConversionRun opaqueRun;
+        const auto    opaque         = ConvertAndParse(file, opaqueOptions, opaqueRun);
+        const auto&   opaqueMaterial = FaceMaterial(opaque, ModelMesh(opaque, 0, "water"), TestBSPWaterFace);
+        Require(!opaqueMaterial.contains("extensions") || opaqueMaterial["extensions"].empty(), "a zero water transmission factor keeps slime and lava opaque");
+    }
 }
 
 int main(int argc, char** argv)
@@ -3250,6 +3382,7 @@ int main(int argc, char** argv)
     TestAreaLightFitting();
     TestSpecialSurfaces();
     TestWaterOptions();
+    TestLiquidMaterials();
     TestSpecialFaceExtents();
     TestTildeTextureName();
     TestDefaultSpatialDataOff();

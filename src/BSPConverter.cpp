@@ -69,6 +69,7 @@ constexpr char s_TransmissionExtension[]  = "KHR_materials_transmission";
 constexpr char s_IorExtension[]           = "KHR_materials_ior";
 
 //Initial dielectric defaults of slime and lava; the water* options cover water only. Phase 4 calibrates these.
+constexpr float s_LiquidTransmission  = 1.0f;
 constexpr float s_SlimeIOR            = 1.333f;
 constexpr float s_LavaIOR             = 1.5f;
 constexpr float s_LiquidRoughness     = 0.02f;
@@ -311,18 +312,21 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
         return false;
     }
 
+    //KHR_materials_volume allows a zero component, which absorbs that channel entirely; RTXPT's absorption coefficient
+    //-log(color) / distance is then infinite. Colors are in (0, 1]: white absorbs nothing, which is how to turn
+    //absorption off. The distance is finite and above 0, as the extension requires.
     for (const auto component : options.waterAttenuationColor)
     {
-        if (!std::isfinite(component))
+        if (!std::isfinite(component) || !(component > 0) || component > 1)
         {
-            error = "the water attenuation color must be finite";
+            error = "the water attenuation color components must be finite and in (0, 1]";
             return false;
         }
     }
 
-    if (!std::isfinite(options.waterAttenuationDistance) || options.waterAttenuationDistance < 0)
+    if (!std::isfinite(options.waterAttenuationDistance) || !(options.waterAttenuationDistance > 0))
     {
-        error = "the water attenuation distance must be finite and nonnegative";
+        error = "the water attenuation distance must be finite and above 0";
         return false;
     }
 
@@ -564,7 +568,8 @@ static std::string MakeUniqueMaterialName(const std::string& name, std::set<std:
 }
 
 //Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava keep the
-//initial defaults above until Phase 4 calibrates them (lava refracts more as the denser liquid).
+//initial defaults above until Phase 4 calibrates them (lava refracts more as the denser liquid). A zero
+//waterTransmissionFactor keeps every liquid opaque.
 static void GetLiquidDielectric(const BSPConversionOptions& options, const char* szLiquid, float& transmission, float& ior, float& roughness)
 {
     if (std::strcmp(szLiquid, "water") == 0)
@@ -575,7 +580,7 @@ static void GetLiquidDielectric(const BSPConversionOptions& options, const char*
         return;
     }
 
-    transmission = 1.0f;
+    transmission = options.waterTransmissionFactor > 0 ? s_LiquidTransmission : 0.0f;
     ior          = std::strcmp(szLiquid, "lava") == 0 ? s_LavaIOR : s_SlimeIOR;
     roughness    = s_LiquidRoughness;
 }
@@ -598,6 +603,28 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
         const auto slot = key.binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[key.binding];
 
+        //Water, slime and lava are thin dielectric boundaries; Phase 1b gives the water shells volume. The water*
+        //options cover water only, and a zero transmission factor keeps every liquid opaque (the roughness below
+        //still applies).
+        float transmission{};
+        float ior{};
+        float roughness{};
+
+        if (key.kind == BSPGeometryKind::Water)
+        {
+            const auto& miptexes = source.reader.GetMiptexes();
+            const auto* pMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent ? &miptexes[key.miptex] : nullptr;
+            const char* szLiquid = pMiptex ? GetLiquidType(pMiptex->name) : "water";
+
+            GetLiquidDielectric(source.pRequest->options, szLiquid, transmission, ior, roughness);
+        }
+
+        //Transmission is tinted by the base color, and GoldSrc liquid textures are dark (linear 0.02 to 0.1): a
+        //transmissive liquid keeps the default white base color, and the material extras name its texture
+        //(liquidTexture), which stays in the asset. A missing texture still shows the placeholder.
+        const auto texture        = key.kind == BSPGeometryKind::Sky || slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
+        const bool bLiquidTexture = transmission > 0 && texture >= 0;
+
         if (key.kind == BSPGeometryKind::Sky)
         {
             //The sky remains a placeholder until the caller replaces it with an environment.
@@ -605,44 +632,29 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             material.extensions[s_UnlitExtension] = tinygltf::Value(tinygltf::Value::Object());
             bSkyMaterial                          = true;
         }
-        else
+        else if (texture < 0)
         {
-            const auto texture = slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
+            SetPlaceholderColor(material, s_MissingPlaceholderColor);
+        }
+        else if (!bLiquidTexture)
+        {
+            material.pbrMetallicRoughness.baseColorTexture.index    = texture;
+            material.pbrMetallicRoughness.baseColorTexture.texCoord = 0;
 
-            if (texture >= 0)
+            if (textures.HasAlpha(slot))
             {
-                material.pbrMetallicRoughness.baseColorTexture.index    = texture;
-                material.pbrMetallicRoughness.baseColorTexture.texCoord = 0;
-
-                if (textures.HasAlpha(slot))
-                {
-                    material.alphaMode   = "MASK";
-                    material.alphaCutoff = s_AlphaCutoff;
-                }
-
-                if (key.kind == BSPGeometryKind::Surface)
-                    AddTextureLight(material, source.reader.GetMiptexes()[slot], source.pRequest->options.emissiveScale);
-
-                bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
+                material.alphaMode   = "MASK";
+                material.alphaCutoff = s_AlphaCutoff;
             }
-            else
-                SetPlaceholderColor(material, s_MissingPlaceholderColor);
+
+            if (key.kind == BSPGeometryKind::Surface)
+                AddTextureLight(material, source.reader.GetMiptexes()[slot], source.pRequest->options.emissiveScale);
+
+            bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
         }
 
-        //Water, slime and lava are thin dielectric boundaries; Phase 1b gives the water shells volume. The water*
-        //options cover water only, and a zero transmission factor keeps the current opaque output (the roughness
-        //below still applies).
         if (key.kind == BSPGeometryKind::Water)
         {
-            const auto& miptexes = source.reader.GetMiptexes();
-            const auto* pMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent ? &miptexes[key.miptex] : nullptr;
-            const char* szLiquid = pMiptex ? GetLiquidType(pMiptex->name) : "water";
-
-            float transmission{};
-            float ior{};
-            float roughness{};
-            GetLiquidDielectric(source.pRequest->options, szLiquid, transmission, ior, roughness);
-
             material.pbrMetallicRoughness.roughnessFactor = roughness;
 
             if (transmission > 0)
@@ -664,7 +676,11 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
         nlohmann::json extras;
         extras["goldsrc"] = MakeMaterialExtras(source, key, textures);
-        material.extras   = ToGLTFValue(extras);
+
+        if (bLiquidTexture)
+            extras["goldsrc"]["liquidTexture"] = texture;
+
+        material.extras = ToGLTFValue(extras);
 
         model.materials.push_back(std::move(material));
     }

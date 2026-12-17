@@ -117,19 +117,22 @@ struct BSPConversionOptions
     float shadowProxyChunkSize{1024.0f};
 
     //Water surfaces are exported as thin dielectric boundaries (KHR_materials_transmission + KHR_materials_ior): a
-    //transmission strength, an index of refraction and a roughness. waterTransmissionFactor is finite and in [0, 1]; 0
-    //writes no transmission, IOR or volume extension (the current output, the roughness below still applies) and, once
-    //volume export lands, no artificial shell either. waterIOR is finite and at least 1. waterRoughness is finite and
-    //in [0, 1]; RTXPT takes values below 0.04 as delta transmission and loses thin-transmission samples above it, so
-    //the default stays low.
+    //transmission strength, an index of refraction and a roughness; slime and lava take built-in values. A
+    //transmissive liquid keeps a white base color, since transmission is tinted by it (its texture is named by the
+    //material extras). waterTransmissionFactor is finite and in [0, 1]; 0 keeps every liquid opaque and textured, with
+    //no transmission, IOR or volume extension (the roughness below still applies) and, once volume export lands, no
+    //artificial shell either. waterIOR is finite and at least 1. waterRoughness is finite and in [0, 1]; RTXPT takes
+    //values below 0.04 as delta transmission and loses thin-transmission samples above it, so the default stays low.
     float waterTransmissionFactor{1.0f};
     float waterIOR{1.333f};
     float waterRoughness{0.02f};
 
     //Volume attributes for the closed water shells that Phase 1b generates from the BSP contents; stored now so the
-    //interface is bumped once. bExportWaterVolumes enables those shells. waterAttenuationColor is the Beer-Lambert
-    //attenuation color, every component finite; waterAttenuationDistance is its distance in GoldSrc units, finite and
-    //nonnegative.
+    //interface is bumped once. Until then they change no geometry, material or light, only the cache key (which
+    //area-lights.json records). bExportWaterVolumes enables those shells.
+    //waterAttenuationColor is the Beer-Lambert attenuation color, every component finite and in (0, 1]: white absorbs
+    //nothing, and a zero component, which would absorb that channel entirely, is rejected.
+    //waterAttenuationDistance is its distance in GoldSrc units, finite and above 0.
     bool  bExportWaterVolumes{true};
     float waterAttenuationColor[3]{0.65f, 0.85f, 0.90f};
     float waterAttenuationDistance{128.0f};
