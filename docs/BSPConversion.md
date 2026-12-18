@@ -481,6 +481,14 @@ when its hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the 
 that are volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`), and the groups that stay thin water
 (`degradedWaterGroupCount`); all are 0 when the options export no volumes.
 
+A closed body whose push fails also reports an info diagnostic per rejection reason, separating strip checks
+from triangle checks, even when another body makes the group a volume. Each attempt stops at its first failed
+check. The count covers attempts that reached that failure and the details describe the first such attempt.
+Triangle indices are local to the body. The corners are in GoldSrc world coordinates before the push, except
+for newly generated strip triangles. For a rejected world leaf the check point is the vertex average of the
+rejected polygon after clipping. The clearance check can extend beyond the pushed triangle. These messages
+do not add to the number of degraded groups.
+
 The volumes are numbered from 0 in the asset (`id`), in the order of their groups; the groups that stay thin water
 have no number, and the numbers in `WaterVolumeDegraded` diagnostics are the groups', not volumes'. Each volume has a
 material of its own: its water faces' material, with the volume's `id` in the extras' `waterVolume`

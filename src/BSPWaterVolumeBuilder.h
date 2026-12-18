@@ -54,6 +54,7 @@ struct BSPWaterVolumeBody
     std::uint32_t                    group{};
     BSPWaterVolumeBlock              block{};
     BSPWaterBodyMesh                 mesh{};
+    std::vector<BSPWaterPushFailure> failures{}; //kept even when the group drops its meshes
     std::vector<BSPWaterSurfaceFace> surface{};
     std::vector<std::uint32_t>       buriedFaces{};
     std::vector<BSPWaterVolumeCell>  cells{};

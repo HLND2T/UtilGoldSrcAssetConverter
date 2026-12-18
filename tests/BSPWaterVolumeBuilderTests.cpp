@@ -5,6 +5,7 @@
 #include "BSPWaterBodies.h"
 #include "BSPWaterFragments.h"
 #include "BSPWaterShell.h"
+#include "BSPWaterPush.h"
 #include "BSPWaterTreeSplitter.h"
 
 #include <algorithm>
@@ -317,6 +318,22 @@ static BSPWaterVolumeSource MakeSubmergedSource()
     source.placement = {s_BrushEntity, s_BrushModel, {}, GetSubmergedBoxMins(), GetSubmergedBoxMaxs(), BSPContentsWater};
 
     return source;
+}
+
+//Air just beyond the east wall prevents every push. Dropping the mesh must keep the body's evidence.
+static void TestThinPoolKeepsPushFailures()
+{
+    auto       hull                          = MakeHull();
+    const auto east                          = hull.nodes[hull.headNodes[BSPWorldModel]].children[BSPBackChild];
+    const auto outside                       = AddNode(hull, {{1, 0, 0}, s_PoolHalfWidth + static_cast<float>(BSPWaterMinPushDistance), s_PlaneX}, GetBSPLeafChild(s_EmptyLeaf), GetBSPLeafChild(s_SolidLeaf));
+    hull.nodes[east].children[BSPFrontChild] = outside;
+
+    const auto volumes = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial)});
+    Require(volumes.groups.size() == 1 && volumes.groups.front().block == BSPWaterVolumeBlock::NoPushedBody, "the thin wall prevents the pool from becoming a volume");
+    const auto& body = volumes.models.front().bodies.front();
+    Require(body.mesh.triangles.empty() && !body.failures.empty(), "the rejected mesh is gone but its diagnostics remain");
+    const auto& failure = body.failures.front();
+    Require(failure.reason == BSPWaterPushReason::Air && failure.leaf == s_EmptyLeaf && failure.triangle && failure.plane && failure.point.x > s_PoolHalfWidth, "the diagnostic locates the rejected triangle and the air beyond the wall");
 }
 
 //A pool whose surface is one face is a volume that keeps its closed mesh and its surface.
@@ -679,6 +696,7 @@ static void TestSharedBrushJoinsPool()
 int main()
 {
     TestPoolIsVolume();
+    TestThinPoolKeepsPushFailures();
     TestPoolOfOneMaterialInTwoFaces();
     TestPoolOfTwoMaterials();
     TestPoolWithoutSurface();
