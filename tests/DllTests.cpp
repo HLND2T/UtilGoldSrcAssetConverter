@@ -215,6 +215,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_012", nullptr), "the interface without UpdateShadowProxy is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_013", nullptr), "the request layout without water options is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_014", nullptr), "the statistics without water volume counts are refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_015", nullptr), "the request layout without the baseline exposure is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -302,6 +303,18 @@ int main(int argc, char** argv)
         Require(sky.error == ConversionError::None && std::strcmp(summary.szCacheKey, sky.szCacheKey) != 0, "the DLL accepts the sky box options, which change the cache key");
         request.options = BSPConversionOptions{};
     }
+
+    //The appended baseline exposure reaches the DLL: it changes the cache key, and one out of its range is refused.
+    CCollectingOutputSink baselineSink(true);
+    constexpr float       s_CustomBaselineExposureEV = -14.0f;
+    request.pOutputSink                              = &baselineSink;
+    request.options.baselineExposureEV               = s_CustomBaselineExposureEV;
+    const auto baseline                              = pConverter->ConvertBSP(request);
+    Require(ConversionError::None == baseline.error && std::strcmp(summary.szCacheKey, baseline.szCacheKey) != 0, "the DLL accepts the baseline exposure option, which changes the cache key");
+    request.options.baselineExposureEV = MaxBaselineExposureEV + 1.0f;
+    const auto invalidBaseline         = pConverter->ConvertBSP(request);
+    Require(ConversionError::InvalidRequest == invalidBaseline.error, "the DLL validates the appended baseline exposure option");
+    request.options = BSPConversionOptions{};
 
     //Requests without output sink fail with a message.
     request.pOutputSink = nullptr;

@@ -189,7 +189,7 @@ static bool IsValidResourceDirectory(const std::string& resourceName)
 //is also a Donut / RTXPT scene file: models are path strings and graph nodes index them, which is all a scene loader
 //reads. With the sky's cube map, the sky node is the scene's environment light: the cube map, whose texels times
 //skyRadianceScale are the radiance seen in the directions they show. shadowProxy is the shadowProxy entry, null without
-//a shadow proxy.
+//a shadow proxy. baselineExposureEV is written only when it is not 0, which readers take its absence for.
 static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, const std::string& assetPath, const std::string& lightProbeDirectory, const std::string& environmentMapPath, const std::string& sourceDigest, const nlohmann::json& shadowProxy)
 {
     const auto lightProbeHeader = lightProbeDirectory + s_LightProbeHeaderFileName;
@@ -224,6 +224,9 @@ static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, co
 
         manifest["graph"].push_back(std::move(sky));
     }
+
+    if (options.baselineExposureEV != 0)
+        manifest["baselineExposureEV"] = options.baselineExposureEV;
 
     if (!shadowProxy.is_null())
         manifest["shadowProxy"] = shadowProxy;
@@ -279,6 +282,12 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
     if (!std::isfinite(options.skyRadianceScale) || options.skyRadianceScale < 0)
     {
         error = "the sky radiance scale must be finite and nonnegative";
+        return false;
+    }
+
+    if (!std::isfinite(options.baselineExposureEV) || options.baselineExposureEV < MinBaselineExposureEV || options.baselineExposureEV > MaxBaselineExposureEV)
+    {
+        error = "the baseline exposure must be finite and in [" + std::to_string(static_cast<int>(MinBaselineExposureEV)) + ", " + std::to_string(static_cast<int>(MaxBaselineExposureEV)) + "] EV";
         return false;
     }
 
@@ -1402,6 +1411,7 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";environmentLight=" + MakeFloatBitsKey(options.environmentLightIntensityScale) +
         ";environmentLightAngularSize=" + MakeFloatBitsKey(options.environmentLightAngularSizeDegrees) +
         ";sky=" + MakeFloatBitsKey(options.skyRadianceScale) +
+        ";baselineExposure=" + MakeFloatBitsKey(options.baselineExposureEV) +
         ";areaLights=" + (options.bExportAreaLights ? "1" : "0") +
         ";areaBudget=" + std::to_string(options.maxAreaLightsPerGroup) +
         ";shadowProxy=" + (options.bExportShadowProxy ? "1" : "0") +

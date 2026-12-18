@@ -173,7 +173,7 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 28 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 29 and the
 extras schema is 7. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
@@ -193,7 +193,9 @@ their materials with `KHR_materials_volume`, their surfaces and shells, and the 
 volumes"). ConverterVersion 28 normalizes the rotation of the environment light's child node, which rounding left with w
 over 1 for a light straight down (pitch -90), out of glTF's range; that light now has no rotation. Rotations that turn
 by no more than rounding, from angles of whole turns (a yaw of 360 degrees) or a light rotation that cancels its
-entity's, are left out, and such an entity is not drawn rotated.
+entity's, are left out, and such an entity is not drawn rotated. ConverterVersion 29
+(`UtilGoldSrcAssetConverterAPI_016`) adds `BSPConversionOptions::baselineExposureEV`, which it writes into the render
+manifest when it is not 0 (see "Render manifest"); with the default 0 the output is as before.
 
 ## Environment light
 
@@ -559,6 +561,16 @@ writes one model, the world:
 - `shadowProxy`, optional, names the map's shadow proxy, geometry that only casts shadows, with the digests that tell
   whether it is current. It is described in [ShadowProxy.md](ShadowProxy.md); the converter writes it with every proxy
   it generates.
+- `baselineExposureEV`, optional, is the display exposure in EV that shows the map at a manual exposure multiplier of
+  1 and no compensation: `BSPConversionOptions::baselineExposureEV` (`--baseline-exposure-ev`), a finite number in
+  `[MinBaselineExposureEV, MaxBaselineExposureEV]`, -16 to 16, part of the cache key. The converter writes it only when
+  it is not 0, and a missing key means 0. A renderer adds it to every view of the map: it multiplies the manual
+  exposure by `2^baselineExposureEV`, and under auto exposure moves the limits by it as well, so that the player's
+  exposure settings stay relative to the map's. It suits lights in physical units: de_dust2, lit by a sun of about
+  100000 lux and a sky of radiance scale 14285.7, looks right at -14. Half the renderer's auto exposure range of
+  [-32, 32] EV, the range keeps its default limits of -16 and 16 EV, moved by the baseline, inside it. A reader warns
+  about a value that is not a number in that range and takes 0, loading the package as usual. The shadow proxy commands
+  keep the key, and a new conversion writes the one of its options.
 
 Converters before version 10 also wrote `files`, a list of the other files for a game to collect, with wildcards. It
 is no longer written, and readers ignore it: the files a model needs are the ones its glTF references.
@@ -653,7 +665,7 @@ GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-n
                          [--emissive-scale <factor>] [--point-light-intensity-scale <factor>]
                          [--environment-light-intensity-scale <factor>] [--no-sky-environment-map]
                          [--environment-light-angular-size <degrees>]
-                         [--sky-box-geometry] [--sky-radiance-scale <factor>]
+                         [--sky-box-geometry] [--sky-radiance-scale <factor>] [--baseline-exposure-ev <EV>]
 ```
 
 `--emissive-scale` overrides the default texture emission multiplier of 4; for example,
@@ -675,6 +687,10 @@ It controls the physical light disk rather than a denoiser blur radius. Reconver
 exports the `Sky_Box` node for glTF viewers, and `--sky-radiance-scale` sets the radiance of a white sky texel in the
 manifest's environment light (default 2). The tool reads sky images through the game's file system,
 so only with `-basedir`: `gfx/env/<skyname><suffix>.tga`, then `.bmp`.
+
+`--baseline-exposure-ev` writes the manifest's `baselineExposureEV` (default 0, which writes nothing; range `[-16, 16]`;
+see "Render manifest"). For example, `GoldSrcAssetConverterCLI de_dust2 -basedir <game-directory> -game cstrike
+--baseline-exposure-ev -14`.
 
 Without `-basedir`, the map and the WAD files are local paths. With `-basedir`, the tool loads `filesystem_stdio.dll`
 (not built by this project; see the README) from its own directory and mounts the search paths the engine's `FileSystem_SetGameDirectory` mounts for an English,
