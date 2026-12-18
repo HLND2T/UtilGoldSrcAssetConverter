@@ -54,7 +54,8 @@ constexpr int BSPNoWaterPrimitive = -1;
 
 //What makes faces share a material: their kind, their miptex (NoMiptexIndex without texture lump entry), the binding
 //they show at scene time 0, their animation sequences (see GoldSrcRender::BSPWorldTextureGroup::animation) and
-//whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have.
+//whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have; and whether they shadow
+//lights, which the faces of a model holding a point light do not (see BSPLightEnclosures).
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -69,12 +70,13 @@ struct BSPMaterialKey
     bool            bTexSpecial{};
     bool            bLightmapped{};
     std::uint32_t   waterVolume{BSPNoWaterVolume}; //the volume of a water volume's material (NumberWaterVolumes)
+    bool            bOccludesLights{true};
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume);
+                     other.waterVolume, other.bOccludesLights);
     }
 };
 
@@ -170,6 +172,22 @@ std::vector<std::uint32_t> MakeEntityRenderFlags(const BSPConversionSource& sour
 //MakeEntityRenderFlags' for it), whose spawn clears its angles.
 bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags);
 
+//The brush entities that hold point lights (see BSPLightEnclosures.h): entityLights[e], the entities of the lights
+//entity e's model holds in solid, in lump order; nonOccludingModels[m], whether model m holds one for an entity showing
+//it. The faces of such a model shadow no light, wherever an entity shows it.
+struct BSPLightEnclosures
+{
+    std::vector<std::vector<std::uint32_t>> entityLights;
+    std::vector<bool>                       nonOccludingModels;
+};
+
+//Finds the brush entities whose model holds in solid the origin of one of lights, the entities of the point lights the
+//asset exports (BSPLightEnclosureConverter.cpp), each model placed as its entity's node places it (renderFlags is
+//MakeEntityRenderFlags'). The world is not checked, nor brush water entities, whose liquid lets light through, nor
+//brush entities when the options leave them out. Each entity found is a PointLightEnclosed Info diagnostic; a hull 0
+//that cannot be read is a PointLightEnclosed warning, and nothing is found.
+BSPLightEnclosures FindBSPLightEnclosures(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, const std::vector<std::uint32_t>& lights, CConversionDiagnostics& diagnostics);
+
 //Materials in order of first use.
 class CBSPMaterialRegistry
 {
@@ -216,8 +234,9 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //Builds the geometry of every model (BSPGeometryConverter.cpp): drawn surfaces from the BSPWorld, sky faces and water
 //surfaces rebuilt from the file (see ExtractBSPFace), each face in exactly one primitive of its model. Triangles
 //without area are left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left
-//without faces is removed.
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+//without faces is removed. The materials of a model in enclosures.nonOccludingModels shadow no light
+//(BSPMaterialKey::bOccludesLights).
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPLightEnclosures& enclosures, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
 //(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,

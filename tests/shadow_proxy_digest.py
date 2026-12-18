@@ -115,7 +115,7 @@ def caster_kind(gltf, primitive):
     else:
         trigger = material.get("name", "").lower().startswith(TRIGGER_TEXTURE)
 
-    if trigger or material.get("alphaMode") == "BLEND":
+    if trigger or material.get("alphaMode") == "BLEND" or extras.get("occludesLights") is False:
         return None
 
     return MASKED_KIND if material.get("alphaMode") == "MASK" else OPAQUE_KIND

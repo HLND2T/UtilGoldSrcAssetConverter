@@ -37,7 +37,7 @@ constexpr std::uint32_t ShadowProxyCasterDigestVersion = 1;
 constexpr char MaskAlphaMode[] = "MASK";
 
 //Changes whenever the same world model and parameters give another proxy or report; the manifest entry's generator.
-constexpr std::uint32_t ShadowProxyGeneratorVersion = 2;
+constexpr std::uint32_t ShadowProxyGeneratorVersion = 3;
 
 //The schema of the report <resource>.shadow.report.json.
 constexpr std::uint32_t ShadowProxyReportSchemaVersion = 2;

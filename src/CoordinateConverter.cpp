@@ -13,6 +13,9 @@ constexpr double s_GLTFRotationX = -90.0;
 //products of rotations (about 1e-16) and far below a turn a map means (0.001 degrees gives 8.7e-6).
 constexpr double s_NegligibleRotationTolerance = 1e-12;
 
+//The factor of the cross product in RotateVector's expansion of q * v * q^-1.
+constexpr double s_RotationCrossFactor = 2.0;
+
 //Writes zero components as +0: a zero axis component times a negative sine is -0, which documents would keep.
 static double PositiveZero(double value)
 {
@@ -83,5 +86,14 @@ bool IsIdentityRotation(const Quaternion& rotation)
 bool IsNegligibleRotation(const Quaternion& rotation)
 {
     return std::abs(rotation.x) <= s_NegligibleRotationTolerance && std::abs(rotation.y) <= s_NegligibleRotationTolerance && std::abs(rotation.z) <= s_NegligibleRotationTolerance;
+}
+
+//q * v * q^-1 for the axis part u of q and its w: with t = 2 (u x v), v + w t + u x t.
+Vector3d RotateVector(const Quaternion& rotation, const Vector3d& vector)
+{
+    const Vector3d axis{rotation.x, rotation.y, rotation.z};
+    const auto     twiceCross = Cross(axis, vector) * s_RotationCrossFactor;
+
+    return vector + twiceCross * rotation.w + Cross(axis, twiceCross);
 }
 } // namespace GoldSrcAssetConverter

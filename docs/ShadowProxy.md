@@ -38,7 +38,7 @@ not read by renderers.
   "worldModel": { "sha256": "<SHA-256 of c1a0/c1a0.glb>", "buffers": [] },
   "proxySha256": "<SHA-256 of c1a0/c1a0.shadow.glb>",
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 3",
   "parameters": { "thickness": 8, "chunkSize": 1024 }
 }
 ```
@@ -124,7 +124,8 @@ The casters are defined on the converter's output, through `extras.goldsrc` (see
   (`models[]` entry `N`, `meshes.surface`).
 - Left out: primitives whose material's `surfaceType` is `sky`, `skybox` or `water`; trigger primitives, whose
   material's `originalTextureName` is `aaatrigger` ignoring case or, without that field, whose material name starts
-  with `aaatrigger`; `BLEND` primitives; primitives without indices or of a mode other than `TRIANGLES`. Studio models
+  with `aaatrigger`; `BLEND` primitives; primitives whose material's `occludesLights` is `false`, the faces of a brush
+  that holds a point light, which shadow no light (generator 3); primitives without indices or of a mode other than `TRIANGLES`. Studio models
   and point entities are not covered: they cast with their own geometry.
 - A primitive is masked when its material's `alphaMode` is `MASK`, opaque otherwise.
 
@@ -190,7 +191,7 @@ bytes, without times or paths.
 ```json
 {
   "schemaVersion": 2,
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 3",
   "parameters": { "thickness": 8, "chunkSize": 1024 },
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
   "statistics": {

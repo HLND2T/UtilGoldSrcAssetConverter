@@ -45,6 +45,11 @@ constexpr std::uint32_t ConverterTestSpriteEntity     = 8;
 constexpr std::uint32_t ConverterTestPathEntity       = 9;
 constexpr std::uint32_t ConverterTestEntityCount      = 10;
 
+//The height of the light entity's origin in ConverterTestEntities (keep in sync): the hull 0 of every model is solid
+//below z = 0, so the light lies above the solid of every brush entity, the rotated func_wall's too, and no brush entity
+//holds it (see BSPLightEnclosures.h).
+constexpr double ConverterTestLightHeight = 1000;
+
 //Entity 0 is a brush entity: the worldspawn is not assumed to come first. The worldspawn's message holds the Latin-1
 //byte 0xE9 (not UTF-8) and a repeated key.
 constexpr char ConverterTestEntities[] =
@@ -54,7 +59,7 @@ constexpr char ConverterTestEntities[] =
     "{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n}\n"
     "{\n\"classname\" \"func_wall\"\n\"model\" \"*1\"\n\"origin\" \"-50 0 0\"\n}\n"
     "{\n\"classname\" \"info_player_start\"\n\"origin\" \"1 2 3\"\n\"angle\" \"45\"\n}\n"
-    "{\n\"classname\" \"light\"\n\"origin\" \"0 0 64\"\n\"_light\" \"255 255 255 200\"\n\"style\" \"5\"\n}\n"
+    "{\n\"classname\" \"light\"\n\"origin\" \"0 0 1000\"\n\"_light\" \"255 255 255 200\"\n\"style\" \"5\"\n}\n"
     "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*7\"\n}\n"
     "{\n\"classname\" \"env_sprite\"\n\"model\" \"sprites/glow01.spr\"\n\"origin\" \"8 8 8\"\n}\n"
     "{\n\"classname\" \"path_corner\"\n\"origin\" \"5 5 5\"\n\"angle\" \"-1\"\n}\n";

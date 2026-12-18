@@ -129,6 +129,8 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPEntityLumpParser.cpp
   src/BSPFileReader.cpp
   src/BSPGeometryConverter.cpp
+  src/BSPLightEnclosureConverter.cpp
+  src/BSPLightEnclosures.cpp
   src/BSPLightmapConverter.cpp
   src/BSPMetadataWriter.cpp
   src/BSPPointHull.cpp
@@ -242,6 +244,14 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   endif()
   add_test(NAME UtilGoldSrcAssetConverter.ShadowProxy COMMAND UtilGoldSrcAssetConverterShadowProxyTests "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}")
   set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxy PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
+
+  add_executable(UtilGoldSrcAssetConverterBSPLightEnclosuresTests tests/BSPLightEnclosuresTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterBSPLightEnclosuresTests PRIVATE UtilGoldSrcAssetConverterCore)
+  target_include_directories(UtilGoldSrcAssetConverterBSPLightEnclosuresTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterBSPLightEnclosuresTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.BSPLightEnclosures COMMAND UtilGoldSrcAssetConverterBSPLightEnclosuresTests)
 
   add_executable(UtilGoldSrcAssetConverterBSPWaterVolumeTests tests/BSPWaterVolumeTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterBSPWaterVolumeTests PRIVATE UtilGoldSrcAssetConverterCore)

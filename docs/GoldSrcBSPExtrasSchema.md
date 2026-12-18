@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 7 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 8 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 8 added the brush entities that hold point lights (#2495): `occludesLights` and `enclosedLights` of their
+nodes (see "Node extras: entities") and `occludesLights` of their materials (see "Material extras").
 
 Version 7 added the water volumes: `waterVolumes` of `models[]` (see "`models[].waterVolumes[]`"), `waterVolume`
 and `waterVolumeShell` of their primitives (see "Primitive extras") and `waterVolume` of their materials (see "Material
@@ -37,7 +40,7 @@ General rules:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `7` |
+| `schemaVersion` | integer | `8` |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
 | `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
@@ -174,7 +177,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `7` |
+| `schemaVersion` | integer | `8` |
 | `entityIndex` | integer | the entity's index in the lump: its stable identity (node names are not) |
 | `renderFlags` | integer | rendering ownership bits; `STATIC_PROP = 0x1` makes this inline entity subtree package-owned, independent of runtime entities; zero or absent keeps runtime ownership |
 | `classname` | string | the `classname` value (last occurrence), `""` when absent |
@@ -186,6 +189,8 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 | `angleUsage` | string | `"rotation"`: the node's rotation applies the angles; `"moveDirection"`: the class uses them as a movement direction (doors, buttons, plats, conveyors, water, triggers) and the node has no rotation |
 | `render` | object | `rendermode`, `renderamt`, `renderfx` (integers, as `atoi`) and `rendercolor` (`[r, g, b]`), those present; omitted when none |
 | `keyvalues` | array | every pair in file order, duplicates and unknown keys included: `[key, value]`, or `[key, value, "latin1"]` when the pair was not UTF-8; omitted without `bPreserveEntityKeyValues` |
+| `occludesLights` | boolean | `false` for a brush entity whose model holds a point light (see below), or is shown by another entity whose model holds one: its geometry shadows no light; absent otherwise |
+| `enclosedLights` | integer[] | the `entityIndex` of each exported point light whose origin lies in solid of this entity's model, in lump order; absent when there is none |
 
 Without worldspawn, `BSP_World` carries `{schemaVersion, entityIndex: -1, bspModelIndex: 0}`.
 
@@ -199,6 +204,17 @@ Static props retain their original metadata; their node rotation follows Spawn: 
 `func_illusionary` clear it. Package renderers retain the marked subtree and suppress runtime instances of the same
 submodel. The flag does not change game logic or collision. Old packages without it need reconversion for this behavior.
 
+GoldSrc's light compilers only let the world (model 0) shadow a light, so maps put light entities inside the brush that
+draws their lamp, as de_dust2 puts its lamps inside `func_illusionary` boxes. A renderer that traces the light's shadow
+rays through every model would find the lamp in the way of every ray. The converter checks every inline entity but the
+worldspawn and brush water entities (a liquid `skin`, whose liquid lets light through) against the point lights it
+exports (`light` entities, see "Node extras: light children"), when the options keep both brush entities and point
+lights: an entity holds a light when the light's origin, taken into the model's coordinates by the inverse of the
+node's transform, lies in solid contents of the model's hull 0 tree, as the engine finds the contents of a point. The
+model then gets materials of its own, which say `occludesLights: false` (see "Material extras"), so that the world's
+faces of the same texture keep shadowing; and every entity showing the model says so too. Each such entity is a
+`PointLightEnclosed` diagnostic.
+
 The node's TRS is the entity transform in GoldSrc coordinates: translation = origin, rotation = the engine's
 `R_GetEntityTransform` rotation (yaw about z, pitch about y, roll about x) for `angleUsage: "rotation"`. Brush entity
 nodes show their model through child nodes named `Model_<n>_<Geometry|Sky|Water>` that reference the model's shared
@@ -211,7 +227,7 @@ converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `7` |
+| `schemaVersion` | integer | `8` |
 | `lightStyle` | integer | the entity's `style` as `atoi` reads it, 0 to 255; `0` when absent or out of range |
 | `targetname` | string | the entity's `targetname`, when it has a non-empty one |
 | `angularSize` | number | directional light children only: full sun angular diameter in degrees, finite in `[0, 180]`; default `2`, configurable through `environmentLightAngularSizeDegrees` / `--environment-light-angular-size`. Zero requests the hard-shadow limit |
@@ -231,7 +247,7 @@ Assets converted before schema 4 have no value; consumers retain their previous 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `7` |
+| `schemaVersion` | integer | `8` |
 | `bspModelIndex` | integer | the model the primitive belongs to |
 | `geometryKind` | string | `"surface"`, `"sky"` or `"water"` |
 | `faceCount` | integer | number of faces in the primitive |
@@ -257,7 +273,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `7` |
+| `schemaVersion` | integer | `8` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -270,6 +286,7 @@ Face record columns:
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture |
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
+| `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities"): a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
 | `lightmapped` | boolean | the faces have a lightmap (`TEXCOORD_1`) |
 | `alphaTest` | boolean | `{` texture: palette index 255 is transparent (`alphaMode: MASK`) |
 | `missingTexture` | boolean | no image was resolved: the base colour is a magenta placeholder |
