@@ -475,6 +475,12 @@ found:
 - the water faces of the group have more than one texture, or the group has none, so there is no one material to
   draw it with.
 
+When uniform pushes fail even at 1/8 unit, a body without liquid boundary triangles can retry locally if its
+last wall triangle check found a flip, lost area or contact with its own water. The retry limits movement near
+short edges and keeps vertices at pinches in place. If all corners of a triangle become fixed, its center moves
+into the wall and three triangles replace it. The converter checks clearance beyond the center, winding, closure,
+positive volume and intersections before accepting the new mesh. A thin wall alone does not trigger this retry.
+
 Each group that is no volume is an `Info` diagnostic `WaterVolumeDegraded` naming the group, its bodies, the reason
 and the body it comes from; so is a model whose water exceeds the budget before it has bodies, and the map's water
 when its hull 0 cannot be read (a `Warning`). `ConversionStatistics` counts the bodies (`waterBodyCount`), the groups
@@ -482,8 +488,8 @@ that are volumes (`waterVolumeCount`) and their bodies (`waterVolumeBodyCount`),
 (`degradedWaterGroupCount`); all are 0 when the options export no volumes.
 
 A closed body whose push fails also reports an info diagnostic per rejection reason, separating strip checks
-from triangle checks, even when another body makes the group a volume. Each attempt stops at its first failed
-check. The count covers attempts that reached that failure and the details describe the first such attempt.
+from triangle checks, even when another body makes the group a volume. Each attempt reports one failed check. A local retry can examine several rejected hulls to decide which vertices
+to pin together. The count covers attempts that reached that failure and the details describe the first such attempt.
 Triangle indices are local to the body. The corners are in GoldSrc world coordinates before the push, except
 for newly generated strip triangles. For a rejected world leaf the check point is the vertex average of the
 rejected polygon after clipping. The clearance check can extend beyond the pushed triangle. These messages

@@ -695,7 +695,7 @@ static void TestSolidCornerInBrushWater()
 //The world's pool whose east wall and bottom are solid brushes that meet only along the bottom's east edge: east of
 //the wall and under the bottom lies the world's water of its leaf. The bottom's east corners move out from both, past
 //the edge into that water, at any distance. When another body of the world holds the leaf, its water hides them, and
-//the pool is pushed the full distance; when the pool holds it, or no body does, the pool is exposed.
+//the pool is pushed the full distance. Its own water requires a pinned edge. Unowned water stays exposed.
 static void TestSolidEdgeInOtherBodyWater()
 {
     //The pool is the world's first body, the water past the edge its second's.
@@ -720,9 +720,59 @@ static void TestSolidEdgeInOtherBodyWater()
     const BSPWaterLeafBodies ownBody{{waterLeaf, {s_PoolBody}}};
     Require(pushed.failures.empty(), "accepted pushes do not report failures");
     const auto own = PushPool(MakePoolShell(), hull, MakeWorldPlacement(), ownBody, {});
-    Require(own.result == BSPWaterMeshResult::Exposed && !own.failures.empty() && own.failures.front().reason == BSPWaterPushReason::OwnWater && own.failures.front().leaf == waterLeaf, "the pool reports its own water past the edge");
+    Require(own.result == BSPWaterMeshResult::Closed && own.failures.empty() && own.hidingWater.empty(), "the local push does not count the pool's own water as cover");
+    Require(HasVertex(own, {s_HalfWidth, s_HalfWidth, -s_Depth}) && HasVertex(own, {s_HalfWidth, -s_HalfWidth, -s_Depth}), "the edge stays out of the pool's own water");
     const auto unowned = PushPool(MakePoolShell(), hull);
     Require(unowned.result == BSPWaterMeshResult::Exposed && !unowned.failures.empty() && unowned.failures.front().reason == BSPWaterPushReason::UnownedWater, "the pool reports water no body holds");
+}
+
+//Opposite walls meet the floor at pinches. No triangle may stay flat on the floor, even
+//when all three of its corners must stay on the original perimeter.
+static void TestPinnedFloor()
+{
+    auto       hull                                = MakePoolHull(s_WallTop, 0);
+    const auto underWall                           = AddNode(hull, {{0, 0, 1}, static_cast<float>(-s_Depth), s_PlaneZ}, GetBSPLeafChild(s_SolidLeaf), GetBSPLeafChild(s_WaterLeaf));
+    hull.nodes[s_EastNode].children[BSPFrontChild] = underWall;
+    hull.nodes[s_WestNode].children[BSPBackChild]  = underWall;
+    constexpr std::uint32_t  s_PoolBody            = 0;
+    const BSPWaterLeafBodies ownBody{{s_WaterLeaf, {s_PoolBody}}};
+    const auto               top        = MakeTopFace();
+    const auto               pushWithin = [&](const BSPWaterBudget& budget) {
+        return WeldAndPush(MakePoolShell(), MakeSurface(top), {top}, hull, MakeWorldPlacement(), ownBody, {}, budget).pushed;
+    };
+
+    const auto result = pushWithin({});
+    Require(result.bWithinBudget && result.bodies.size() == s_One, "the local retry fits the budget");
+    const auto& mesh = result.bodies.front();
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.hidingWater.empty(), "the floor moves without entering its own water");
+    std::size_t bottom = 0;
+    for (const auto& triangle : mesh.triangles)
+    {
+        if (triangle.kind != BSPWaterFaceKind::Solid || triangle.source != s_BottomPlane)
+            continue;
+
+        ++bottom;
+        const auto moved = std::count_if(triangle.vertices.begin(), triangle.vertices.end(), [&](std::uint32_t v) {
+            return mesh.vertices[v].z < -s_Depth;
+        });
+        Require(moved == 1, "each piece reaches the pushed center");
+    }
+
+    constexpr std::size_t s_FloorTriangles = 2;
+    Require(bottom == s_FloorTriangles * BSPTriangleCorners, "both floor triangles split around their centers");
+
+    BSPWaterBudget budget;
+    budget.maxWork = result.work - 1;
+    Require(!pushWithin(budget).bWithinBudget, "the local retry charges its checks");
+    budget                 = {};
+    budget.maxHeldVertices = result.peakHeldVertices - 1;
+    Require(!pushWithin(budget).bWithinBudget, "the extra geometry counts toward the vertex budget");
+
+    hull.nodes[s_BottomNode].children[BSPBackChild] = GetBSPLeafChild(s_WaterLeaf);
+    const auto blocked                              = pushWithin({});
+    Require(blocked.bWithinBudget && blocked.bodies.front().result == BSPWaterMeshResult::Exposed, "a pinned floor cannot bypass missing solid behind it");
+    const auto& failure = blocked.bodies.front().failures.front();
+    Require(failure.reason == BSPWaterPushReason::OwnWater && failure.leaf == s_WaterLeaf, "the pool reports its own water under the floor");
 }
 
 //The world's pool whose bottom lies on a brush entity's water, in the world's air under the pool: the bottom moves
@@ -817,13 +867,9 @@ static void TestCrackInWall()
 
 //A body around a slot of solid narrower than twice the distance, in solid everywhere: pushed into the slot from both
 //sides, the slot's end would turn over, so the distance halves until both sides fit.
-static void TestNarrowSlot()
+static BSPWaterBodyShell MakeSlotShell(double slotWidth, double flare = 0)
 {
-    constexpr double s_SlotWidth    = 0.75;
-    constexpr int    s_SlotHalvings = 2;
-
     const double halfWidth = s_HalfWidth;
-    const double slotWidth = s_SlotWidth;
     const double depth     = s_Depth;
 
     std::uint32_t     plane = 0;
@@ -836,7 +882,10 @@ static void TestNarrowSlot()
         const auto kind = z == 0 ? BSPWaterFaceKind::Air : BSPWaterFaceKind::Solid;
         const auto up   = z == 0 ? 1.0 : -1.0;
         shell.faces.push_back(MakeFlatFace(kind, plane, {0, 0, up}, {-halfWidth, -halfWidth, z}, {0, halfWidth, z}));
-        shell.faces.push_back(MakeFlatFace(kind, plane, {0, 0, up}, {slotWidth, -halfWidth, z}, {halfWidth, halfWidth, z}));
+        auto east = MakeLevelRectangle(slotWidth, halfWidth, -halfWidth, halfWidth, z);
+        east.back().x += flare;
+        east.push_back({slotWidth, 0, z});
+        shell.faces.push_back(MakeFace(kind, plane, {0, 0, up}, std::move(east)));
         shell.faces.push_back(MakeFlatFace(kind, plane++, {0, 0, up}, {0, -halfWidth, z}, {slotWidth, 0, z}));
     }
 
@@ -845,13 +894,50 @@ static void TestNarrowSlot()
     shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {-1, 0, 0}, {-halfWidth, -halfWidth, -depth}, {-halfWidth, halfWidth, 0}));
     shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, -1, 0}, {-halfWidth, -halfWidth, -depth}, {halfWidth, -halfWidth, 0}));
     shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane, {0, 1, 0}, {-halfWidth, halfWidth, -depth}, {0, halfWidth, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {slotWidth, halfWidth, -depth}, {halfWidth, halfWidth, 0}));
+    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {slotWidth + flare, halfWidth, -depth}, {halfWidth, halfWidth, 0}));
     shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {1, 0, 0}, {0, 0, -depth}, {0, halfWidth, 0}));
-    shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {-1, 0, 0}, {slotWidth, 0, -depth}, {slotWidth, halfWidth, 0}));
+    shell.faces.push_back(MakeFace(BSPWaterFaceKind::Solid, plane++, MakeUnitVector({-halfWidth, flare, 0}),
+                                   {{slotWidth, 0, -depth}, {slotWidth, 0, 0}, {slotWidth + flare, halfWidth, 0}, {slotWidth + flare, halfWidth, -depth}}));
     shell.faces.push_back(MakeFlatFace(BSPWaterFaceKind::Solid, plane++, {0, 1, 0}, {0, 0, -depth}, {slotWidth, 0, 0}));
 
-    const auto mesh = PushInvisible(shell, MakeSolidHull());
+    return shell;
+}
+
+static void TestNarrowSlot()
+{
+    constexpr double s_SlotWidth    = 0.75;
+    constexpr int    s_SlotHalvings = 2;
+    const auto       shell          = MakeSlotShell(s_SlotWidth);
+    const auto       mesh           = PushInvisible(shell, MakeSolidHull());
     Require(mesh.result == BSPWaterMeshResult::Closed && mesh.pushDistance == GetHalvedDistance(s_SlotHalvings), "the slot's sides fit at a quarter of the distance");
+}
+
+//At the least uniform distance the end of this slot still turns over. The east wall also meets
+//the floor only along an edge, with air diagonally beyond it.
+static void TestShortSlotAtSolidEdge()
+{
+    constexpr double s_SlotWidth = BSPWaterMinPushDistance * 1.5;
+    auto             shell       = MakeSlotShell(s_SlotWidth);
+    const auto       parallel    = PushInvisible(shell, MakeSolidHull());
+    Require(parallel.result == BSPWaterMeshResult::Exposed && std::any_of(parallel.failures.begin(), parallel.failures.end(), [](const BSPWaterPushFailure& failure) {
+                return failure.reason == BSPWaterPushReason::Crossing;
+            }),
+            "shortening the push at the end cannot excuse a crossing at the far mouth");
+
+    //Open the mouth so that only the short edge at the end limits the push.
+    const auto flared    = MakeSlotShell(s_SlotWidth, BSPWaterPushDistance);
+    const auto shortSlot = PushInvisible(flared, MakeSolidHull());
+    Require(shortSlot.result == BSPWaterMeshResult::Closed && shortSlot.pushDistance == BSPWaterMinPushDistance, "limit the push near short edges when no uniform distance fits");
+    Require(HasVertex(shortSlot, {-s_HalfWidth - BSPWaterMinPushDistance, -s_HalfWidth - BSPWaterMinPushDistance, -s_Depth - BSPWaterMinPushDistance}), "a distant corner keeps the nominal push");
+
+    auto       hull                                = MakePoolHull(s_WallTop, 0);
+    const auto underWall                           = AddNode(hull, {{0, 0, 1}, static_cast<float>(-s_Depth), s_PlaneZ}, GetBSPLeafChild(s_SolidLeaf), GetBSPLeafChild(s_EmptyLeaf));
+    hull.nodes[s_EastNode].children[BSPFrontChild] = underWall;
+    //The rest of the test hull, including the slot, is solid.
+    hull.nodes[s_EastNode].children[BSPBackChild] = GetBSPLeafChild(s_SolidLeaf);
+    const auto mesh                               = PushInvisible(flared, hull);
+    Require(mesh.result == BSPWaterMeshResult::Closed && mesh.failures.empty(), "a local retry keeps the short slot and clears earlier failures");
+    Require(HasVertex(mesh, {s_HalfWidth, s_HalfWidth, -s_Depth}) && HasVertex(mesh, {s_HalfWidth, -s_HalfWidth, -s_Depth}), "the east bottom edge stays out of the air");
 }
 
 //A bipyramid in solid everywhere whose waist has a notch that narrows to its mouth: pushed the full distance, the
@@ -1011,11 +1097,13 @@ int main()
     TestSolidCornerInBrushWater();
     TestLiquidBottomInBrushWater();
     TestSolidEdgeInOtherBodyWater();
+    TestPinnedFloor();
     TestLiquidInTheAir();
     TestFlushCeiling();
     TestStrayWall();
     TestCrackInWall();
     TestNarrowSlot();
+    TestShortSlotAtSolidEdge();
     TestNotchCrossing();
     TestUnpushedBodies();
     TestCrossingTriangles();
