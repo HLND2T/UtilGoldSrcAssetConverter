@@ -142,7 +142,7 @@ struct BSPConversionOptions
     //waterAttenuationDistance is its distance in GoldSrc units, finite and above 0.
     bool  bExportWaterVolumes{true};
     float waterAttenuationColor[3]{0.65f, 0.85f, 0.90f};
-    float waterAttenuationDistance{128.0f};
+    float waterAttenuationDistance{64.0f};
 
     //The display exposure, in EV, that shows the map at a renderer's manual exposure multiplier of 1 and no compensation,
     //written as the render manifest's baselineExposureEV (docs/BSPConversion.md, "Render manifest"); finite and in

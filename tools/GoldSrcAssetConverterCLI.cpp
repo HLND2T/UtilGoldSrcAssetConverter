@@ -409,7 +409,7 @@ static void PrintUsage(std::ostream& stream)
               "  --water-attenuation-color <r,g,b>: attenuation color of the water volume, each component in (0, 1], 1,1,1 for no\n"
               "      absorption (default 0.65,0.85,0.90); slime and lava absorb nothing\n"
               "  --water-attenuation-distance <units>: distance in GoldSrc units over which water absorbs light, above 0 (default\n"
-              "      128)\n"
+              "      64)\n"
               "  --baseline-exposure-ev <EV>: display exposure the renderer adds to every view of the map, in [-16, 16] (default 0,\n"
               "      which writes nothing into the manifest)\n"
               "  --no-water-volumes: neither find nor export closed water volumes: all water stays thin water faces, with no\n"
