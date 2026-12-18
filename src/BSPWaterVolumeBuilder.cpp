@@ -252,7 +252,7 @@ private:
         if (!meshes.bWithinBudget)
             return false;
 
-        auto pushed = PushWaterBodyMeshes(meshes, placedShells.shells, surfaces.bodies, source.faces, m_Hull, source.placement, m_BrushWater, m_Budget);
+        auto pushed = PushWaterBodyMeshes(meshes, placedShells.shells, surfaces.bodies, source.faces, m_Hull, source.placement, m_Placed[model].leafBodies, m_BrushWater, m_Budget);
 
         if (!pushed.bWithinBudget)
             return false;
@@ -328,7 +328,7 @@ private:
     }
 
     //Gives each body its group and reason, and finds the groups: a group that is no volume takes the reason of its first
-    //body with one, or NoClosedBody when none has one, as RelateWaterBodies makes a group of Exposed bodies only no
+    //body with one, or NoPushedBody when none has one, as RelateWaterBodies makes a group of Exposed bodies only no
     //volume.
     void AssignGroups(const std::vector<std::vector<BSPWaterBodyRelation>>& relations)
     {
@@ -346,13 +346,13 @@ private:
 
                 //RelateWaterBodies numbers the groups in the order of their first bodies.
                 if (relation.group == groups.size())
-                    groups.push_back(MakeGroup(relation.bVolume ? BSPWaterVolumeBlock::None : BSPWaterVolumeBlock::NoClosedBody, model, body, 0));
+                    groups.push_back(MakeGroup(relation.bVolume ? BSPWaterVolumeBlock::None : BSPWaterVolumeBlock::NoPushedBody, model, body, 0));
 
                 auto& group = groups[relation.group];
                 ++group.bodyCount;
 
-                //RelateWaterBodies gives no body NoClosedBody, so the first body with a reason replaces it for good.
-                if (group.block == BSPWaterVolumeBlock::NoClosedBody && relation.block != BSPWaterVolumeBlock::None)
+                //RelateWaterBodies gives no body NoPushedBody, so the first body with a reason replaces it for good.
+                if (group.block == BSPWaterVolumeBlock::NoPushedBody && relation.block != BSPWaterVolumeBlock::None)
                     group = MakeGroup(relation.block, model, body, group.bodyCount);
             }
         }

@@ -69,7 +69,7 @@ struct BSPWaterVolumeModel
 };
 
 //A group of bodies (BSPWaterBodyRelation::group): why it is not a volume, None when it is, the body that reason comes
-//from (the first of the group that cannot be a volume, the first of the group for NoClosedBody and NoSurface, the first
+//from (the first of the group that cannot be a volume, the first of the group for NoPushedBody and NoSurface, the first
 //drawn with another material than the bodies before it for SeveralMaterials), how many bodies it has, and, when it is
 //a volume, the material its surfaces are drawn with (BSPWaterVolumeSource::materials).
 struct BSPWaterVolumeGroup

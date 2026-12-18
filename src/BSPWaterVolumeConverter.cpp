@@ -169,8 +169,8 @@ static const char* DescribeWaterVolumeBlock(BSPWaterVolumeBlock block)
             return "the water meets another model's water of another liquid";
         case BSPWaterVolumeBlock::BothStay:
             return "the water meets other water face to face";
-        case BSPWaterVolumeBlock::NoClosedBody:
-            return "no body of the group is closed";
+        case BSPWaterVolumeBlock::NoPushedBody:
+            return "no body of the group could be pushed behind the solid around it";
         case BSPWaterVolumeBlock::SeveralMaterials:
             return "the water surfaces of the group have more than one texture";
         case BSPWaterVolumeBlock::NoSurface:

@@ -173,7 +173,7 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 30 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 31 and the
 extras schema is 8. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
@@ -197,7 +197,9 @@ entity's, are left out, and such an entity is not drawn rotated. ConverterVersio
 (`UtilGoldSrcAssetConverterAPI_016`) adds `BSPConversionOptions::baselineExposureEV`, which it writes into the render
 manifest when it is not 0 (see "Render manifest"); with the default 0 the output is as before. ConverterVersion 30 and
 extras schema 8 mark the brush entities that hold point lights (see "Brush entities that hold point lights") and give
-their models materials of their own; the shadow proxy leaves those out (generator 3).
+their models materials of their own; the shadow proxy leaves those out (generator 3). ConverterVersion 31 lets
+another body of the world's water hide a world body's shell pushed past an edge where solid brushes meet only along
+that edge, joining the two bodies into a group (see "Water volumes").
 
 ### Brush entities that hold point lights
 
@@ -451,8 +453,10 @@ The water is the world's (its leaves of liquid contents) and, unless `bPreserveB
 out of the asset, each brush water entity's (an entity whose `skin` is liquid contents and whose model is an inline
 submodel: the non-empty leaves of the model, as the engine gives a point there the skin). The connected cells of one liquid of a model are a body. Each body's boundary is matched with the
 water faces the converter exports for its model, welded into a mesh, and its faces on walls and floors pushed into the
-solid behind them, and those against other water into that water. Bodies whose boundaries meet another model's water
-join a group: a group is one volume or none. A group is no volume, its water staying thin, for the first reason
+solid behind them, and those against other water into that water. Where solid brushes meet only along an edge, the
+water diagonally past it may be another body's: a world body's shell pushed past the edge into another world body's
+water is hidden by it, as by a brush entity's. Bodies whose boundaries meet another model's water, or whose pushed
+shells reach another body's, join a group: a group is one volume or none. A group is no volume, its water staying thin, for the first reason
 found:
 
 - an entity rotates its model (the generator does not place rotated water, and other water does not meet it), or
@@ -460,7 +464,8 @@ found:
 - finding a model's water takes more than the generator's budget;
 - a body borders water of another liquid;
 - an entity may move: it has a `targetname`, is a door that starts open, or is of a class that moves by itself;
-- a body's surface does not close it, or no body of the group is closed;
+- a body's surface does not close it, or no body of the group could be pushed behind the solid around it (a wall
+  is too thin, or the air or the body's own water lies diagonally past an edge where solid brushes meet);
 - a body meets water it cannot name: an entity no water source is placed by, a leaf no body holds, or a leaf of
   more than one body;
 - two bodies meet face to face, the liquid faces of both staying where they are;

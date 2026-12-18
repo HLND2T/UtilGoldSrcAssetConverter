@@ -275,14 +275,15 @@ struct PushFixture
     BSPWaterMeshes pushed;
 };
 
-//The body welded and pushed within the budget, placed by placement among brushWater.
-static PushFixture WeldAndPush(const BSPWaterBodyShell& shell, const BSPWaterBodySurface& surface, const std::vector<BSPTurbulentFace>& faces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget)
+//The body welded and pushed within the budget, placed by placement among brushWater, the bodies of each leaf of its
+//model's water in leafBodies.
+static PushFixture WeldAndPush(const BSPWaterBodyShell& shell, const BSPWaterBodySurface& surface, const std::vector<BSPTurbulentFace>& faces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterLeafBodies& leafBodies, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget)
 {
     PushFixture fixture;
     fixture.welded = WeldWaterBodyMeshes({shell}, {surface}, faces);
     Require(fixture.welded.bWithinBudget && fixture.welded.bodies.front().result == BSPWaterMeshResult::Closed, "the body welds closed");
 
-    fixture.pushed = PushWaterBodyMeshes(fixture.welded, {shell}, {surface}, faces, hull, placement, brushWater, budget);
+    fixture.pushed = PushWaterBodyMeshes(fixture.welded, {shell}, {surface}, faces, hull, placement, leafBodies, brushWater, budget);
 
     return fixture;
 }
@@ -290,17 +291,24 @@ static PushFixture WeldAndPush(const BSPWaterBodyShell& shell, const BSPWaterBod
 //The body welded and pushed within the budget, the world's.
 static PushFixture WeldAndPush(const BSPWaterBodyShell& shell, const BSPWaterBodySurface& surface, const std::vector<BSPTurbulentFace>& faces, const BSPPointHull& hull, const BSPWaterBudget& budget)
 {
-    return WeldAndPush(shell, surface, faces, hull, MakeWorldPlacement(), {}, budget);
+    return WeldAndPush(shell, surface, faces, hull, MakeWorldPlacement(), {}, {}, budget);
+}
+
+//The pool, with a turbulent face over its top, pushed in the hull, placed by placement among brushWater, the bodies of
+//each leaf of its model's water in leafBodies.
+static BSPWaterBodyMesh PushPool(const BSPWaterBodyShell& shell, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterLeafBodies& leafBodies, const std::vector<BSPWaterPlacement>& brushWater)
+{
+    const auto top    = MakeTopFace();
+    auto       pushed = WeldAndPush(shell, MakeSurface(top), {top}, hull, placement, leafBodies, brushWater, {}).pushed;
+    Require(pushed.bWithinBudget && pushed.bodies.size() == s_One, "the default budget pushes the body");
+
+    return std::move(pushed.bodies.front());
 }
 
 //The pool, with a turbulent face over its top, pushed in the hull, placed by placement among brushWater.
 static BSPWaterBodyMesh PushPool(const BSPWaterBodyShell& shell, const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater)
 {
-    const auto top    = MakeTopFace();
-    auto       pushed = WeldAndPush(shell, MakeSurface(top), {top}, hull, placement, brushWater, {}).pushed;
-    Require(pushed.bWithinBudget && pushed.bodies.size() == s_One, "the default budget pushes the body");
-
-    return std::move(pushed.bodies.front());
+    return PushPool(shell, hull, placement, {}, brushWater);
 }
 
 //The world's pool, with a turbulent face over its top, pushed in the hull.
@@ -680,6 +688,36 @@ static void TestSolidCornerInBrushWater()
     Require(HasVertex(kept, {-reach, reach, s_PushedBottom}) && !HasVertex(kept, {reach, reach, s_PushedBottom}), "the walls' far corners move, their ends at the side stay");
 }
 
+//The world's pool whose east wall and bottom are solid brushes that meet only along the bottom's east edge: east of
+//the wall and under the bottom lies the world's water of its leaf. The bottom's east corners move out from both, past
+//the edge into that water, at any distance. When another body of the world holds the leaf, its water hides them, and
+//the pool is pushed the full distance; when the pool holds it, or no body does, the pool is exposed.
+static void TestSolidEdgeInOtherBodyWater()
+{
+    //The pool is the world's first body, the water past the edge its second's.
+    constexpr std::uint32_t s_PoolBody  = 0;
+    constexpr std::uint32_t s_OtherBody = 1;
+
+    const auto reach = s_PushedHalfWidth;
+
+    //East of the pool, the world is solid above the pool's bottom and water under it.
+    auto       hull                                = MakePoolHull(s_WallTop, 0);
+    const auto underWall                           = AddNode(hull, {{0, 0, 1}, static_cast<float>(-s_Depth), s_PlaneZ}, GetBSPLeafChild(s_SolidLeaf), GetBSPLeafChild(s_WaterLeaf));
+    hull.nodes[s_EastNode].children[BSPFrontChild] = underWall;
+
+    const auto               waterLeaf = static_cast<std::uint32_t>(s_WaterLeaf);
+    const BSPWaterLeafBodies otherBody{{waterLeaf, {s_OtherBody}}};
+
+    const auto pushed = PushPool(MakePoolShell(), hull, MakeWorldPlacement(), otherBody, {});
+    Require(pushed.result == BSPWaterMeshResult::Closed && pushed.pushDistance == BSPWaterPushDistance, "the other body's water past the edge hides the pool pushed the full distance");
+    Require(HasVertex(pushed, {reach, reach, s_PushedBottom}) && HasVertex(pushed, {reach, -reach, s_PushedBottom}), "the bottom's east corners move past the edge");
+    Require(IsOnlyHidingWater(pushed, s_WorldEntity, s_WaterLeaf), "the other body's leaf hides the pool");
+
+    const BSPWaterLeafBodies ownBody{{waterLeaf, {s_PoolBody}}};
+    Require(PushPool(MakePoolShell(), hull, MakeWorldPlacement(), ownBody, {}).result == BSPWaterMeshResult::Exposed, "the pool's own water past the edge does not hide it");
+    Require(PushPool(MakePoolShell(), hull).result == BSPWaterMeshResult::Exposed, "water no body holds does not hide the pool");
+}
+
 //The world's pool whose bottom lies on a brush entity's water, in the world's air under the pool: the bottom moves
 //down into that water and the walls into the solid, every corner of the bottom moving where it is, as only pushed
 //triangles surround it; no liquid triangle stays.
@@ -862,7 +900,7 @@ static void TestUnpushedBodies()
     unmatched.bUncovered = true;
 
     const auto welded = WeldWaterBodyMeshes({shell}, {unmatched}, {top});
-    const auto pushed = PushWaterBodyMeshes(welded, {shell}, {unmatched}, {top}, MakePoolHull(s_WallTop, 0), MakeWorldPlacement(), {});
+    const auto pushed = PushWaterBodyMeshes(welded, {shell}, {unmatched}, {top}, MakePoolHull(s_WallTop, 0), MakeWorldPlacement(), {}, {});
     Require(pushed.bWithinBudget && pushed.bodies.front().result == BSPWaterMeshResult::Unmatched, "an unmatched body stays unmatched");
 
     auto skySideShell = MakePoolShell();
@@ -965,6 +1003,7 @@ int main()
     TestLiquidSideInLevelGround();
     TestSolidCornerInBrushWater();
     TestLiquidBottomInBrushWater();
+    TestSolidEdgeInOtherBodyWater();
     TestLiquidInTheAir();
     TestFlushCeiling();
     TestStrayWall();

@@ -10,6 +10,7 @@
 #    include "BSPWaterVolume.h"
 
 #    include <cstdint>
+#    include <unordered_map>
 #    include <vector>
 
 //The water bodies of a model: the brush entity water of a BSP (entities whose skin is liquid contents, the water their
@@ -43,6 +44,9 @@ struct BSPWaterBody
     std::int32_t               contents{}; //the liquid its cells share, as NormalizeLiquidContents names it
     std::vector<std::uint32_t> cells{};    //indices into the BSPModelWater::cells of the body, ascending
 };
+
+//The bodies of each leaf of a model's water, by the leaf (MapWaterLeavesToBodies).
+using BSPWaterLeafBodies = std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>;
 
 //Partitions the water's cells into connected bodies of one liquid: two cells join a body when a fragment of one's face
 //lies in the other (they share a boundary of positive area). Cells that only touch at a vertex or edge stay apart, as

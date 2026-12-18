@@ -16,9 +16,9 @@ static std::size_t FindGroupRoot(std::vector<std::size_t>& links, std::size_t bo
     return body;
 }
 
-std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies)
+BSPWaterLeafBodies MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies)
 {
-    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> leafBodies;
+    BSPWaterLeafBodies leafBodies;
 
     for (std::uint32_t body = 0; body < bodies.size(); ++body)
     {

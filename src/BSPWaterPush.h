@@ -6,6 +6,7 @@
 #    endif
 
 #    include "BSPPointHull.h"
+#    include "BSPWaterBodies.h"
 #    include "BSPWaterMesh.h"
 #    include "BSPWaterPlacement.h"
 #    include "BSPWaterShell.h"
@@ -59,7 +60,9 @@ constexpr double BSPWaterMinPushDistance = 1.0 / 8.0;
 //   Hidden: each of a hull's faces goes down the world's tree, offset by the placement's origin into the world's
 //   coordinates; a piece on a node's plane goes to the side the hull's inside is, and a piece without area may be
 //   anywhere. A piece in a leaf ClassifyPlacedContents finds Solid is hidden. So is a piece in the world's liquid when
-//   the body is a brush entity's, and a piece in the world's air that, taken down the trees of brushWater's other
+//   the body is a brush entity's, or when the body is the world's and leafBodies gives the leaf to other bodies only:
+//   where solid brushes meet only along an edge, the water diagonally across it may be another body's, which a vertex
+//   moving out from both of the edge's faces reaches at any distance. And so is a piece in the world's air that, taken down the trees of brushWater's other
 //   entities as PlaceWaterBodyShells places an air face, lies in their water: a Liquid triangle's hull lies in the
 //   water beyond it, and a Solid triangle's may reach that water where a vertex moves out from both. The leaves of that
 //   water are the mesh's hidingWater: water both sides of the shell there, it must be a volume with the body, in its
@@ -86,9 +89,10 @@ constexpr double BSPWaterMinPushDistance = 1.0 / 8.0;
 //measuring the volume and its bounds, and one for each pair of triangles whose bounds the crossing test compares. The
 //held vertices are the vertices and triangles' corners of the mesh being tried, held before it is built, and the hull
 //faces' pieces on their way down and in the world's air. shells, surfaces and turbulentFaces must be those
-//WeldWaterBodyMeshes took, meshes its result, placement the placement of their model, and brushWater the placements of
-//the map's brush entity water, which may include placement's own entity.
-BSPWaterMeshes PushWaterBodyMeshes(const BSPWaterMeshes& meshes, const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget = {});
+//WeldWaterBodyMeshes took, meshes its result, placement the placement of their model, leafBodies the bodies of each
+//leaf of its water (MapWaterLeavesToBodies; only the world's are used), and brushWater the placements of the map's
+//brush entity water, which may include placement's own entity.
+BSPWaterMeshes PushWaterBodyMeshes(const BSPWaterMeshes& meshes, const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterLeafBodies& leafBodies, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 
 #endif
