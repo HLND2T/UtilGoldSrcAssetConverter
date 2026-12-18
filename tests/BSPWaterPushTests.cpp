@@ -439,6 +439,10 @@ static void TestTooThinWall()
 
     const auto mesh = PushPool(MakePoolShell(), MakePoolHull(s_WallTop, s_Thickness));
     Require(mesh.result == BSPWaterMeshResult::Exposed && mesh.pushDistance == 0, "a pool by a wall too thin is exposed");
+    Require(!mesh.failures.empty(), "an exposed pool reports the failed pushes");
+    const auto& failure = mesh.failures.front();
+    Require(failure.reason == BSPWaterPushReason::Air && failure.leaf == s_EmptyLeaf && failure.point.x > s_HalfWidth + s_Thickness, "the rejected piece lies in air beyond the east wall");
+    Require(failure.attempts > 1 && failure.distance == BSPWaterPushDistance, "retries keep the first example and count repeated failures");
     Require(mesh.vertices.size() == s_PoolCorners && mesh.triangles.size() == s_PoolTriangles, "an exposed body keeps its welded mesh");
 }
 
@@ -714,8 +718,11 @@ static void TestSolidEdgeInOtherBodyWater()
     Require(IsOnlyHidingWater(pushed, s_WorldEntity, s_WaterLeaf), "the other body's leaf hides the pool");
 
     const BSPWaterLeafBodies ownBody{{waterLeaf, {s_PoolBody}}};
-    Require(PushPool(MakePoolShell(), hull, MakeWorldPlacement(), ownBody, {}).result == BSPWaterMeshResult::Exposed, "the pool's own water past the edge does not hide it");
-    Require(PushPool(MakePoolShell(), hull).result == BSPWaterMeshResult::Exposed, "water no body holds does not hide the pool");
+    Require(pushed.failures.empty(), "accepted pushes do not report failures");
+    const auto own = PushPool(MakePoolShell(), hull, MakeWorldPlacement(), ownBody, {});
+    Require(own.result == BSPWaterMeshResult::Exposed && !own.failures.empty() && own.failures.front().reason == BSPWaterPushReason::OwnWater && own.failures.front().leaf == waterLeaf, "the pool reports its own water past the edge");
+    const auto unowned = PushPool(MakePoolShell(), hull);
+    Require(unowned.result == BSPWaterMeshResult::Exposed && !unowned.failures.empty() && unowned.failures.front().reason == BSPWaterPushReason::UnownedWater, "the pool reports water no body holds");
 }
 
 //The world's pool whose bottom lies on a brush entity's water, in the world's air under the pool: the bottom moves

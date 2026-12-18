@@ -485,6 +485,47 @@ public:
     }
 
 private:
+    //Only the first failed check of a try runs. A later successful try replaces the mesh and its diagnostics.
+    void RecordFailure(BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed)
+    {
+        for (auto& failure : mesh.failures)
+        {
+            if (failure.reason == m_Failure.reason && failure.bStrip == m_Failure.bStrip)
+            {
+                ++failure.attempts;
+                return;
+            }
+        }
+
+        if (m_Failure.triangle)
+        {
+            const auto  index    = *m_Failure.triangle;
+            const auto& geometry = index < mesh.triangles.size() ? mesh : pushed;
+            const auto& triangle = geometry.triangles[index];
+            m_Failure.source     = triangle.source;
+            if (triangle.kind != BSPWaterFaceKind::Air)
+                m_Failure.plane = m_Shells[m_Body].faces[triangle.source].plane;
+
+            m_Failure.corners = GetTriangleCorners(geometry, triangle);
+            for (auto& corner : m_Failure.corners)
+                corner = corner + m_Placement.origin;
+        }
+
+        mesh.failures.push_back(m_Failure);
+    }
+
+    void RecordLeaf(BSPWaterPushReason reason, std::uint32_t leaf, const std::vector<Vector3d>& piece)
+    {
+        m_Failure.reason   = reason;
+        m_Failure.leaf     = leaf;
+        m_Failure.contents = m_Hull.leafContents[leaf];
+        Vector3d sum{};
+        for (const auto& vertex : piece)
+            sum = sum + vertex;
+
+        m_Failure.point = sum * (1.0 / static_cast<double>(piece.size()));
+    }
+
     //The outward unit normal of a triangle of the body's mesh: its turbulent face's, or its shell face's.
     Vector3d GetTriangleNormal(std::size_t body, const BSPWaterMeshTriangle& triangle) const
     {
@@ -516,6 +557,7 @@ private:
 
         if (!HasModelTree(m_Hull, BSPWorldModel))
         {
+            mesh.failures.push_back({BSPWaterPushReason::MissingWorldHull});
             mesh.result       = BSPWaterMeshResult::Exposed;
             mesh.bLiquidStays = mesh.bLiquidStays || bHasLiquid;
             return true;
@@ -540,6 +582,7 @@ private:
 
             if (!bPushLiquid && !bHasSolid)
             {
+                mesh.failures.clear();
                 mesh.bLiquidStays = true;
                 return true;
             }
@@ -576,6 +619,10 @@ private:
                     break;
 
                 BSPWaterBodyMesh pushed;
+                m_Failure             = {};
+                m_Failure.distance    = distance;
+                m_Failure.bSloped     = bSloped;
+                m_Failure.bPushLiquid = m_bPushLiquid;
 
                 if (!TryPush(mesh, distance, bSloped, pushed, bPassed))
                     return false;
@@ -591,6 +638,8 @@ private:
                     mesh                    = std::move(pushed);
                     return true;
                 }
+
+                RecordFailure(mesh, pushed);
             }
         }
 
@@ -858,6 +907,8 @@ private:
 
             if (!std::isfinite(offset.x) || !std::isfinite(offset.y) || !std::isfinite(offset.z))
             {
+                m_Failure.reason   = BSPWaterPushReason::InvalidOffset;
+                m_Failure.triangle = run.corners.front().triangle;
                 m_Meter.ReleaseVertices(m_HeldVertices);
                 return m_Meter.SpendWork(solved);
             }
@@ -949,7 +1000,10 @@ private:
         if (!bHiddenBeyond)
             return true;
 
-        bool bClosed = false;
+        m_Failure.bStrip = false;
+        m_Failure.triangle.reset();
+        m_Failure.reason = BSPWaterPushReason::OpenMesh;
+        bool bClosed     = false;
 
         if (!IsClosedWithPositiveVolume(pushed, bClosed))
             return false;
@@ -968,7 +1022,7 @@ private:
     }
 
     //Whether each moved triangle still faces its way and has area, as each strip triangle has area.
-    bool HaveAreaAndFacing(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved) const
+    bool HaveAreaAndFacing(const BSPWaterBodyMesh& mesh, const BSPWaterBodyMesh& pushed, std::size_t moved)
     {
         for (std::size_t i = 0; i < pushed.triangles.size(); ++i)
         {
@@ -981,11 +1035,14 @@ private:
             const auto                  corners = GetTriangleCorners(pushed, triangle);
             const std::vector<Vector3d> polygon{corners[0], corners[1], corners[2]};
 
-            if (!HasPolygonArea(polygon))
+            const bool bArea = HasPolygonArea(polygon);
+            if (!bArea || (bMoved && Dot(PolygonWinding(polygon), m_Normals[i]) <= 0))
+            {
+                m_Failure.reason   = bArea ? BSPWaterPushReason::FlippedTriangle : BSPWaterPushReason::DegenerateTriangle;
+                m_Failure.triangle = i;
+                m_Failure.bStrip   = i >= moved;
                 return false;
-
-            if (bMoved && Dot(PolygonWinding(polygon), m_Normals[i]) <= 0)
-                return false;
+            }
         }
 
         return true;
@@ -1040,7 +1097,10 @@ private:
                 return false;
 
             if (!bHullHidden)
+            {
+                m_Failure.triangle = i;
                 return true;
+            }
         }
 
         bHidden = true;
@@ -1063,6 +1123,9 @@ private:
 
         for (const auto& strip : m_Strips)
         {
+            m_Failure.bStrip   = true;
+            m_Failure.triangle = strip.triangle;
+            m_Failure.reason   = BSPWaterPushReason::InvalidStrip;
             //a, b on the edge that stays, b2, a2 on the moved edge, one of them a pinned vertex's own.
             const auto& a  = pushed.vertices[strip.a];
             const auto& b  = pushed.vertices[strip.b];
@@ -1184,7 +1247,10 @@ private:
             return false;
 
         if (faces.empty())
+        {
+            m_Failure.reason = BSPWaterPushReason::EmptyHull;
             return true;
+        }
 
         for (const auto& face : faces)
         {
@@ -1269,6 +1335,7 @@ private:
 
         bool                               bExposed = false;
         std::vector<std::vector<Vector3d>> inAir;
+        std::vector<std::uint32_t>         airLeaves;
 
         const auto visitLeaf = [&](std::vector<Vector3d> piece, std::uint32_t leaf) {
             //Measuring its area.
@@ -1291,11 +1358,18 @@ private:
                 return pOnSolid ? KeepPieceWithArea(std::move(piece), *pOnSolid) : BSPWaterSplitStep::Continue;
 
             if (placed == BSPWaterFaceKind::Air)
+            {
+                airLeaves.push_back(leaf);
                 return KeepPieceWithArea(std::move(piece), inAir);
+            }
 
             if (IsRoundingPiece(piece, shellPlane))
                 return BSPWaterSplitStep::Continue;
 
+            const auto found  = m_LeafBodies.find(leaf);
+            const bool bOwned = found != m_LeafBodies.end() && !found->second.empty();
+            const auto liquid = bOwned ? BSPWaterPushReason::OwnWater : BSPWaterPushReason::UnownedWater;
+            RecordLeaf(placed == BSPWaterFaceKind::Sky ? BSPWaterPushReason::Sky : liquid, leaf, piece);
             bExposed = true;
 
             return BSPWaterSplitStep::Stop;
@@ -1321,7 +1395,7 @@ private:
             return true;
         }
 
-        return IsInBrushWater(face, shellPlane, inAir, bHidden);
+        return IsInBrushWater(face, shellPlane, inAir, airLeaves, bHidden);
     }
 
     //Whether every piece of a hull's face in the world's air, in the world's coordinates and held, lies in the water of
@@ -1329,7 +1403,7 @@ private:
     //each brush entity's water whose bounds the hull face reaches, as PlaceWaterBodyShells places an air face, until
     //none is left in the air; a leaf a piece with area lies in is water hiding the try's hulls, and goes to
     //m_HidingWater. Lets go of the pieces. False when the budget runs out.
-    bool IsInBrushWater(const BSPWaterHullFace& face, const BSPWaterShellPlane& shellPlane, std::vector<std::vector<Vector3d>>& pieces, bool& bHidden)
+    bool IsInBrushWater(const BSPWaterHullFace& face, const BSPWaterShellPlane& shellPlane, std::vector<std::vector<Vector3d>>& pieces, std::vector<std::uint32_t>& airLeaves, bool& bHidden)
     {
         bHidden = false;
 
@@ -1355,6 +1429,7 @@ private:
                 continue;
 
             std::vector<std::vector<Vector3d>> left;
+            std::vector<std::uint32_t>         leftLeaves;
 
             const auto keepInAir = [&](std::vector<Vector3d> piece) {
                 //Measuring its area.
@@ -1377,25 +1452,35 @@ private:
                 return BSPWaterSplitStep::Continue;
             };
 
-            for (auto& piece : pieces)
+            for (std::size_t i = 0; i < pieces.size(); ++i)
             {
+                auto& piece = pieces[i];
                 m_Meter.ReleaseVertices(piece.size());
 
                 const auto step = m_Splitter.SplitByModel(OffsetPolygon(std::move(piece), other.origin * -1.0), toward, other, visitLeaf, keepInAir);
 
                 if (step == BSPWaterSplitStep::OutOfBudget)
                     return false;
+                //All fragments left by this brush came from the same world leaf as the input piece.
+                leftLeaves.resize(left.size(), airLeaves[i]);
             }
 
-            pieces = std::move(left);
+            airLeaves = std::move(leftLeaves);
+            pieces    = std::move(left);
         }
 
-        const bool bAllRounding = std::all_of(pieces.begin(), pieces.end(), [&](const std::vector<Vector3d>& piece) {
-            return IsRoundingPiece(piece, shellPlane);
-        });
+        bHidden = true;
+        for (std::size_t i = 0; i < pieces.size(); ++i)
+        {
+            if (!IsRoundingPiece(pieces[i], shellPlane))
+            {
+                RecordLeaf(BSPWaterPushReason::Air, airLeaves[i], pieces[i]);
+                bHidden = false;
+                break;
+            }
+        }
 
         ReleasePieces(pieces);
-        bHidden = bAllRounding;
 
         return true;
     }
@@ -1449,6 +1534,8 @@ private:
         }
 
         bClosed = volume > 0;
+        if (!bClosed)
+            m_Failure.reason = BSPWaterPushReason::NonPositiveVolume;
 
         return true;
     }
@@ -1512,7 +1599,13 @@ private:
                     continue;
 
                 if (DoTrianglesCross(GetTriangleCorners(pushed, pushed.triangles[a]), GetTriangleCorners(pushed, pushed.triangles[b])))
+                {
+                    m_Failure.reason        = BSPWaterPushReason::Crossing;
+                    m_Failure.triangle      = a;
+                    m_Failure.otherTriangle = b;
+                    m_Failure.bStrip        = a >= moved || b >= moved;
                     return true;
+                }
             }
         }
 
@@ -1520,6 +1613,8 @@ private:
 
         return true;
     }
+
+    BSPWaterPushFailure m_Failure{};
 
     //The bodies' shells and surfaces, the BSP's hull 0 trees, where the model's water is in the map, the bodies of each
     //leaf of its water, and where the world and the brush entities' water are.

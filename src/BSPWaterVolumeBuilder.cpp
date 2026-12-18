@@ -308,6 +308,7 @@ private:
                 placedBody.block = BSPWaterVolumeBlock::LostSurface;
 
             auto& volumeBody       = m_Volumes.models[model].bodies[body];
+            volumeBody.failures    = std::move(mesh.failures);
             volumeBody.mesh        = std::move(mesh);
             volumeBody.surface     = std::move(surface.faces);
             volumeBody.buriedFaces = std::move(surface.buriedFaces);

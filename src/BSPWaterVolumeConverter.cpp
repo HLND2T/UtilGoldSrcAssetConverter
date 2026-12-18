@@ -195,6 +195,86 @@ static std::string DescribeWaterSource(const BSPMapWaterVolumes& water, std::siz
     return "model " + std::to_string(model) + " (entity " + std::to_string(water.entities[source]) + ")";
 }
 
+static const char* DescribePushReason(BSPWaterPushReason reason)
+{
+    switch (reason)
+    {
+        case BSPWaterPushReason::MissingWorldHull: return "missing world hull";
+        case BSPWaterPushReason::InvalidOffset: return "non-finite offset";
+        case BSPWaterPushReason::DegenerateTriangle: return "degenerate triangle";
+        case BSPWaterPushReason::FlippedTriangle: return "flipped triangle";
+        case BSPWaterPushReason::EmptyHull: return "empty convex hull";
+        case BSPWaterPushReason::Air: return "exposed to air";
+        case BSPWaterPushReason::Sky: return "exposed to sky";
+        case BSPWaterPushReason::OwnWater: return "exposed to own water";
+        case BSPWaterPushReason::UnownedWater: return "exposed to unowned liquid";
+        case BSPWaterPushReason::InvalidStrip: return "degenerate strip";
+        case BSPWaterPushReason::OpenMesh: return "unpaired edge";
+        case BSPWaterPushReason::NonPositiveVolume: return "non-positive volume";
+        case BSPWaterPushReason::Crossing: return "crossing triangles";
+    }
+
+    return "unknown push failure";
+}
+
+static std::string DescribeWaterPoint(const Vector3d& point)
+{
+    return "(" + std::to_string(point.x) + ", " + std::to_string(point.y) + ", " + std::to_string(point.z) + ")";
+}
+
+static std::string DescribePushFailure(const BSPWaterPushFailure& failure)
+{
+    std::string message = DescribePushReason(failure.reason);
+    if (failure.reason == BSPWaterPushReason::MissingWorldHull)
+        return message;
+
+    message += " (" + std::to_string(failure.attempts) + (failure.attempts == 1 ? " attempt" : " attempts") + ", first at distance " + std::to_string(failure.distance);
+    message += failure.bSloped ? ", sloped" : ", level";
+    message += failure.bPushLiquid ? ", push liquid)" : ", keep liquid)";
+    if (failure.bStrip)
+        message += ", strip";
+
+    if (failure.triangle)
+    {
+        message += ", triangle " + std::to_string(*failure.triangle);
+        if (failure.otherTriangle)
+            message += " crosses " + std::to_string(*failure.otherTriangle);
+        message += ", source " + std::to_string(failure.source);
+        if (failure.plane)
+            message += ", BSP plane " + std::to_string(*failure.plane);
+
+        message += ", world corners";
+        for (const auto& corner : failure.corners)
+            message += " " + DescribeWaterPoint(corner);
+    }
+
+    if (failure.leaf)
+        message += ", world leaf " + std::to_string(*failure.leaf) + ", contents " + std::to_string(failure.contents) + ", check point " + DescribeWaterPoint(failure.point);
+
+    return message;
+}
+
+//An exposed body can still belong to a volume if another body of its group was pushed.
+static void ReportWaterPushFailures(const BSPMapWaterVolumes& water, CConversionDiagnostics& diagnostics)
+{
+    for (std::size_t model = 0; model < water.volumes.models.size(); ++model)
+    {
+        const auto& bodies = water.volumes.models[model].bodies;
+        for (std::size_t body = 0; body < bodies.size(); ++body)
+        {
+            const auto& volume = bodies[body];
+            if (volume.failures.empty())
+                continue;
+
+            const auto group  = volume.group;
+            const auto status = water.volumes.groups[group].block == BSPWaterVolumeBlock::None ? "volume" : "thin water";
+            const auto prefix = "water group " + std::to_string(group) + " (" + status + "), body " + std::to_string(body) + " of " + DescribeWaterSource(water, model) + " closed but push failed: ";
+            for (const auto& failure : volume.failures)
+                diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::WaterVolumeDegraded, prefix + DescribePushFailure(failure));
+        }
+    }
+}
+
 //Reports the groups that stay thin water, and the models whose water exceeded the budget before it had bodies.
 static void ReportDegradedWaterVolumes(const BSPMapWaterVolumes& water, CConversionDiagnostics& diagnostics)
 {
@@ -265,6 +345,7 @@ BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const
     water.volumes = BuildWaterVolumes(hull, waterSources);
 
     ReportDegradedWaterVolumes(water, diagnostics);
+    ReportWaterPushFailures(water, diagnostics);
     CountWaterVolumes(water.volumes, statistics);
 
     return water;

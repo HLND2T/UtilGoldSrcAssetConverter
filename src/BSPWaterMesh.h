@@ -14,6 +14,7 @@
 #    include <array>
 #    include <cstddef>
 #    include <cstdint>
+#    include <optional>
 #    include <vector>
 
 //The closed triangle mesh of each water body's volume: its top, the turbulent faces it takes facing out, and the faces
@@ -48,6 +49,44 @@ enum class BSPWaterMeshResult : std::uint32_t
     Exposed          //PushWaterBodyMeshes cannot push its solid faces into the solid at any distance it tries
 };
 
+enum class BSPWaterPushReason
+{
+    MissingWorldHull,
+    InvalidOffset,
+    DegenerateTriangle,
+    FlippedTriangle,
+    EmptyHull,
+    Air,
+    Sky,
+    OwnWater,
+    UnownedWater,
+    InvalidStrip,
+    OpenMesh,
+    NonPositiveVolume,
+    Crossing
+};
+
+//The first example per rejection reason and check (triangle or strip), counted across attempts. Corners
+//are the original triangle's in world coordinates, or the generated strip's when it has no original.
+//For a rejected leaf, point is inside the offending test polygon, which can extend past the pushed mesh.
+struct BSPWaterPushFailure
+{
+    BSPWaterPushReason                       reason{};
+    std::size_t                              attempts{1};
+    double                                   distance{};
+    bool                                     bSloped{};
+    bool                                     bPushLiquid{};
+    bool                                     bStrip{};
+    std::optional<std::size_t>               triangle{};
+    std::optional<std::size_t>               otherTriangle{};
+    std::uint32_t                            source{};
+    std::optional<std::uint32_t>             plane{};
+    std::array<Vector3d, BSPTriangleCorners> corners{};
+    std::optional<std::uint32_t>             leaf{};
+    std::int32_t                             contents{};
+    Vector3d                                 point{};
+};
+
 //The mesh of one body, its triangles indexing its vertices. A mesh that is not closed keeps what was built, for
 //diagnostics; an unmatched body's is empty. pushDistance is how far PushWaterBodyMeshes pushed its solid faces into
 //the solid, 0 before or when it could not; bSlopedWaterline is whether their strips along the waterline slope down
@@ -64,6 +103,7 @@ struct BSPWaterBodyMesh
     bool                              bSlopedWaterline{};
     std::vector<BSPWaterNeighbor>     hidingWater{};
     bool                              bLiquidStays{};
+    std::vector<BSPWaterPushFailure>  failures{};
 };
 
 //The meshes of a model's bodies, and what welding them took: the work, and the most vertices held at once, as
