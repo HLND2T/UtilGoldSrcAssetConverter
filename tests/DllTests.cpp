@@ -216,6 +216,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_013", nullptr), "the request layout without water options is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_014", nullptr), "the statistics without water volume counts are refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_015", nullptr), "the request layout without the baseline exposure is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_016", nullptr), "the request layout without the auto exposure is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -314,6 +315,21 @@ int main(int argc, char** argv)
     request.options.baselineExposureEV = MaxBaselineExposureEV + 1.0f;
     const auto invalidBaseline         = pConverter->ConvertBSP(request);
     Require(ConversionError::InvalidRequest == invalidBaseline.error, "the DLL validates the appended baseline exposure option");
+    request.options = BSPConversionOptions{};
+
+    //The appended auto exposure reaches the DLL: it changes the cache key, and limits the renderers would ignore are refused.
+    CCollectingOutputSink autoExposureSink(true);
+    constexpr float       s_CustomAutoExposureKey = 0.18f;
+    request.pOutputSink                           = &autoExposureSink;
+    request.options.autoExposure.bKey             = true;
+    request.options.autoExposure.key              = s_CustomAutoExposureKey;
+    const auto autoExposure                       = pConverter->ConvertBSP(request);
+    Require(ConversionError::None == autoExposure.error && std::strcmp(summary.szCacheKey, autoExposure.szCacheKey) != 0, "the DLL accepts the auto exposure option, which changes the cache key");
+    request.options.autoExposure.bLimits = true;
+    request.options.autoExposure.minEV   = MaxAutoExposureEV;
+    request.options.autoExposure.maxEV   = MinAutoExposureEV;
+    const auto invalidAutoExposure       = pConverter->ConvertBSP(request);
+    Require(ConversionError::InvalidRequest == invalidAutoExposure.error, "the DLL validates the appended auto exposure option");
     request.options = BSPConversionOptions{};
 
     //Requests without output sink fail with a message.

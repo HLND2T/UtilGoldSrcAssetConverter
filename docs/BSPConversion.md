@@ -173,7 +173,7 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 32 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 34 and the
 extras schema is 8. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
@@ -201,6 +201,10 @@ their models materials of their own; the shadow proxy leaves those out (generato
 another body of the world's water hide a world body's shell pushed past an edge where solid brushes meet only along
 that edge, joining the two bodies into a group (see "Water volumes"). ConverterVersion 32 halves the default
 `waterAttenuationDistance` to 64 GoldSrc units, chosen in game on c2a4 for a visible tint in shallow water.
+ConverterVersion 33 retries water bodies whose uniform push fails, with local offsets at folded walls and solid edge
+pinches (see "Water volumes"). ConverterVersion 34 (`UtilGoldSrcAssetConverterAPI_017`) adds
+`BSPConversionOptions::autoExposure`, which it writes into the render manifest's `autoExposure` (see "Render
+manifest"); with the default, which sets no member, the output is as before.
 
 ### Brush entities that hold point lights
 
@@ -621,8 +625,11 @@ writes one model, the world:
   player's. The limits are written in the same space as the player's: the renderer moves them by `baselineExposureEV`
   afterwards, and they must stay within [-32, 32] EV once moved. A reader warns about an entry that is not such an
   object (another type, an unknown member, a value out of range, a single limit) and ignores all of it, loading the
-  package as usual. The converter does not write the key: it is maintained by hand, and the shadow proxy commands keep
-  it, but a new conversion rewrites the manifest without it.
+  package as usual. The converter writes it from `BSPConversionOptions::autoExposure` (`--auto-exposure-key`,
+  `--auto-exposure-min-ev` / `--auto-exposure-max-ev`, `--auto-exposure-brighten-time`, `--auto-exposure-darken-time`),
+  part of the cache key, only the members whose flags are set and no entry when none is; it refuses options the
+  renderers would ignore. The shadow proxy commands keep the entry, and a new conversion writes the one of its
+  options.
 
 Converters before version 10 also wrote `files`, a list of the other files for a game to collect, with wildcards. It
 is no longer written, and readers ignore it: the files a model needs are the ones its glTF references.
@@ -718,6 +725,8 @@ GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-n
                          [--environment-light-intensity-scale <factor>] [--no-sky-environment-map]
                          [--environment-light-angular-size <degrees>]
                          [--sky-box-geometry] [--sky-radiance-scale <factor>] [--baseline-exposure-ev <EV>]
+                         [--auto-exposure-key <key>] [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]
+                         [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
 ```
 
 `--emissive-scale` overrides the default texture emission multiplier of 4; for example,
@@ -743,6 +752,11 @@ so only with `-basedir`: `gfx/env/<skyname><suffix>.tga`, then `.bmp`.
 `--baseline-exposure-ev` writes the manifest's `baselineExposureEV` (default 0, which writes nothing; range `[-16, 16]`;
 see "Render manifest"). For example, `GoldSrcAssetConverterCLI de_dust2 -basedir <game-directory> -game cstrike
 --baseline-exposure-ev -14`.
+
+`--auto-exposure-key`, `--auto-exposure-min-ev` with `--auto-exposure-max-ev`, `--auto-exposure-brighten-time` and
+`--auto-exposure-darken-time` write the members of the manifest's `autoExposure` (none by default, which writes no
+entry; see "Render manifest"). For example, `GoldSrcAssetConverterCLI c1a0 -basedir <game-directory>
+--auto-exposure-key 0.18`.
 
 Without `-basedir`, the map and the WAD files are local paths. With `-basedir`, the tool loads `filesystem_stdio.dll`
 (not built by this project; see the README) from its own directory and mounts the search paths the engine's `FileSystem_SetGameDirectory` mounts for an English,

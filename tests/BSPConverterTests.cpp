@@ -2868,6 +2868,78 @@ static void TestBaselineExposure()
     }
 }
 
+//Auto exposure parameters of a map, exact in binary: the key, the limits and the time constants.
+constexpr float s_TestAutoExposureKey = 0.25f, s_TestAutoExposureMinEV = -8.0f, s_TestAutoExposureMaxEV = 4.0f;
+constexpr float s_TestBrightenSeconds = 0.5f, s_TestDarkenSeconds = 0.125f;
+
+//The manifest's autoExposure: the members the options set and only those, part of the cache key, leaving the asset
+//alone; options the renderers would ignore are rejected before any output.
+static void TestAutoExposure()
+{
+    const auto file = MakeConverterTestBSP();
+    const auto run  = Convert(file, {});
+    Require(!OutputJSON(run.result, s_TestManifestPath).contains("autoExposure"), "no auto exposure is written by default");
+
+    BSPConversionOptions options;
+    options.autoExposure.bKey = true;
+    options.autoExposure.key  = s_TestAutoExposureKey;
+
+    const auto keyed         = Convert(file, options);
+    const auto keyedManifest = OutputJSON(keyed.result, s_TestManifestPath);
+    Require(keyed.result.bSuccess && nlohmann::json{{"key", s_TestAutoExposureKey}} == keyedManifest["autoExposure"], "a key alone writes only the key");
+    Require(keyed.result.cacheKey != run.result.cacheKey, "the auto exposure changes the cache key");
+    Require(keyed.result.data == run.result.data, "the auto exposure leaves the asset alone");
+
+    options.baselineExposureEV               = s_TestBaselineExposureEV;
+    options.autoExposure.bLimits             = true;
+    options.autoExposure.minEV               = s_TestAutoExposureMinEV;
+    options.autoExposure.maxEV               = s_TestAutoExposureMaxEV;
+    options.autoExposure.bBrightenTime       = true;
+    options.autoExposure.brightenTimeSeconds = s_TestBrightenSeconds;
+    options.autoExposure.bDarkenTime         = true;
+    options.autoExposure.darkenTimeSeconds   = s_TestDarkenSeconds;
+
+    const auto full         = Convert(file, options);
+    const auto fullManifest = OutputJSON(full.result, s_TestManifestPath);
+    const auto expected     = nlohmann::json{{"key", s_TestAutoExposureKey}, {"minEV", s_TestAutoExposureMinEV}, {"maxEV", s_TestAutoExposureMaxEV}, {"brightenTimeSeconds", s_TestBrightenSeconds}, {"darkenTimeSeconds", s_TestDarkenSeconds}};
+    Require(full.result.bSuccess && expected == fullManifest["autoExposure"], "every member is written as given, the limits before the baseline moves them");
+    Require(full.result.cacheKey != keyed.result.cacheKey, "each member is part of the cache key");
+
+    options.autoExposure.minEV = MinAutoExposureEV - s_TestBaselineExposureEV;
+    options.autoExposure.maxEV = MaxAutoExposureEV - s_TestBaselineExposureEV;
+    Require(Convert(file, options).result.bSuccess, "limits the baseline moves to the ends of the renderers' range are written");
+
+    //Each option the renderers would ignore, from the valid full set.
+    const std::function<void(BSPAutoExposureOptions&)> invalidations[] = {
+        [](BSPAutoExposureOptions& autoExposure) { autoExposure.key = 0; },
+        [](BSPAutoExposureOptions& autoExposure) { autoExposure.key = std::numeric_limits<float>::infinity(); },
+        [](BSPAutoExposureOptions& autoExposure) { autoExposure.brightenTimeSeconds = -s_TestBrightenSeconds; },
+        [](BSPAutoExposureOptions& autoExposure) { autoExposure.darkenTimeSeconds = std::numeric_limits<float>::quiet_NaN(); },
+        [](BSPAutoExposureOptions& autoExposure) { std::swap(autoExposure.minEV, autoExposure.maxEV); },
+        [](BSPAutoExposureOptions& autoExposure) { autoExposure.minEV = MinAutoExposureEV; },
+        [](BSPAutoExposureOptions& autoExposure) { autoExposure.maxEV = std::numeric_limits<float>::infinity(); },
+    };
+    for (const auto& invalidate : invalidations)
+    {
+        auto invalid               = options;
+        invalid.autoExposure.minEV = s_TestAutoExposureMinEV;
+        invalid.autoExposure.maxEV = s_TestAutoExposureMaxEV;
+        invalidate(invalid.autoExposure);
+
+        const auto rejected = Convert(file, invalid);
+        Require(ConversionError::InvalidRequest == rejected.result.error && !rejected.result.errorMessage.empty() && rejected.result.data.empty() && rejected.result.externalFiles.empty(),
+                "auto exposure options the renderers would ignore are rejected before any output");
+    }
+
+    //A member whose flag is off is neither checked nor written.
+    BSPConversionOptions unflagged;
+    unflagged.autoExposure.key   = -s_TestAutoExposureKey;
+    unflagged.autoExposure.minEV = s_TestAutoExposureMaxEV;
+    const auto ignored           = Convert(file, unflagged);
+    Require(ignored.result.bSuccess && !OutputJSON(ignored.result, s_TestManifestPath).contains("autoExposure") && ignored.result.cacheKey == run.result.cacheKey,
+            "values without their flags are neither checked, written nor keyed");
+}
+
 //Output formats and delivery: deterministic GLB, .gltf, external images and the output sink.
 static void TestOutputs()
 {
@@ -4129,6 +4201,7 @@ int main(int argc, char** argv)
     TestOutputs();
     TestRenderManifest();
     TestBaselineExposure();
+    TestAutoExposure();
     TestShadowProxy();
     TestPointLightEnclosures();
     TestHiddenBrushEnclosures();

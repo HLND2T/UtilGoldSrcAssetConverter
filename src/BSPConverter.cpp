@@ -183,13 +183,63 @@ static bool IsValidResourceDirectory(const std::string& resourceName)
     return resourceName.find_first_not_of('.') != std::string::npos;
 }
 
+//The render manifest's autoExposure entry: the members whose flags autoExposure sets, as the shortest decimals of their
+//floats, an empty object for none.
+static nlohmann::json MakeAutoExposureEntry(const BSPAutoExposureOptions& autoExposure)
+{
+    auto entry = nlohmann::json::object();
+
+    if (autoExposure.bKey)
+        entry["key"] = ToShortestDecimal(autoExposure.key);
+
+    if (autoExposure.bLimits)
+    {
+        entry["minEV"] = ToShortestDecimal(autoExposure.minEV);
+        entry["maxEV"] = ToShortestDecimal(autoExposure.maxEV);
+    }
+
+    if (autoExposure.bBrightenTime)
+        entry["brightenTimeSeconds"] = ToShortestDecimal(autoExposure.brightenTimeSeconds);
+
+    if (autoExposure.bDarkenTime)
+        entry["darkenTimeSeconds"] = ToShortestDecimal(autoExposure.darkenTimeSeconds);
+
+    return entry;
+}
+
+//Why the auto exposure options of a map of the baseline exposure baselineEV cannot be written, or null: the renderers
+//would ignore them (see BSPAutoExposureOptions).
+static const char* FindAutoExposureOptionsError(const BSPAutoExposureOptions& autoExposure, float baselineEV)
+{
+    const bool bKeyValid = !autoExposure.bKey || (std::isfinite(autoExposure.key) && autoExposure.key > 0);
+    if (!bKeyValid)
+        return "the auto exposure key must be finite and above 0";
+
+    const bool bBrightenTimeValid = !autoExposure.bBrightenTime || (std::isfinite(autoExposure.brightenTimeSeconds) && autoExposure.brightenTimeSeconds >= 0);
+    const bool bDarkenTimeValid   = !autoExposure.bDarkenTime || (std::isfinite(autoExposure.darkenTimeSeconds) && autoExposure.darkenTimeSeconds >= 0);
+    if (!bBrightenTimeValid || !bDarkenTimeValid)
+        return "the auto exposure time constants must be finite and at least 0 seconds";
+
+    if (autoExposure.bLimits)
+    {
+        const bool bFinite  = std::isfinite(autoExposure.minEV) && std::isfinite(autoExposure.maxEV);
+        const bool bOrdered = autoExposure.minEV <= autoExposure.maxEV;
+        const bool bInRange = autoExposure.minEV + baselineEV >= MinAutoExposureEV && autoExposure.maxEV + baselineEV <= MaxAutoExposureEV;
+        if (!bFinite || !bOrdered || !bInRange)
+            return "the auto exposure limits must be finite, the lower not above the upper, and within [-32, 32] EV once the baseline exposure moves them";
+    }
+
+    return nullptr;
+}
+
 //The render manifest of an asset (docs/BSPConversion.md, "Render manifest"). Paths are relative to the manifest's
 //directory, which holds the asset directory. A renderer reads the model and, through it, its buffers and images; the
 //light probe files are named before a bake writes them, so that the manifest stays valid once they exist. The manifest
 //is also a Donut / RTXPT scene file: models are path strings and graph nodes index them, which is all a scene loader
 //reads. With the sky's cube map, the sky node is the scene's environment light: the cube map, whose texels times
 //skyRadianceScale are the radiance seen in the directions they show. shadowProxy is the shadowProxy entry, null without
-//a shadow proxy. baselineExposureEV is written only when it is not 0, which readers take its absence for.
+//a shadow proxy. baselineExposureEV is written only when it is not 0, which readers take its absence for, and
+//autoExposure only when the options set one of its members (see MakeAutoExposureEntry).
 static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, const std::string& assetPath, const std::string& lightProbeDirectory, const std::string& environmentMapPath, const std::string& sourceDigest, const nlohmann::json& shadowProxy)
 {
     const auto lightProbeHeader = lightProbeDirectory + s_LightProbeHeaderFileName;
@@ -227,6 +277,10 @@ static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, co
 
     if (options.baselineExposureEV != 0)
         manifest["baselineExposureEV"] = options.baselineExposureEV;
+
+    auto autoExposure = MakeAutoExposureEntry(options.autoExposure);
+    if (!autoExposure.empty())
+        manifest["autoExposure"] = std::move(autoExposure);
 
     if (!shadowProxy.is_null())
         manifest["shadowProxy"] = shadowProxy;
@@ -288,6 +342,14 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
     if (!std::isfinite(options.baselineExposureEV) || options.baselineExposureEV < MinBaselineExposureEV || options.baselineExposureEV > MaxBaselineExposureEV)
     {
         error = "the baseline exposure must be finite and in [" + std::to_string(static_cast<int>(MinBaselineExposureEV)) + ", " + std::to_string(static_cast<int>(MaxBaselineExposureEV)) + "] EV";
+        return false;
+    }
+
+    //After the baseline exposure, which moves the limits.
+    const auto* szAutoExposureError = FindAutoExposureOptionsError(options.autoExposure, options.baselineExposureEV);
+    if (szAutoExposureError)
+    {
+        error = szAutoExposureError;
         return false;
     }
 
@@ -1435,6 +1497,26 @@ static const char* GetSourceFormat(GoldSrcRender::BSPLayout layout)
     return "BSP30";
 }
 
+//The cache key part of the auto exposure options: each member the options write, as its float bits.
+static std::string MakeAutoExposureKey(const BSPAutoExposureOptions& autoExposure)
+{
+    std::string key;
+
+    if (autoExposure.bKey)
+        key += "key" + MakeFloatBitsKey(autoExposure.key);
+
+    if (autoExposure.bLimits)
+        key += "min" + MakeFloatBitsKey(autoExposure.minEV) + "max" + MakeFloatBitsKey(autoExposure.maxEV);
+
+    if (autoExposure.bBrightenTime)
+        key += "brighten" + MakeFloatBitsKey(autoExposure.brightenTimeSeconds);
+
+    if (autoExposure.bDarkenTime)
+        key += "darken" + MakeFloatBitsKey(autoExposure.darkenTimeSeconds);
+
+    return key;
+}
+
 static std::string MakeOptionsKey(const BSPConversionOptions& options)
 {
     const bool flags[] = {options.bPreserveSkyGeometry, options.bPreserveBrushEntities, options.bPreservePointEntities, options.bPreserveLightmaps, options.bPreserveLightstyles,
@@ -1454,6 +1536,7 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";environmentLightAngularSize=" + MakeFloatBitsKey(options.environmentLightAngularSizeDegrees) +
         ";sky=" + MakeFloatBitsKey(options.skyRadianceScale) +
         ";baselineExposure=" + MakeFloatBitsKey(options.baselineExposureEV) +
+        ";autoExposure=" + MakeAutoExposureKey(options.autoExposure) +
         ";areaLights=" + (options.bExportAreaLights ? "1" : "0") +
         ";areaBudget=" + std::to_string(options.maxAreaLightsPerGroup) +
         ";shadowProxy=" + (options.bExportShadowProxy ? "1" : "0") +

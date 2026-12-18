@@ -96,6 +96,10 @@ std::string HashBytes(const void* pData, std::size_t bytes);
 //The bits of value as eight hexadecimal digits, so that an options key tells apart every float value.
 std::string MakeFloatBitsKey(float value);
 
+//The double of the shortest decimal that reads back as value, for a JSON value that shows as written by hand: 0.18 for
+//0.18f instead of 0.18000000715255737, which a reader of a float still takes for 0.18f.
+double ToShortestDecimal(float value);
+
 //Whether path is longer than extension and ends with it, whatever the case of their ASCII letters.
 bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension);
 

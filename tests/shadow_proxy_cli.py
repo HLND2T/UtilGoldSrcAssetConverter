@@ -1,7 +1,8 @@
 """Exercises the shadow proxy commands of the real command line tool on the test map the BSP tests write
 (docs/ShadowProxy.md, "Rebuild and adopt"): a conversion, rebuild, a proxy edited in place kept by a new conversion,
 casters that move, adopt, a conversion that keeps the adopted proxy, a package whose manifest is gone, a map whose
-name ends like a proxy's, and the manifest's baseline exposure through conversions and the proxy commands.
+name ends like a proxy's, and the manifest's baseline exposure and auto exposure through conversions and the proxy
+commands.
 
 usage: shadow_proxy_cli.py <GoldSrcAssetConverterCLI> <test output directory>
 """
@@ -25,6 +26,17 @@ MISSING_DIRECTORY = "no such directory"
 # not finite, or no number.
 BASELINE_EXPOSURE_EV = -14
 REFUSED_BASELINE_EXPOSURES = ["-16.5", "16.5", "nan", "inf", "dark"]
+
+# c1a0's auto exposure key, the options that write every member of the manifest's autoExposure with the entry they
+# write, and option sets the tool refuses: a key that is not above 0, a negative time, one limit only, crossed limits,
+# and limits out of [-32, 32] once the baseline moves them.
+AUTO_EXPOSURE_KEY = 0.18
+AUTO_EXPOSURE_OPTIONS = ["--auto-exposure-key", "0.25", "--auto-exposure-min-ev", "-8", "--auto-exposure-max-ev", "4",
+                         "--auto-exposure-brighten-time", "0.5", "--auto-exposure-darken-time", "0.125"]
+AUTO_EXPOSURE_ENTRY = {"key": 0.25, "minEV": -8, "maxEV": 4, "brightenTimeSeconds": 0.5, "darkenTimeSeconds": 0.125}
+REFUSED_AUTO_EXPOSURES = [["--auto-exposure-key", "0"], ["--auto-exposure-key", "nan"], ["--auto-exposure-darken-time", "-1"],
+                          ["--auto-exposure-min-ev", "-8"], ["--auto-exposure-min-ev", "4", "--auto-exposure-max-ev", "-8"],
+                          ["--baseline-exposure-ev", "-14", "--auto-exposure-min-ev", "-20", "--auto-exposure-max-ev", "4"]]
 
 # An edit that changes nothing but the proxy's digest.
 EDIT_BYTES = b"\0"
@@ -160,6 +172,33 @@ def exercise_baseline_exposure(root):
     expect("baselineExposureEV" not in read_manifest(manifest), "a conversion without the option writes no baseline exposure")
 
 
+def exercise_auto_exposure(root):
+    source = root / f"{RESOURCE}.bsp"
+    shutil.copyfile(bsp, source)
+
+    output = root / "out"
+    manifest = output / f"{RESOURCE}.manifest.json"
+
+    def convert(*options, success=True):
+        return run(str(source), "-o", str(output), *options, success=success)
+
+    convert("--auto-exposure-key", str(AUTO_EXPOSURE_KEY))
+    expect(read_manifest(manifest)["autoExposure"] == {"key": AUTO_EXPOSURE_KEY}, "the key option writes the key only")
+
+    convert(*AUTO_EXPOSURE_OPTIONS)
+    expect(read_manifest(manifest)["autoExposure"] == AUTO_EXPOSURE_ENTRY, "the options write every member")
+    run("--shadow-proxy", "rebuild", str(manifest))
+    expect(read_manifest(manifest)["autoExposure"] == AUTO_EXPOSURE_ENTRY, "rebuild keeps the auto exposure")
+
+    for options in REFUSED_AUTO_EXPOSURES:
+        convert(*options, success=False)
+
+    expect(read_manifest(manifest)["autoExposure"] == AUTO_EXPOSURE_ENTRY, "refused options leave the manifest alone")
+
+    convert()
+    expect("autoExposure" not in read_manifest(manifest), "a conversion without the options writes no auto exposure")
+
+
 if __name__ == "__main__":
     cli = Path(sys.argv[1])
     bsp = Path(sys.argv[2]) / f"{RESOURCE}.bsp"
@@ -172,5 +211,8 @@ if __name__ == "__main__":
 
     with tempfile.TemporaryDirectory() as directory:
         exercise_baseline_exposure(Path(directory))
+
+    with tempfile.TemporaryDirectory() as directory:
+        exercise_auto_exposure(Path(directory))
 
     print("UtilGoldSrcAssetConverter shadow proxy CLI tests passed")

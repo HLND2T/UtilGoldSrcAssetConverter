@@ -30,6 +30,32 @@ constexpr float MinShadowProxyChunkSize = 1.0f;
 constexpr float MinBaselineExposureEV = -16.0f;
 constexpr float MaxBaselineExposureEV = 16.0f;
 
+//The range of the auto exposure limits of the renderers that read the render manifest, which BSPAutoExposureOptions'
+//limits must stay within once the baseline exposure moves them.
+constexpr float MinAutoExposureEV = -32.0f;
+constexpr float MaxAutoExposureEV = 32.0f;
+
+//The render manifest's autoExposure entry (docs/BSPConversion.md, "Render manifest"): the auto exposure parameters of
+//the map, which replace the player's while auto exposure is on. Each flag writes its member: key, finite and above 0;
+//minEV and maxEV together, finite, the lower not above the upper, and within [MinAutoExposureEV, MaxAutoExposureEV]
+//once BSPConversionOptions::baselineExposureEV moves them; brightenTimeSeconds and darkenTimeSeconds, finite and at
+//least 0. No flag, the default, writes no entry.
+struct BSPAutoExposureOptions
+{
+    bool  bKey{};
+    float key{};
+
+    bool  bLimits{};
+    float minEV{};
+    float maxEV{};
+
+    bool  bBrightenTime{};
+    float brightenTimeSeconds{};
+
+    bool  bDarkenTime{};
+    float darkenTimeSeconds{};
+};
+
 enum class OutputFormat : std::uint32_t
 {
     //A .gltf JSON document whose binary buffer is embedded as a data URI.
@@ -150,6 +176,9 @@ struct BSPConversionOptions
     //physical units, such as a sun of 100000 lux, need no exposure setting by hand. 0, the default, writes no key. It
     //leaves the asset alone.
     float baselineExposureEV{0.0f};
+
+    //The map's own auto exposure parameters, written as the render manifest's autoExposure. They leave the asset alone.
+    BSPAutoExposureOptions autoExposure;
 };
 
 enum class ConversionError : std::uint32_t
@@ -395,7 +424,7 @@ struct BSPConversionSummary
     char                 szCacheKey[CacheKeyCapacity]{};
 };
 
-static_assert(GoldSrcRender::IsABIStable<BSPConversionOptions> && GoldSrcRender::IsABIStable<DiagnosticView>);
+static_assert(GoldSrcRender::IsABIStable<BSPAutoExposureOptions> && GoldSrcRender::IsABIStable<BSPConversionOptions> && GoldSrcRender::IsABIStable<DiagnosticView>);
 static_assert(GoldSrcRender::IsABIStable<TextureRequest> && GoldSrcRender::IsABIStable<ResolvedTexture>);
 static_assert(GoldSrcRender::IsABIStable<BSPConversionRequestView> && GoldSrcRender::IsABIStable<ConversionStatistics>);
 static_assert(GoldSrcRender::IsABIStable<BSPConversionSummary>);
@@ -607,6 +636,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_016"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_017"
 
 #endif
