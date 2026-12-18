@@ -73,6 +73,12 @@ constexpr double BSPWaterMinPushDistance = 1.0 / 8.0;
 //   solid within a hull without reaching its faces would be a sealed void in the solid, which the compile tools fill.
 //   The brush entities' water is taken to enclose no air within a hull either: their brushes, built to hold water, do
 //   not hollow out a pocket that small.
+//Local retry: for a mesh without Liquid triangles whose last uniform attempt failed because a wall triangle
+//turned over, collapsed or reached its own water, try the least d again. Limit each offset to an eighth of the
+//shortest edge in its run. For each hull reaching air or the body's own water, mark its nearest moving vertex.
+//Apply the marks together before retrying, at most three rounds per waterline slope. Keep the pins when changing
+//slope. If this fixes all corners of a triangle in place, push its center instead and check the whole clearance
+//pyramid. The three replacement triangles must pass the facing, closure and crossing checks. No strip is exempt.
 //The first d and strips that pass replace the mesh, with pushDistance d. When none passes and the mesh has Liquid and
 //Solid triangles, the tries run again with the Liquid triangles kept, as Sky ones are: they stay on the boundary for
 //the water beyond to move over them, and pin the Solid runs that end at them, so no Solid triangle's hull reaches past
@@ -87,6 +93,7 @@ constexpr double BSPWaterMinPushDistance = 1.0 / 8.0;
 //convex hull, its points for each three of them, and taking its faces, and each strip from a Liquid triangle, down the
 //trees as PlaceWaterBodyShells counts it, then a pass over the corners pairing the edges, one for each triangle
 //measuring the volume and its bounds, and one for each pair of triangles whose bounds the crossing test compares. The
+//local retry also counts the pin mask, incident edges, rejected triangle corners and center splits. The
 //held vertices are the vertices and triangles' corners of the mesh being tried, held before it is built, and the hull
 //faces' pieces on their way down and in the world's air. shells, surfaces and turbulentFaces must be those
 //WeldWaterBodyMeshes took, meshes its result, placement the placement of their model, leafBodies the bodies of each
