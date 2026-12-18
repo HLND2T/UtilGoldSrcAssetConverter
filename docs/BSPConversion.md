@@ -173,7 +173,7 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 31 and the
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 32 and the
 extras schema is 8. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
@@ -199,7 +199,8 @@ manifest when it is not 0 (see "Render manifest"); with the default 0 the output
 extras schema 8 mark the brush entities that hold point lights (see "Brush entities that hold point lights") and give
 their models materials of their own; the shadow proxy leaves those out (generator 3). ConverterVersion 31 lets
 another body of the world's water hide a world body's shell pushed past an edge where solid brushes meet only along
-that edge, joining the two bodies into a group (see "Water volumes").
+that edge, joining the two bodies into a group (see "Water volumes"). ConverterVersion 32 halves the default
+`waterAttenuationDistance` to 64 GoldSrc units, chosen in game on c2a4 for a visible tint in shallow water.
 
 ### Brush entities that hold point lights
 
