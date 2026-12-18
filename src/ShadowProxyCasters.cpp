@@ -192,9 +192,17 @@ static bool IsTriggerMaterial(const tinygltf::Material& material)
     return bPrefixed && EqualsIgnoringASCIICase(std::string_view(material.name).substr(0, triggerName.size()), triggerName);
 }
 
+//Whether the material shadows no light (extras.goldsrc.occludesLights false): a brush that holds a point light.
+static bool IsNonOccludingMaterial(const tinygltf::Material& material)
+{
+    const auto& occludesLights = GetExtrasMember(GetGoldSrcExtras(material.extras), "occludesLights");
+
+    return occludesLights.IsBool() && !occludesLights.Get<bool>();
+}
+
 //What a primitive is to the shadow proxy by its mode, indices and material; false for one that is left out: not
-//indexed triangles, a water volume's shell, which lies behind the solid it closes the water against, a trigger or a
-//BLEND material.
+//indexed triangles, a water volume's shell, which lies behind the solid it closes the water against, a trigger, a
+//BLEND material or one that shadows no light.
 static bool ClassifyPrimitive(const tinygltf::Model& world, const tinygltf::Primitive& primitive, ShadowPrimitiveRole& role)
 {
     if (primitive.mode != TINYGLTF_MODE_TRIANGLES || primitive.indices < 0)
@@ -215,7 +223,7 @@ static bool ClassifyPrimitive(const tinygltf::Model& world, const tinygltf::Prim
 
         if (bStopper)
             role = ShadowPrimitiveRole::Stopper;
-        else if (IsTriggerMaterial(material) || material.alphaMode == s_BlendAlphaMode)
+        else if (IsTriggerMaterial(material) || material.alphaMode == s_BlendAlphaMode || IsNonOccludingMaterial(material))
             return false;
         else if (material.alphaMode == MaskAlphaMode)
             role = ShadowPrimitiveRole::Masked;

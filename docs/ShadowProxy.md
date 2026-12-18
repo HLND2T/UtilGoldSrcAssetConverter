@@ -38,7 +38,7 @@ not read by renderers.
   "worldModel": { "sha256": "<SHA-256 of c1a0/c1a0.glb>", "buffers": [] },
   "proxySha256": "<SHA-256 of c1a0/c1a0.shadow.glb>",
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 3",
   "parameters": { "thickness": 8, "chunkSize": 1024 }
 }
 ```
@@ -124,7 +124,8 @@ The casters are defined on the converter's output, through `extras.goldsrc` (see
   (`models[]` entry `N`, `meshes.surface`).
 - Left out: primitives whose material's `surfaceType` is `sky`, `skybox` or `water`; trigger primitives, whose
   material's `originalTextureName` is `aaatrigger` ignoring case or, without that field, whose material name starts
-  with `aaatrigger`; `BLEND` primitives; primitives without indices or of a mode other than `TRIANGLES`. Studio models
+  with `aaatrigger`; `BLEND` primitives; primitives whose material's `occludesLights` is `false`, the faces of a brush
+  that holds a point light, which shadow no light (generator 3); primitives without indices or of a mode other than `TRIANGLES`. Studio models
   and point entities are not covered: they cast with their own geometry.
 - A primitive is masked when its material's `alphaMode` is `MASK`, opaque otherwise.
 
@@ -190,7 +191,7 @@ bytes, without times or paths.
 ```json
 {
   "schemaVersion": 2,
-  "generator": "UtilGoldSrcAssetConverter shadowproxy 2",
+  "generator": "UtilGoldSrcAssetConverter shadowproxy 3",
   "parameters": { "thickness": 8, "chunkSize": 1024 },
   "casterDigest": { "version": 1, "sha256": "<digest of the world's casters>" },
   "statistics": {
@@ -248,7 +249,9 @@ bytes, without times or paths.
 - The static set is replaced as a whole: with a proxy in use, the static set casts the proxy's opaque and masked
   casters of `ShadowProxy_Static`; without one, the world's own opaque and masked primitives. Neither draws twice and
   neither leaves anything out.
-- A runtime brush model with a group casts the group instead of its surface primitives; one without casts its own.
+- A runtime brush model with a group casts the group instead of its surface primitives; one without casts its own,
+  but for the primitives whose material's `occludesLights` is `false`, which a renderer leaves out of its own casters
+  as the proxy does: a runtime model holding a point light has no group.
 - When a renderer finds anything wrong with the entry or the proxy, it uses none of the proxy.
 - Only shadow casting changes. Views, path tracing, light probe bakes, collision, the PVS and decals keep the world's
   own geometry.

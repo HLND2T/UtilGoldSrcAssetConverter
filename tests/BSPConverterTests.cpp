@@ -1699,7 +1699,7 @@ static void TestPointLightEntities()
     Require(IsNearIntensity(CalibratedPointLightIntensity(s_FixtureBrightness), baselineLight.value("intensity", 1.0)), "the fixture light exports its brightness calibrated against the sun");
     Require(BSPConversionOptions{}.environmentLightIntensityScale == static_cast<float>(s_DefaultSunLuxPerBrightness), "point lights are calibrated against the default sun");
     const auto entity = FindEntityNode(baseline, ConverterTestLightEntity);
-    Require(Near(Transform(GlobalMatrix(baseline, entity), {}), {0, 64, 0}), "the point light uses the root coordinate conversion");
+    Require(Near(Transform(GlobalMatrix(baseline, entity), {}), {0, ConverterTestLightHeight, 0}), "the point light uses the root coordinate conversion");
     const auto used     = baseline.gltf.value("extensionsUsed", std::vector<std::string>{});
     const auto required = baseline.gltf.value("extensionsRequired", std::vector<std::string>{});
     Require(std::count(used.begin(), used.end(), "KHR_lights_punctual") == 1 && std::count(required.begin(), required.end(), "KHR_lights_punctual") == 0, "the light extension is used once and optional");
@@ -1919,7 +1919,7 @@ static void TestPointLightIntensityScale()
         const auto    document = ConvertAndParse(file, options, run);
         Require(IsNearIntensity(CalibratedPointLightIntensity(s_FixtureBrightness) * scale * scale, EntityPointLight(document).value("intensity", 1.0)), "scene scaling compensates light intensity quadratically");
         const auto child = FindNode(document, "ent_0006_light_PointLight");
-        Require(Near(Transform(GlobalMatrix(document, child), {}), {0, 64 * scale, 0}), "the light position scales with the scene");
+        Require(Near(Transform(GlobalMatrix(document, child), {}), {0, ConverterTestLightHeight * scale, 0}), "the light position scales with the scene");
     }
 
     options.scaleFactor = 1;
@@ -3289,6 +3289,177 @@ static void TestShadowProxy()
     }
 }
 
+//Brush entities that hold point lights (#2495). Every model of the fixture is solid below its z = 0: the lamp holds the
+//low light, the wall moved down holds neither, the brush water holds the low light but its liquid lets light through,
+//and the brush turned by a roll of 180 degrees holds the high light, which its turned solid covers. The light_spot at
+//the low light's origin is no exported point light. The second lamp shows the lamp's model moved down, below both
+//lights: it holds none, but the model it shares shadows no light.
+constexpr std::uint32_t s_EnclosureWorldEntity  = 0;
+constexpr std::uint32_t s_EnclosureLampEntity   = 1;
+constexpr std::uint32_t s_EnclosureWallEntity   = 2;
+constexpr std::uint32_t s_EnclosureWaterEntity  = 3;
+constexpr std::uint32_t s_EnclosureTurnedEntity = 4;
+constexpr std::uint32_t s_EnclosureLowLight     = 5;
+constexpr std::uint32_t s_EnclosureHighLight    = 6;
+constexpr std::uint32_t s_EnclosureSecondLamp   = 8;
+constexpr std::size_t   s_EnclosureHolderCount  = 2; //the lamp and the turned brush
+constexpr std::size_t   s_EnclosureFloor2Count  = 2; //one material that shadows lights and one that does not
+//The proxy group of model 4, which the turned brush shows.
+constexpr char s_EnclosureTurnedModel[] = "ShadowProxy_Model_4";
+
+constexpr char s_EnclosureEntities[] = "{\n\"classname\" \"worldspawn\"\n}\n"
+                                       "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*1\"\n}\n"
+                                       "{\n\"classname\" \"func_wall\"\n\"model\" \"*2\"\n\"origin\" \"0 0 -100\"\n}\n"
+                                       "{\n\"classname\" \"func_wall\"\n\"model\" \"*3\"\n\"skin\" \"-3\"\n}\n"
+                                       "{\n\"classname\" \"func_wall\"\n\"model\" \"*4\"\n\"targetname\" \"turned\"\n\"angles\" \"0 0 180\"\n}\n"
+                                       "{\n\"classname\" \"light\"\n\"origin\" \"32 32 -16\"\n}\n"
+                                       "{\n\"classname\" \"light\"\n\"origin\" \"32 32 16\"\n}\n"
+                                       "{\n\"classname\" \"light_spot\"\n\"origin\" \"32 32 -16\"\n}\n"
+                                       "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*1\"\n\"origin\" \"0 0 -100\"\n}\n";
+
+//The extras.goldsrc of the materials of the meshes under an entity's node.
+static std::vector<json> EntityMaterialExtras(const Document& document, std::uint32_t entity)
+{
+    std::vector<json> extras;
+
+    for (const auto& child : document.gltf["nodes"][FindEntityNode(document, entity)].value("children", json::array()))
+    {
+        const auto& node = document.gltf["nodes"][child.get<int>()];
+
+        if (!node.contains("mesh"))
+            continue;
+
+        for (const auto& primitive : document.gltf["meshes"][node["mesh"].get<int>()]["primitives"])
+            extras.push_back(document.gltf["materials"][primitive["material"].get<int>()]["extras"]["goldsrc"]);
+    }
+
+    return extras;
+}
+
+static bool HasNonOccludingMaterial(const Document& document)
+{
+    const auto& materials = document.gltf["materials"];
+
+    return std::any_of(materials.begin(), materials.end(), [](const json& material) { return material["extras"]["goldsrc"].contains("occludesLights"); });
+}
+
+static std::size_t CountDiagnostics(const ConversionResult& result, DiagnosticCode code)
+{
+    return static_cast<std::size_t>(std::count_if(result.warnings.begin(), result.warnings.end(), [code](const TestDiagnostic& diagnostic) { return diagnostic.code == code; }));
+}
+
+static void TestPointLightEnclosures()
+{
+    const auto file = AssembleTestBSP(MakeConverterTestLumps(s_EnclosureEntities));
+
+    ConversionRun run;
+    const auto    document     = ConvertAndParse(file, {}, run);
+    const auto    EntityExtras = [&document](std::uint32_t entity) {
+        return document.gltf["nodes"][FindEntityNode(document, entity)]["extras"]["goldsrc"];
+    };
+
+    const auto lamp = EntityExtras(s_EnclosureLampEntity);
+    Require(lamp.value("occludesLights", true) == false && lamp["enclosedLights"] == json::array({s_EnclosureLowLight}), "a lamp holding a light shadows no light and names the light, but not the light_spot");
+
+    const auto turned = EntityExtras(s_EnclosureTurnedEntity);
+    Require(turned.value("occludesLights", true) == false && turned["enclosedLights"] == json::array({s_EnclosureHighLight}), "a rotated brush holds the light its rotated solid covers");
+
+    for (const auto entity : {s_EnclosureWallEntity, s_EnclosureWaterEntity})
+    {
+        const auto extras = EntityExtras(entity);
+        Require(!extras.contains("occludesLights") && !extras.contains("enclosedLights"), "neither a brush beside the lights nor brush water stops shadowing");
+    }
+
+    const auto secondLamp = EntityExtras(s_EnclosureSecondLamp);
+    Require(secondLamp.value("occludesLights", true) == false && !secondLamp.contains("enclosedLights"), "a brush sharing a lamp's model shadows no light but holds none");
+
+    for (const auto entity : {s_EnclosureLampEntity, s_EnclosureTurnedEntity, s_EnclosureSecondLamp})
+    {
+        for (const auto& extras : EntityMaterialExtras(document, entity))
+            Require(extras.value("occludesLights", true) == false, "the materials of a brush holding a light shadow no light");
+    }
+
+    for (const auto entity : {s_EnclosureWorldEntity, s_EnclosureWallEntity, s_EnclosureWaterEntity})
+    {
+        for (const auto& extras : EntityMaterialExtras(document, entity))
+            Require(!extras.contains("occludesLights"), "the world and the other brushes keep materials that shadow lights");
+    }
+
+    std::size_t floor2Materials{};
+    std::size_t nonOccludingFloor2{};
+
+    for (const auto& material : document.gltf["materials"])
+    {
+        const auto& extras = material["extras"]["goldsrc"];
+
+        if (extras.value("originalTextureName", std::string()) == "floor2")
+        {
+            ++floor2Materials;
+            nonOccludingFloor2 += extras.contains("occludesLights");
+        }
+    }
+
+    Require(floor2Materials == s_EnclosureFloor2Count && nonOccludingFloor2 == 1, "a texture of the world and of the lamps splits into a material that shadows and one shared by the lamps that does not");
+    Require(CountDiagnostics(run.result, DiagnosticCode::PointLightEnclosed) == s_EnclosureHolderCount, "each brush holding a light is diagnosed, and no other");
+
+    //The turned brush is the one runtime brush model: none of its primitives casts, so it has no proxy group.
+    const auto proxy = ParseGLB(ShadowProxyBytes(run.result));
+    Require(RequireShadowProxyStructure(proxy, document).count(s_EnclosureTurnedModel) == 0, "a brush holding a light casts no shadow in the proxy");
+
+    //Without point lights, or without brush entities, no brush holds a light.
+    BSPConversionOptions unlit;
+    unlit.pointLightIntensityScale = 0;
+    ConversionRun unlitRun;
+    const auto    unlitDocument = ConvertAndParse(file, unlit, unlitRun);
+    Require(!HasNonOccludingMaterial(unlitDocument) && !unlitDocument.gltf["nodes"][FindEntityNode(unlitDocument, s_EnclosureLampEntity)]["extras"]["goldsrc"].contains("occludesLights"), "no point light leaves every brush shadowing");
+    Require(RequireShadowProxyStructure(ParseGLB(ShadowProxyBytes(unlitRun.result)), unlitDocument).count(s_EnclosureTurnedModel) == 1, "a brush holding no light casts in the proxy");
+    Require(!HasDiagnostic(unlitRun.result, DiagnosticCode::PointLightEnclosed), "no point light is diagnosed as held");
+
+    BSPConversionOptions worldOnly;
+    worldOnly.bPreserveBrushEntities = false;
+    ConversionRun worldOnlyRun;
+    Require(!HasNonOccludingMaterial(ConvertAndParse(file, worldOnly, worldOnlyRun)) && !HasDiagnostic(worldOnlyRun.result, DiagnosticCode::PointLightEnclosed), "brush entities left out hold no light");
+}
+
+//Brush entities the game never draws hold no light (#2495): the buyzone and the trigger_multiple by their class, the
+//wall whose one face has the trigger texture, named here in other case, by its faces. The lamp, whose model has the
+//trigger face among others, still holds the light. Every model is solid below its z = 0.
+constexpr std::uint32_t s_HiddenBuyZoneEntity = 1;
+constexpr std::uint32_t s_HiddenTriggerEntity = 2;
+constexpr std::uint32_t s_HiddenWallEntity    = 3;
+constexpr std::uint32_t s_HiddenLampEntity    = 4;
+constexpr std::uint32_t s_HiddenLight         = 5;
+constexpr char          s_HiddenTriggerName[] = "AAAtrigger";
+constexpr char          s_HiddenEntities[]    = "{\n\"classname\" \"worldspawn\"\n}\n"
+                                                "{\n\"classname\" \"func_buyzone\"\n\"model\" \"*2\"\n}\n"
+                                                "{\n\"classname\" \"trigger_multiple\"\n\"model\" \"*2\"\n}\n"
+                                                "{\n\"classname\" \"func_wall\"\n\"model\" \"*4\"\n}\n"
+                                                "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*1\"\n}\n"
+                                                "{\n\"classname\" \"light\"\n\"origin\" \"32 32 -16\"\n}\n";
+
+static void TestHiddenBrushEnclosures()
+{
+    auto lumps            = MakeConverterTestLumps(s_HiddenEntities);
+    lumps[BSPTextureLump] = MakeConverterTestTextureLump(s_HiddenTriggerName);
+    lumps[BSPModelLump]   = MakeConverterTestModelLump(TestBSPTriggerFace);
+    const auto file       = AssembleTestBSP(lumps);
+
+    ConversionRun run;
+    const auto    document     = ConvertAndParse(file, {}, run);
+    const auto    EntityExtras = [&document](std::uint32_t entity) {
+        return document.gltf["nodes"][FindEntityNode(document, entity)]["extras"]["goldsrc"];
+    };
+
+    for (const auto entity : {s_HiddenBuyZoneEntity, s_HiddenTriggerEntity, s_HiddenWallEntity})
+    {
+        const auto extras = EntityExtras(entity);
+        Require(!extras.contains("occludesLights") && !extras.contains("enclosedLights"), "a brush entity the game never draws holds no light");
+    }
+
+    Require(EntityExtras(s_HiddenLampEntity)["enclosedLights"] == json::array({s_HiddenLight}), "a brush with a trigger face among others holds the light");
+    Require(CountDiagnostics(run.result, DiagnosticCode::PointLightEnclosed) == 1, "only the drawn brush is diagnosed");
+}
+
 //Water options: invalid values are rejected before publishing, and a zero transmission factor keeps the current
 //opaque output (no transmission or IOR extension).
 static void TestWaterOptions()
@@ -3959,6 +4130,8 @@ int main(int argc, char** argv)
     TestRenderManifest();
     TestBaselineExposure();
     TestShadowProxy();
+    TestPointLightEnclosures();
+    TestHiddenBrushEnclosures();
 
     std::cout << "UtilGoldSrcAssetConverter BSP tests passed\n";
 

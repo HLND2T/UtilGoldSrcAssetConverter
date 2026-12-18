@@ -127,8 +127,9 @@ static void TestDocument(const std::filesystem::path& path)
     const auto&     light                 = *pLightNode->pLight;
     Require(IsNearIntensity(CalibratedPointLightIntensity(s_TestLightBrightness), light.Intensity) && std::fabs(1 - light.Color.x) < s_Tolerance && std::fabs(1 - light.Color.y) < s_Tolerance && std::fabs(1 - light.Color.z) < s_Tolerance,
             "the loader preserves point light color and intensity");
-    const auto&     lightGlobal       = transforms.NodeGlobalMatrices[pLightNode->Index];
-    constexpr float s_TestLightHeight = 64;
+    const auto& lightGlobal = transforms.NodeGlobalMatrices[pLightNode->Index];
+    //Keep in sync with ConverterTestLightHeight (BSPConverterTestFile.h).
+    constexpr float s_TestLightHeight = 1000;
     Require(std::fabs(lightGlobal._41) < s_Tolerance && std::fabs(s_TestLightHeight - lightGlobal._42) < s_Tolerance && std::fabs(lightGlobal._43) < s_Tolerance, "the light inherits the converted entity position");
 }
 

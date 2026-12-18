@@ -785,20 +785,22 @@ static void TestGroups()
     }
 }
 
-//Sky and water bound the solid but cast nothing; triggers, BLEND and primitives other than triangles are left out.
+//Sky and water bound the solid but cast nothing; triggers, BLEND, materials that shadow no light (a brush holding a
+//point light, #2495) and primitives other than triangles are left out.
 static void TestExclusions()
 {
     CTestWorld world;
     const auto sky     = world.AddMaterial("sky", {{"extras", {{"goldsrc", {{"surfaceType", "sky"}}}}}});
     const auto trigger = world.AddMaterial("trigger_unlit", {{"extras", {{"goldsrc", {{"originalTextureName", "AAATRIGGER"}}}}}});
     const auto glass   = world.AddMaterial("glass", {{"alphaMode", s_BlendAlphaMode}});
+    const auto lamp    = world.AddMaterial("lamp", {{"extras", {{"goldsrc", {{"occludesLights", false}}}}}});
 
     auto lines = MakeFloor(0, 0, 0, s_QuadSize, 3);
     lines.mode = s_ModeLines;
     lines.indices.resize(2 * 2);
     lines.faces.clear();
 
-    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0), MakeFloor(s_FarAway, 0, 0, s_QuadSize, 1, trigger), MakeFloor(-s_FarAway, 0, 0, s_QuadSize, 2, glass), lines});
+    world.AddWorldMesh({MakeFloor(0, 0, 0, s_QuadSize, 0), MakeFloor(s_FarAway, 0, 0, s_QuadSize, 1, trigger), MakeFloor(-s_FarAway, 0, 0, s_QuadSize, 2, glass), lines, MakeFloor(0, s_FarAway, 0, s_QuadSize, 5, lamp)});
 
     const auto skyMesh = world.AddMesh("world_sky", {MakeFloor(0, 0, -s_StopperDistance, s_QuadSize, 4, sky)});
     world.SetModelMesh(0, "sky", skyMesh);
@@ -807,7 +809,7 @@ static void TestExclusions()
     const auto proxy  = Generate(world);
     const auto bounds = GetBounds(NodeTriangles(proxy.proxy, ChunkName(0, 0, 0)));
     Require(SameVec3(bounds.min, {0, 0, -s_StopperDistance}) && SameVec3(bounds.max, {s_QuadSize, s_QuadSize, 0}), "sky bounds the solid and casts nothing");
-    Require(Statistic(proxy, "opaquePrimitives") == 1 && Statistic(proxy, "staticChunks") == 1, "triggers, BLEND and lines are left out");
+    Require(Statistic(proxy, "opaquePrimitives") == 1 && Statistic(proxy, "staticChunks") == 1, "triggers, BLEND, lamps and lines are left out");
 }
 
 //A closed box of side s_QuadSize with its corner at origin, every face looking out, its faces numbered from firstFace:
@@ -1047,6 +1049,15 @@ static void TestCasterDigest()
     DigestWorld masked;
     masked.szFloorAlphaMode = s_MaskAlphaMode;
     Require(CasterDigest(MakeDigestWorld(masked)) != digest, "turning a caster masked changes the digest");
+
+    //A package-owned lamp holding a point light (#2495), whose material shadows no light, casts nothing.
+    auto       lampWorld    = MakeDigestWorld({});
+    const auto lampMaterial = lampWorld.AddMaterial("lamp", {{"extras", {{"goldsrc", {{"occludesLights", false}}}}}});
+    const auto lamp         = lampWorld.AddMesh("model_2", {MakeFloor(0, 0, 0, s_QuadSize, 0, lampMaterial)});
+    lampWorld.SetModelMesh(2, s_DefaultGeometry, lamp);
+    lampWorld.AddBrushEntity("func_illusionary", 2, BSPRenderFlagStaticProp, s_DoorOffset, lamp);
+    WriteDigestCase("lamp", lampWorld);
+    Require(CasterDigest(lampWorld) == digest, "a lamp that shadows no light is not digested");
 }
 
 //A world model the proxy cannot be generated from is rejected with a reason.

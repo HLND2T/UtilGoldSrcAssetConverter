@@ -173,8 +173,8 @@ style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions 
 from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 29 and the
-extras schema is 7. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 30 and the
+extras schema is 8. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
 leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
@@ -195,7 +195,27 @@ over 1 for a light straight down (pitch -90), out of glTF's range; that light no
 by no more than rounding, from angles of whole turns (a yaw of 360 degrees) or a light rotation that cancels its
 entity's, are left out, and such an entity is not drawn rotated. ConverterVersion 29
 (`UtilGoldSrcAssetConverterAPI_016`) adds `BSPConversionOptions::baselineExposureEV`, which it writes into the render
-manifest when it is not 0 (see "Render manifest"); with the default 0 the output is as before.
+manifest when it is not 0 (see "Render manifest"); with the default 0 the output is as before. ConverterVersion 30 and
+extras schema 8 mark the brush entities that hold point lights (see "Brush entities that hold point lights") and give
+their models materials of their own; the shadow proxy leaves those out (generator 3).
+
+### Brush entities that hold point lights
+
+GoldSrc's light compilers only let the world shadow a light, so maps put a `light` entity inside the brush that draws
+its lamp: de_dust2 puts six lamps inside `func_illusionary` boxes of 4 by 4 by 46 units. A path tracer traces the
+light's shadow rays through every model, and the lamp stands in the way of every one of them. When the options keep
+brush entities and export point lights, the converter checks every inline entity but the worldspawn, the brush
+water entities, whose liquid lets light through, and the brush entities the game never draws (the `trigger_*` classes
+and Counter-Strike's zones, whose spawn calls `InitTrigger`, `func_ladder`, which its spawn makes fully transparent, and
+any entity whose model has only `aaatrigger` faces), against the point lights it exports: an entity holds a light when the
+light's origin, taken into the model's coordinates by the inverse of the entity node's transform, lies in solid of the
+model's hull 0 tree, as the engine finds the contents of a point. The model's faces then take materials of their own,
+the same as those of their textures but with `occludesLights: false`, so that the world's faces of the same textures
+keep shadowing; the entity's node names the lights in `enclosedLights`, and every node showing the model says
+`occludesLights: false` (see `GoldSrcBSPExtrasSchema.md`, "Node extras: entities"). Each entity that holds a light is
+a `PointLightEnclosed` Info diagnostic; a model whose hull 0 tree cannot be used holds nothing; a hull 0 that cannot be read leaves every brush shadowing, with a
+`PointLightEnclosed` warning. There is no size limit: a light inside a large brush makes the whole brush stop shadowing,
+as the light compilers had it.
 
 ## Environment light
 
@@ -483,6 +503,8 @@ Since ConverterVersion 23 every map conversion also generates the map's shadow p
 shadows: the opaque faces thickened into closed solids toward the inside of the brushes, and the masked faces copied
 as they are. It is generated from the world model as written, and written with its report and the manifest's
 `shadowProxy` entry; [ShadowProxy.md](ShadowProxy.md) is its contract and describes the generation and the report.
+Since ConverterVersion 30 (generator 3) it leaves out the faces whose material shadows no light (see "Brush entities
+that hold point lights").
 Since ConverterVersion 24 the report checks the solids against the map's hull 0: that of the spatial data the world
 model embeds (`bEmbedBSPCollisionData`, else `bEmbedBSPVisibilityData`, which has the world's tree only), else that of
 the BSP being converted. A later rebuild has the world model only, so it checks with the embedded data or not at all.

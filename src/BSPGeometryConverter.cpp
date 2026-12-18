@@ -135,10 +135,11 @@ BuildBSPModelGeometry
 Every face of every model ends in exactly one place: a drawn surface of the BSPWorld (lit or unlit), a water surface
 or a sky face rebuilt from the file as a fan (water materials are double sided, so the reversed fans the bridge draws
 from behind are covered), or the model's list of degenerate faces, which have no area. A face that is none of these is
-reported as not exported. Primitives keep the faces in file order, each with its face record.
+reported as not exported. Primitives keep the faces in file order, each with its face record. A model that holds a
+point light (BSPPointLightHolders::lightHoldingModels) takes materials of its own, which shadow no light.
 ====================
 */
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto& world   = source.world;
     const auto& reader  = source.reader;
@@ -173,7 +174,8 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
             record.lightOffset = data.lightOffset;
 
             BSPMaterialKey key;
-            key.miptex = GetFaceMiptex(reader, data);
+            key.miptex          = GetFaceMiptex(reader, data);
+            key.bOccludesLights = !lightHolders.lightHoldingModels[model];
 
             BSPPrimitive* pPrimitive  = nullptr;
             std::size_t   firstVertex = 0;

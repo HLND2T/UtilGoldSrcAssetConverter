@@ -961,10 +961,12 @@ AddSceneNodes
 BSP_Root turns GoldSrc coordinates into glTF's. Under it, BSP_World is the worldspawn entity and shows model 0;
 Brush_Entities holds a node per entity whose model is an inline submodel, placed by its origin and angles, with child
 nodes sharing the submodel's meshes; Point_Entities holds a node per other entity. Every entity of the lump has
-exactly one node (unless the options leave out its kind), whose extras carry its identity and key values.
+exactly one node (unless the options leave out its kind), whose extras carry its identity and key values. The extras of
+a brush entity whose model shadows no light (see BSPPointLightHolders) say so, and those of one that holds point lights
+name them.
 ====================
 */
-static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::uint32_t worldspawn, const std::vector<std::uint32_t>& renderFlags, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics)
+static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::uint32_t worldspawn, const std::vector<std::uint32_t>& renderFlags, const BSPPointLightHolders& lightHolders, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics)
 {
     auto&       gltf    = document.GetModel();
     const auto& options = source.pRequest->options;
@@ -1036,7 +1038,14 @@ static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std:
         nlohmann::json extras;
         extras["goldsrc"]                = MakeEntityExtras(source, entity, diagnostics);
         extras["goldsrc"]["renderFlags"] = renderFlags[entity];
-        node.extras                      = ToGLTFValue(extras);
+
+        if (bBrush && lightHolders.lightHoldingModels[info.modelIndex])
+            extras["goldsrc"]["occludesLights"] = false;
+
+        if (!lightHolders.entityLights[entity].empty())
+            extras["goldsrc"]["enclosedLights"] = lightHolders.entityLights[entity];
+
+        node.extras = ToGLTFValue(extras);
 
         const auto index          = AddNode(gltf, std::move(node));
         nodes.entityNodes[entity] = index;
@@ -1133,6 +1142,38 @@ static bool ParseLightValue(const BSPEntity& entity, tinygltf::Light& light)
     return true;
 }
 
+//Whether the entity is a light entity AddPointLights may export: of class "light", without a brush model.
+static bool IsPointLightEntity(const BSPEntityInfo& info)
+{
+    return info.classname == "light" && info.modelKind != BSPEntityModelKind::Inline;
+}
+
+//Whether the options export point lights: they keep point entities, and their point light multiplier is not 0.
+static bool ArePointLightsExported(const BSPConversionOptions& options)
+{
+    return options.bPreservePointEntities && options.pointLightIntensityScale != 0;
+}
+
+//The entities of the point lights AddPointLights exports, in lump order: none when the options export no point lights
+//(ArePointLightsExported), else every point light entity whose "_light" key ParseLightValue reads.
+static std::vector<std::uint32_t> FindExportedPointLights(const BSPConversionSource& source)
+{
+    std::vector<std::uint32_t> lights;
+
+    if (ArePointLightsExported(source.pRequest->options))
+    {
+        for (std::uint32_t entity = 0; entity < source.entities.size(); ++entity)
+        {
+            tinygltf::Light light;
+
+            if (IsPointLightEntity(source.entityInfos[entity]) && ParseLightValue(source.entities[entity], light))
+                lights.push_back(entity);
+        }
+    }
+
+    return lights;
+}
+
 /*
 ====================
 AddPointLights
@@ -1149,7 +1190,8 @@ static bool AddPointLights(const BSPConversionSource& source, const BSPSceneNode
 {
     const auto& options = source.pRequest->options;
 
-    if (options.pointLightIntensityScale == 0)
+    //FindExportedPointLights finds the same lights.
+    if (!ArePointLightsExported(options))
         return true;
 
     auto&        gltf           = document.GetModel();
@@ -1161,7 +1203,7 @@ static bool AddPointLights(const BSPConversionSource& source, const BSPSceneNode
         const auto  index = nodes.entityNodes[entity];
         const auto& info  = source.entityInfos[entity];
 
-        if (index < 0 || info.classname != "light" || info.modelKind == BSPEntityModelKind::Inline)
+        if (index < 0 || !IsPointLightEntity(info))
             continue;
 
         tinygltf::Light light;
@@ -1576,15 +1618,18 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     const auto worldspawn = FindWorldspawn(source, diagnostics);
     const auto atlas      = MakeLightmapAtlasLayout(request.options.bPreserveLightmaps && !source.world.bFullbright ? source.world.lightmapPages : 0);
 
+    //The light enclosures, the water volumes and the scene nodes place the entities' models alike.
+    const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
+
+    //The models that hold point lights take materials of their own as their geometry is built.
+    const auto lightHolders = FindBSPPointLightHolders(source, renderFlags, FindExportedPointLights(source), diagnostics);
+
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
-    BuildBSPModelGeometry(source, atlas, materials, models);
+    BuildBSPModelGeometry(source, atlas, lightHolders, materials, models);
 
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);
-
-    //The water volumes and the scene nodes place the entities' models alike.
-    const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
 
     //The volume groups replace their thin water faces with their surfaces and shells.
     auto water = BuildBSPWaterVolumes(source, models, renderFlags, diagnostics, statistics);
@@ -1602,7 +1647,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
 
     AddMeshes(source, models, document, diagnostics, statistics);
 
-    const auto nodes = AddSceneNodes(source, models, worldspawn, renderFlags, document, diagnostics);
+    const auto nodes = AddSceneNodes(source, models, worldspawn, renderFlags, lightHolders, document, diagnostics);
 
     if (!AddPointLights(source, nodes, document, diagnostics, error))
         return Fail(result, ConversionError::InvalidRequest, error);

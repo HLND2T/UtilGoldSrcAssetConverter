@@ -6,6 +6,7 @@
 #    endif
 
 #    include "GoldSrcRenderBaseTypes.h"
+#    include "Vector3d.h"
 
 //GoldSrc coordinates are right-handed with z up and x forward; glTF's are right-handed with y up. Vertices and entity
 //transforms keep GoldSrc coordinates and units; the root node turns them into glTF's with a rotation of -90 degrees
@@ -51,6 +52,9 @@ bool IsIdentityRotation(const Quaternion& rotation);
 //within 1e-12, so w is 1 or -1, both the identity. Angles of whole turns and rotations that
 //cancel leave such remainders, like (0, 0, 1.2e-16, -1) for a yaw of 360 degrees.
 bool IsNegligibleRotation(const Quaternion& rotation);
+
+//The vector turned by a unit quaternion, as the node of that rotation turns its children.
+Vector3d RotateVector(const Quaternion& rotation, const Vector3d& vector);
 } // namespace GoldSrcAssetConverter
 
 #endif

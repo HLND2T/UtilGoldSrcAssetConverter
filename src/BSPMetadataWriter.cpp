@@ -397,6 +397,10 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
 
     const auto displayedSlot = key.binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[key.binding];
 
+    //Written only when false: a material shadows lights by default.
+    if (!key.bOccludesLights)
+        extras["occludesLights"] = false;
+
     extras["lightmapped"]    = key.bLightmapped;
     extras["alphaTest"]      = pMiptex && pMiptex->name[0] == s_MaskedTexturePrefix;
     extras["missingTexture"] = key.kind != BSPGeometryKind::Sky && (displayedSlot == NoMiptexIndex || textures.GetMiptexTexture(displayedSlot) < 0);

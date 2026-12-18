@@ -224,7 +224,10 @@ enum class DiagnosticCode : std::uint32_t
     OpenShadowProxyEdges,
     //A group of water bodies, or a model's water, that the converter keeps as thin water faces instead of a closed
     //volume, with the reason; the map's water when its hull 0 cannot be read.
-    WaterVolumeDegraded
+    WaterVolumeDegraded,
+    //A brush entity whose model holds point lights in solid, as GoldSrc maps put a light inside the brush of its lamp:
+    //the model's materials shadow no light. A warning when the map's hull 0 cannot be read to check the brush entities.
+    PointLightEnclosed
 };
 
 //szMessage is borrowed for the duration of the sink call.
