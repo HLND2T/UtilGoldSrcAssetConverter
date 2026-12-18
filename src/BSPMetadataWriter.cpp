@@ -397,7 +397,7 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
 
     const auto displayedSlot = key.binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[key.binding];
 
-    //Absent for the materials that shadow lights, the default.
+    //Written only when false: a material shadows lights by default.
     if (!key.bOccludesLights)
         extras["occludesLights"] = false;
 

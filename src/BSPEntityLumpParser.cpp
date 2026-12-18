@@ -218,9 +218,14 @@ static bool ParseInlineModelIndex(const std::string& model, std::uint32_t& index
     return true;
 }
 
+bool IsBSPTriggerClass(const std::string& classname)
+{
+    return classname.compare(0, sizeof(s_TriggerClassPrefix) - 1, s_TriggerClassPrefix) == 0;
+}
+
 static BSPEntityAngleUsage GetAngleUsage(const std::string& classname)
 {
-    if (classname.compare(0, sizeof(s_TriggerClassPrefix) - 1, s_TriggerClassPrefix) == 0)
+    if (IsBSPTriggerClass(classname))
         return BSPEntityAngleUsage::MoveDirection;
 
     for (const auto* szClass : s_MoveDirectionClasses)

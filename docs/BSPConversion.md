@@ -204,14 +204,16 @@ their models materials of their own; the shadow proxy leaves those out (generato
 GoldSrc's light compilers only let the world shadow a light, so maps put a `light` entity inside the brush that draws
 its lamp: de_dust2 puts six lamps inside `func_illusionary` boxes of 4 by 4 by 46 units. A path tracer traces the
 light's shadow rays through every model, and the lamp stands in the way of every one of them. When the options keep
-brush entities and export point lights, the converter checks every inline entity but the worldspawn and the brush
-water entities, whose liquid lets light through, against the point lights it exports: an entity holds a light when the
+brush entities and export point lights, the converter checks every inline entity but the worldspawn, the brush
+water entities, whose liquid lets light through, and the brush entities the game never draws (the `trigger_*` classes
+and Counter-Strike's zones, whose spawn calls `InitTrigger`, `func_ladder`, which its spawn makes fully transparent, and
+any entity whose model has only `aaatrigger` faces), against the point lights it exports: an entity holds a light when the
 light's origin, taken into the model's coordinates by the inverse of the entity node's transform, lies in solid of the
 model's hull 0 tree, as the engine finds the contents of a point. The model's faces then take materials of their own,
 the same as those of their textures but with `occludesLights: false`, so that the world's faces of the same textures
 keep shadowing; the entity's node names the lights in `enclosedLights`, and every node showing the model says
-`occludesLights: false` (see `GoldSrcBSPExtrasSchema.md`, "Node extras: entities"). Each such entity is a
-`PointLightEnclosed` Info diagnostic; a hull 0 that cannot be read leaves every brush shadowing, with a
+`occludesLights: false` (see `GoldSrcBSPExtrasSchema.md`, "Node extras: entities"). Each entity that holds a light is
+a `PointLightEnclosed` Info diagnostic; a model whose hull 0 tree cannot be used holds nothing; a hull 0 that cannot be read leaves every brush shadowing, with a
 `PointLightEnclosed` warning. There is no size limit: a light inside a large brush makes the whole brush stop shadowing,
 as the light compilers had it.
 

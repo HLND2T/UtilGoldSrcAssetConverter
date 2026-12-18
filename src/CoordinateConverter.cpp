@@ -88,7 +88,7 @@ bool IsNegligibleRotation(const Quaternion& rotation)
     return std::abs(rotation.x) <= s_NegligibleRotationTolerance && std::abs(rotation.y) <= s_NegligibleRotationTolerance && std::abs(rotation.z) <= s_NegligibleRotationTolerance;
 }
 
-//q * v * q^-1 for the axis part u of q and its w: with t = 2 (u x v), v + w t + u x t.
+//q v q^-1, expanded with u, the x, y and z of q, and w, its scalar part: v + w t + u x t, where t = 2 (u x v).
 Vector3d RotateVector(const Quaternion& rotation, const Vector3d& vector)
 {
     const Vector3d axis{rotation.x, rotation.y, rotation.z};

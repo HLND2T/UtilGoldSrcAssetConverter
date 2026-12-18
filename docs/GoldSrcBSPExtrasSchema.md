@@ -207,13 +207,16 @@ submodel. The flag does not change game logic or collision. Old packages without
 GoldSrc's light compilers only let the world (model 0) shadow a light, so maps put light entities inside the brush that
 draws their lamp, as de_dust2 puts its lamps inside `func_illusionary` boxes. A renderer that traces the light's shadow
 rays through every model would find the lamp in the way of every ray. The converter checks every inline entity but the
-worldspawn and brush water entities (a liquid `skin`, whose liquid lets light through) against the point lights it
-exports (`light` entities, see "Node extras: light children"), when the options keep both brush entities and point
+worldspawn, brush water entities (a liquid `skin`, whose liquid lets light through) and brush entities the game never
+draws (the `trigger_*` classes, Counter-Strike's `func_buyzone`, `func_bomb_target`, `func_hostage_rescue`,
+`func_escapezone`, `func_vip_safetyzone`, `func_rain` and `func_snow`, `func_ladder`, and any entity whose model's faces
+all have the `aaatrigger` texture, ignoring case) against the point lights it exports (`light` entities, see "Node extras: light children"), when the options keep both brush entities and point
 lights: an entity holds a light when the light's origin, taken into the model's coordinates by the inverse of the
 node's transform, lies in solid contents of the model's hull 0 tree, as the engine finds the contents of a point. The
 model then gets materials of its own, which say `occludesLights: false` (see "Material extras"), so that the world's
-faces of the same texture keep shadowing; and every entity showing the model says so too. Each such entity is a
-`PointLightEnclosed` diagnostic.
+faces of the same texture keep shadowing; and every entity showing the model says so too. Each entity whose
+`enclosedLights` is not empty is one `PointLightEnclosed` Info diagnostic; the other entities showing its model are
+not reported. A model whose hull 0 tree cannot be used (a cycle) holds nothing, as for the water volumes.
 
 The node's TRS is the entity transform in GoldSrc coordinates: translation = origin, rotation = the engine's
 `R_GetEntityTransform` rotation (yaw about z, pitch about y, roll about x) for `angleUsage: "rotation"`. Brush entity

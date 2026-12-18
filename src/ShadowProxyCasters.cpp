@@ -195,9 +195,9 @@ static bool IsTriggerMaterial(const tinygltf::Material& material)
 //Whether the material shadows no light (extras.goldsrc.occludesLights false): a brush that holds a point light.
 static bool IsNonOccludingMaterial(const tinygltf::Material& material)
 {
-    const auto& occludes = GetExtrasMember(GetGoldSrcExtras(material.extras), "occludesLights");
+    const auto& occludesLights = GetExtrasMember(GetGoldSrcExtras(material.extras), "occludesLights");
 
-    return occludes.IsBool() && !occludes.Get<bool>();
+    return occludesLights.IsBool() && !occludesLights.Get<bool>();
 }
 
 //What a primitive is to the shadow proxy by its mode, indices and material; false for one that is left out: not

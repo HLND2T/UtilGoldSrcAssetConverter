@@ -962,11 +962,11 @@ BSP_Root turns GoldSrc coordinates into glTF's. Under it, BSP_World is the world
 Brush_Entities holds a node per entity whose model is an inline submodel, placed by its origin and angles, with child
 nodes sharing the submodel's meshes; Point_Entities holds a node per other entity. Every entity of the lump has
 exactly one node (unless the options leave out its kind), whose extras carry its identity and key values. The extras of
-a brush entity whose model shadows no light (see BSPLightEnclosures) say so, and those of one that holds point lights
+a brush entity whose model shadows no light (see BSPPointLightHolders) say so, and those of one that holds point lights
 name them.
 ====================
 */
-static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::uint32_t worldspawn, const std::vector<std::uint32_t>& renderFlags, const BSPLightEnclosures& enclosures, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics)
+static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::uint32_t worldspawn, const std::vector<std::uint32_t>& renderFlags, const BSPPointLightHolders& lightHolders, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics)
 {
     auto&       gltf    = document.GetModel();
     const auto& options = source.pRequest->options;
@@ -1039,11 +1039,11 @@ static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std:
         extras["goldsrc"]                = MakeEntityExtras(source, entity, diagnostics);
         extras["goldsrc"]["renderFlags"] = renderFlags[entity];
 
-        if (bBrush && enclosures.nonOccludingModels[info.modelIndex])
+        if (bBrush && lightHolders.lightHoldingModels[info.modelIndex])
             extras["goldsrc"]["occludesLights"] = false;
 
-        if (!enclosures.entityLights[entity].empty())
-            extras["goldsrc"]["enclosedLights"] = enclosures.entityLights[entity];
+        if (!lightHolders.entityLights[entity].empty())
+            extras["goldsrc"]["enclosedLights"] = lightHolders.entityLights[entity];
 
         node.extras = ToGLTFValue(extras);
 
@@ -1148,21 +1148,27 @@ static bool IsPointLightEntity(const BSPEntityInfo& info)
     return info.classname == "light" && info.modelKind != BSPEntityModelKind::Inline;
 }
 
-//The entities of the point lights AddPointLights exports, in lump order: none when the options leave out point entities
-//or point lights, else every point light entity whose "_light" key ParseLightValue reads.
+//Whether the options export point lights: they keep point entities, and their point light multiplier is not 0.
+static bool ArePointLightsExported(const BSPConversionOptions& options)
+{
+    return options.bPreservePointEntities && options.pointLightIntensityScale != 0;
+}
+
+//The entities of the point lights AddPointLights exports, in lump order: none when the options export no point lights
+//(ArePointLightsExported), else every point light entity whose "_light" key ParseLightValue reads.
 static std::vector<std::uint32_t> FindExportedPointLights(const BSPConversionSource& source)
 {
-    const auto& options  = source.pRequest->options;
-    const bool  bExports = options.bPreservePointEntities && options.pointLightIntensityScale != 0;
-
     std::vector<std::uint32_t> lights;
 
-    for (std::uint32_t entity = 0; bExports && entity < source.entities.size(); ++entity)
+    if (ArePointLightsExported(source.pRequest->options))
     {
-        tinygltf::Light light;
+        for (std::uint32_t entity = 0; entity < source.entities.size(); ++entity)
+        {
+            tinygltf::Light light;
 
-        if (IsPointLightEntity(source.entityInfos[entity]) && ParseLightValue(source.entities[entity], light))
-            lights.push_back(entity);
+            if (IsPointLightEntity(source.entityInfos[entity]) && ParseLightValue(source.entities[entity], light))
+                lights.push_back(entity);
+        }
     }
 
     return lights;
@@ -1184,7 +1190,8 @@ static bool AddPointLights(const BSPConversionSource& source, const BSPSceneNode
 {
     const auto& options = source.pRequest->options;
 
-    if (options.pointLightIntensityScale == 0)
+    //FindExportedPointLights finds the same lights.
+    if (!ArePointLightsExported(options))
         return true;
 
     auto&        gltf           = document.GetModel();
@@ -1615,11 +1622,11 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
 
     //The models that hold point lights take materials of their own as their geometry is built.
-    const auto enclosures = FindBSPLightEnclosures(source, renderFlags, FindExportedPointLights(source), diagnostics);
+    const auto lightHolders = FindBSPPointLightHolders(source, renderFlags, FindExportedPointLights(source), diagnostics);
 
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
-    BuildBSPModelGeometry(source, atlas, enclosures, materials, models);
+    BuildBSPModelGeometry(source, atlas, lightHolders, materials, models);
 
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);
@@ -1640,7 +1647,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
 
     AddMeshes(source, models, document, diagnostics, statistics);
 
-    const auto nodes = AddSceneNodes(source, models, worldspawn, renderFlags, enclosures, document, diagnostics);
+    const auto nodes = AddSceneNodes(source, models, worldspawn, renderFlags, lightHolders, document, diagnostics);
 
     if (!AddPointLights(source, nodes, document, diagnostics, error))
         return Fail(result, ConversionError::InvalidRequest, error);

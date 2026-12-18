@@ -75,6 +75,10 @@ struct BSPEntityInfo
     BSPEntityAngleUsage    angleUsage{BSPEntityAngleUsage::Rotation};
 };
 
+//Whether the class is a trigger_* class, whose HLSDK spawn calls CBaseTrigger::InitTrigger: it clears the entity's
+//angles into a movement direction and, without showtriggers, keeps the entity from being drawn.
+bool IsBSPTriggerClass(const std::string& classname);
+
 //Interprets an entity of a file of modelCount models. origin and angles are parsed as the engine parses vectors
 //(three numbers, missing ones 0), and the "angle" key turned into angles as ED_ParseEntity does; the "pitch" key of
 //light classes only changes lightAngles. Values that are not

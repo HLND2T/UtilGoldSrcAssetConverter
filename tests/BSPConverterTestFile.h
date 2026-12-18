@@ -117,9 +117,10 @@ inline std::vector<std::uint8_t> MakeConverterTestMiptex(const char* szName, std
     return record.Bytes();
 }
 
-inline std::vector<std::uint8_t> MakeConverterTestTextureLump()
+//The texture lump, its trigger slot named szTriggerName.
+inline std::vector<std::uint8_t> MakeConverterTestTextureLump(const char* szTriggerName = "trigger")
 {
-    const char* names[TestBSPMiptexCount] = {"floor", "sky", "!water", "wall", "{grate", "floor2", "trigger"};
+    const char* names[TestBSPMiptexCount] = {"floor", "sky", "!water", "wall", "{grate", "floor2", szTriggerName};
 
     std::vector<std::vector<std::uint8_t>> records;
 
@@ -164,20 +165,26 @@ inline void WriteConverterTestModel(CBSPWriter& models, std::int32_t headNode, s
     models.Int32(static_cast<std::int32_t>(faceCount));
 }
 
+//The model lump, model 4 listing the one face unusedModelFace.
+inline std::vector<std::uint8_t> MakeConverterTestModelLump(std::uint32_t unusedModelFace = TestBSPFloor2Face)
+{
+    CBSPWriter models;
+    WriteConverterTestModel(models, 0, 0, TestBSPVisibleLeaves, 0, TestBSPFaceCount);
+    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 4, 4);
+    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 0, 2);
+    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 2, 2);
+    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, unusedModelFace, 1);
+
+    return std::move(models.Bytes());
+}
+
 inline BSPTestLumps MakeConverterTestLumps(const char* szEntities = ConverterTestEntities)
 {
     auto lumps = MakeTestBSPLumps();
 
     lumps[BSPEntityLump].assign(szEntities, szEntities + std::char_traits<char>::length(szEntities) + 1);
     lumps[BSPTextureLump] = MakeConverterTestTextureLump();
-
-    CBSPWriter models;
-    WriteConverterTestModel(models, 0, 0, TestBSPVisibleLeaves, 0, TestBSPFaceCount);
-    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 4, 4);
-    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 0, 2);
-    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 2, 2);
-    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 6, 1);
-    lumps[BSPModelLump] = std::move(models.Bytes());
+    lumps[BSPModelLump]   = MakeConverterTestModelLump();
 
     //Clipnode 0 splits x at 1000 (plane 1): beyond is empty, before is clipnode 1, which splits z at 0 (plane 0).
     CBSPWriter clipNodes;
