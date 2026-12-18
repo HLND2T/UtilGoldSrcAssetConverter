@@ -190,7 +190,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 | `render` | object | `rendermode`, `renderamt`, `renderfx` (integers, as `atoi`) and `rendercolor` (`[r, g, b]`), those present; omitted when none |
 | `keyvalues` | array | every pair in file order, duplicates and unknown keys included: `[key, value]`, or `[key, value, "latin1"]` when the pair was not UTF-8; omitted without `bPreserveEntityKeyValues` |
 | `occludesLights` | boolean | `false` for a brush entity whose model holds a point light (see below), or is shown by another entity whose model holds one: its geometry shadows no light; absent otherwise |
-| `enclosedLights` | integer[] | the `entityIndex` of each exported point light whose origin lies in solid of this entity's model, in lump order; absent when there is none |
+| `enclosedLights` | integer[] | the `entityIndex` of each exported point or spot light whose origin lies in solid of this entity's model, in lump order; absent when there is none |
 
 Without worldspawn, `BSP_World` carries `{schemaVersion, entityIndex: -1, bspModelIndex: 0}`.
 
@@ -225,7 +225,8 @@ meshes; point entity nodes have no mesh.
 
 ## Node extras: light children
 
-The `<entity-node-name>_PointLight` child of a `light` entity and the `<entity-node-name>_DirectionalLight` child of the
+The `<entity-node-name>_PointLight` child of a `light` entity, the `<entity-node-name>_SpotLight` child of a
+`light_spot` entity (ConverterVersion 35 and later) and the `<entity-node-name>_DirectionalLight` child of the
 converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |

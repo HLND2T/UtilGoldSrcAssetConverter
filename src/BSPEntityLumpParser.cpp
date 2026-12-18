@@ -168,9 +168,7 @@ bool ParseBSPEntityLump(const std::string& text, std::vector<BSPEntity>& entitie
     return true;
 }
 
-//Up to three numbers, as sscanf("%f %f %f") reads a vector: those missing are 0. False when the text holds anything
-//that is not a number.
-static bool ParseVector(const std::string& text, GoldSrcRender::Vector3& vector)
+bool ParseBSPEntityVector(const std::string& text, GoldSrcRender::Vector3& vector)
 {
     float       values[BSPVectorComponents]{};
     const char* pText = text.c_str();
@@ -308,14 +306,14 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
 
         if (key == "origin")
         {
-            if (!ParseVector(pair.value, info.origin))
+            if (!ParseBSPEntityVector(pair.value, info.origin))
                 invalidValues.push_back(key);
 
             info.bHasOrigin = true;
         }
         else if (key == "angles")
         {
-            if (!ParseVector(pair.value, info.angles))
+            if (!ParseBSPEntityVector(pair.value, info.angles))
                 invalidValues.push_back(key);
 
             info.lightAngles = info.angles;

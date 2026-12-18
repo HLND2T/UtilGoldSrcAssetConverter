@@ -84,6 +84,10 @@ bool IsBSPTriggerClass(const std::string& classname);
 //light classes only changes lightAngles. Values that are not
 //numbers are appended to invalidValues as "key" names.
 BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCount, std::vector<std::string>& invalidValues);
+
+//Up to three numbers, as sscanf("%f %f %f") reads a vector: those missing are 0. False when the text holds anything
+//that is not a number.
+bool ParseBSPEntityVector(const std::string& text, GoldSrcRender::Vector3& vector);
 } // namespace GoldSrcAssetConverter
 
 #endif
