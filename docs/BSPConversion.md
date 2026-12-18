@@ -613,6 +613,16 @@ writes one model, the world:
   [-32, 32] EV, the range keeps its default limits of -16 and 16 EV, moved by the baseline, inside it. A reader warns
   about a value that is not a number in that range and takes 0, loading the package as usual. The shadow proxy commands
   keep the key, and a new conversion writes the one of its options.
+- `autoExposure`, optional, sets the map's own auto exposure parameters, in place of the player's, while auto exposure
+  is on: an object of any of `key` (the target of the metered mean luminance, a positive number), `minEV` and `maxEV`
+  (the limits of the final exposure in stops, both or neither, the lower not above the upper), `brightenTimeSeconds`
+  and `darkenTimeSeconds` (adaptation time constants, at least 0). Each member present replaces the player's setting
+  of the same name (`r_autoexposure_key`, `r_autoexposure_min_ev`, ...) for the views of the map; the others stay the
+  player's. The limits are written in the same space as the player's: the renderer moves them by `baselineExposureEV`
+  afterwards, and they must stay within [-32, 32] EV once moved. A reader warns about an entry that is not such an
+  object (another type, an unknown member, a value out of range, a single limit) and ignores all of it, loading the
+  package as usual. The converter does not write the key: it is maintained by hand, and the shadow proxy commands keep
+  it, but a new conversion rewrites the manifest without it.
 
 Converters before version 10 also wrote `files`, a list of the other files for a game to collect, with wildcards. It
 is no longer written, and readers ignore it: the files a model needs are the ones its glTF references.
