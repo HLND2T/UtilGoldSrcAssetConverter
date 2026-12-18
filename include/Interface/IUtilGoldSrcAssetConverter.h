@@ -25,6 +25,11 @@ constexpr float MaxEnvironmentLightAngularSizeDegrees = 180.0f;
 //The smallest BSPConversionOptions::shadowProxyChunkSize, in GoldSrc units.
 constexpr float MinShadowProxyChunkSize = 1.0f;
 
+//The range of BSPConversionOptions::baselineExposureEV, the render manifest's baselineExposureEV: half the auto
+//exposure range of the renderers that read it, so that the auto exposure limits the baseline moves stay in that range.
+constexpr float MinBaselineExposureEV = -16.0f;
+constexpr float MaxBaselineExposureEV = 16.0f;
+
 enum class OutputFormat : std::uint32_t
 {
     //A .gltf JSON document whose binary buffer is embedded as a data URI.
@@ -138,6 +143,13 @@ struct BSPConversionOptions
     bool  bExportWaterVolumes{true};
     float waterAttenuationColor[3]{0.65f, 0.85f, 0.90f};
     float waterAttenuationDistance{128.0f};
+
+    //The display exposure, in EV, that shows the map at a renderer's manual exposure multiplier of 1 and no compensation,
+    //written as the render manifest's baselineExposureEV (docs/BSPConversion.md, "Render manifest"); finite and in
+    //[MinBaselineExposureEV, MaxBaselineExposureEV]. The renderer adds it to every view's exposure, so that lights in
+    //physical units, such as a sun of 100000 lux, need no exposure setting by hand. 0, the default, writes no key. It
+    //leaves the asset alone.
+    float baselineExposureEV{0.0f};
 };
 
 enum class ConversionError : std::uint32_t
@@ -592,6 +604,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_015"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_016"
 
 #endif

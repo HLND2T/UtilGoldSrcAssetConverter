@@ -11,6 +11,7 @@
 //                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
 //                           [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]
 //                           [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]
+//                           [--baseline-exposure-ev <EV>]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>]
 //  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
@@ -126,7 +127,7 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
                                            "--sky-radiance-scale", "--environment-light-angular-size", "--no-shadow-proxy", "--shadow-proxy-thickness",
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
-                                           "--water-attenuation-distance", "--no-water-volumes"};
+                                           "--water-attenuation-distance", "--no-water-volumes", "--baseline-exposure-ev"};
 
 struct FileCloser
 {
@@ -380,6 +381,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "                                [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]\n"
               "                                [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]\n"
+              "                                [--baseline-exposure-ev <EV>]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
@@ -408,6 +410,8 @@ static void PrintUsage(std::ostream& stream)
               "      absorption (default 0.65,0.85,0.90); slime and lava absorb nothing\n"
               "  --water-attenuation-distance <units>: distance in GoldSrc units over which water absorbs light, above 0 (default\n"
               "      128)\n"
+              "  --baseline-exposure-ev <EV>: display exposure the renderer adds to every view of the map, in [-16, 16] (default 0,\n"
+              "      which writes nothing into the manifest)\n"
               "  --no-water-volumes: neither find nor export closed water volumes: all water stays thin water faces, with no\n"
               "      water volume counts or diagnostics\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
@@ -448,13 +452,19 @@ static int Usage()
     return EXIT_FAILURE;
 }
 
-//Parses szValue as a whole finite nonnegative float.
-static bool ParseNonnegativeFloat(const char* szValue, float& value)
+//Parses szValue as a whole finite float.
+static bool ParseFiniteFloat(const char* szValue, float& value)
 {
     char* pEnd{};
     errno = 0;
     value = std::strtof(szValue, &pEnd);
-    return pEnd != szValue && !*pEnd && errno != ERANGE && std::isfinite(value) && value >= 0;
+    return pEnd != szValue && !*pEnd && errno != ERANGE && std::isfinite(value);
+}
+
+//Parses szValue as a whole finite nonnegative float.
+static bool ParseNonnegativeFloat(const char* szValue, float& value)
+{
+    return ParseFiniteFloat(szValue, value) && value >= 0;
 }
 
 //The r, g and b of --water-attenuation-color (BSPConversionOptions::waterAttenuationColor).
@@ -1678,6 +1688,19 @@ int main(int argc, char** argv)
             }
 
             request.options.environmentLightAngularSizeDegrees = degrees;
+        }
+        else if (argument == "--baseline-exposure-ev" && bValue)
+        {
+            float      ev{};
+            const bool bParsed = ParseFiniteFloat(argv[++i], ev);
+
+            if (!bParsed || ev < MinBaselineExposureEV || ev > MaxBaselineExposureEV)
+            {
+                std::cerr << argument << " must be a finite float in [" << MinBaselineExposureEV << ", " << MaxBaselineExposureEV << "] EV\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.baselineExposureEV = ev;
         }
         else if ((argument == "--water-transmission" || argument == "--water-roughness") && bValue)
         {

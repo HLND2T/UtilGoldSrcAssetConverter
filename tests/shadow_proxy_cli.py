@@ -1,7 +1,7 @@
 """Exercises the shadow proxy commands of the real command line tool on the test map the BSP tests write
 (docs/ShadowProxy.md, "Rebuild and adopt"): a conversion, rebuild, a proxy edited in place kept by a new conversion,
-casters that move, adopt, a conversion that keeps the adopted proxy, a package whose manifest is gone, and a map whose
-name ends like a proxy's.
+casters that move, adopt, a conversion that keeps the adopted proxy, a package whose manifest is gone, a map whose
+name ends like a proxy's, and the manifest's baseline exposure through conversions and the proxy commands.
 
 usage: shadow_proxy_cli.py <GoldSrcAssetConverterCLI> <test output directory>
 """
@@ -20,6 +20,11 @@ SHADOW_NAMED_RESOURCE = "converter_test.shadow"
 SCALE_THAT_MOVES_CASTERS = "2"
 REFUSED_THICKNESS = "4"
 MISSING_DIRECTORY = "no such directory"
+
+# The baseline exposure de_dust2's physical lights need, and values --baseline-exposure-ev refuses: out of [-16, 16],
+# not finite, or no number.
+BASELINE_EXPOSURE_EV = -14
+REFUSED_BASELINE_EXPOSURES = ["-16.5", "16.5", "nan", "inf", "dark"]
 
 # An edit that changes nothing but the proxy's digest.
 EDIT_BYTES = b"\0"
@@ -127,6 +132,34 @@ def exercise_shadow_named_map(root):
             expect((output / entry(output / f"{SHADOW_NAMED_RESOURCE}.manifest.json")["model"]).is_file(), "its proxy is written beside it")
 
 
+def exercise_baseline_exposure(root):
+    source = root / f"{RESOURCE}.bsp"
+    shutil.copyfile(bsp, source)
+
+    output = root / "out"
+    manifest = output / f"{RESOURCE}.manifest.json"
+
+    def convert(*options, success=True):
+        return run(str(source), "-o", str(output), *options, success=success)
+
+    convert("--baseline-exposure-ev", str(BASELINE_EXPOSURE_EV))
+    expect(read_manifest(manifest)["baselineExposureEV"] == BASELINE_EXPOSURE_EV, "the option writes the baseline exposure")
+
+    # A new conversion reconciles its manifest with the package's proxy, and rebuild rewrites the entry only.
+    convert("--baseline-exposure-ev", str(BASELINE_EXPOSURE_EV))
+    expect(read_manifest(manifest)["baselineExposureEV"] == BASELINE_EXPOSURE_EV, "a new conversion keeps the baseline exposure")
+    run("--shadow-proxy", "rebuild", str(manifest))
+    expect(read_manifest(manifest)["baselineExposureEV"] == BASELINE_EXPOSURE_EV, "rebuild keeps the baseline exposure")
+
+    for value in REFUSED_BASELINE_EXPOSURES:
+        convert("--baseline-exposure-ev", value, success=False)
+
+    expect(read_manifest(manifest)["baselineExposureEV"] == BASELINE_EXPOSURE_EV, "a refused value leaves the manifest alone")
+
+    convert()
+    expect("baselineExposureEV" not in read_manifest(manifest), "a conversion without the option writes no baseline exposure")
+
+
 if __name__ == "__main__":
     cli = Path(sys.argv[1])
     bsp = Path(sys.argv[2]) / f"{RESOURCE}.bsp"
@@ -136,5 +169,8 @@ if __name__ == "__main__":
 
     with tempfile.TemporaryDirectory() as directory:
         exercise_shadow_named_map(Path(directory))
+
+    with tempfile.TemporaryDirectory() as directory:
+        exercise_baseline_exposure(Path(directory))
 
     print("UtilGoldSrcAssetConverter shadow proxy CLI tests passed")

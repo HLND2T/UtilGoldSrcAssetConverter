@@ -2830,6 +2830,44 @@ static void TestRenderManifest()
     Require(ConvertRequest(request).fileName == "a.b/a.b.glb", "dots inside a name are kept");
 }
 
+//The baseline exposure de_dust2's physical lights need (memory/plans/WorldPackageBaselineExposure.md of the game).
+constexpr float s_TestBaselineExposureEV = -14.0f;
+//Just outside [MinBaselineExposureEV, MaxBaselineExposureEV].
+constexpr float s_BaselineExposureOverrunEV = 0.5f;
+
+//The manifest's baselineExposureEV: written when not 0, part of the cache key, and leaving the asset alone.
+static void TestBaselineExposure()
+{
+    const auto file = MakeConverterTestBSP();
+    const auto run  = Convert(file, {});
+    Require(!OutputJSON(run.result, s_TestManifestPath).contains("baselineExposureEV"), "no baseline exposure is written by default");
+
+    BSPConversionOptions options;
+    options.baselineExposureEV = s_TestBaselineExposureEV;
+
+    const auto darker         = Convert(file, options);
+    const auto darkerManifest = OutputJSON(darker.result, s_TestManifestPath);
+    Require(darker.result.bSuccess && darkerManifest["baselineExposureEV"].is_number() && s_TestBaselineExposureEV == darkerManifest["baselineExposureEV"].get<float>(), "the baseline exposure reaches the manifest");
+    Require(darker.result.cacheKey != run.result.cacheKey, "the baseline exposure changes the cache key");
+    Require(darker.result.data == run.result.data, "the baseline exposure leaves the asset alone");
+
+    for (const auto ev : {MinBaselineExposureEV, MaxBaselineExposureEV})
+    {
+        options.baselineExposureEV = ev;
+
+        const auto bound = Convert(file, options);
+        Require(bound.result.bSuccess && ev == OutputJSON(bound.result, s_TestManifestPath)["baselineExposureEV"].get<float>(), "a baseline exposure at a bound of its range is written");
+    }
+
+    for (const auto ev : {MinBaselineExposureEV - s_BaselineExposureOverrunEV, MaxBaselineExposureEV + s_BaselineExposureOverrunEV, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
+    {
+        options.baselineExposureEV = ev;
+
+        const auto rejected = Convert(file, options);
+        Require(ConversionError::InvalidRequest == rejected.result.error && !rejected.result.errorMessage.empty() && rejected.result.data.empty() && rejected.result.externalFiles.empty(), "a baseline exposure that is not finite or out of its range is rejected before any output");
+    }
+}
+
 //Output formats and delivery: deterministic GLB, .gltf, external images and the output sink.
 static void TestOutputs()
 {
@@ -3919,6 +3957,7 @@ int main(int argc, char** argv)
     TestInvalidInput();
     TestOutputs();
     TestRenderManifest();
+    TestBaselineExposure();
     TestShadowProxy();
 
     std::cout << "UtilGoldSrcAssetConverter BSP tests passed\n";
