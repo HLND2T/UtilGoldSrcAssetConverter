@@ -11,7 +11,9 @@
 //                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
 //                           [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]
 //                           [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]
-//                           [--baseline-exposure-ev <EV>]
+//                           [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]
+//                           [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]
+//                           [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>]
 //  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
@@ -127,7 +129,9 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
                                            "--sky-radiance-scale", "--environment-light-angular-size", "--no-shadow-proxy", "--shadow-proxy-thickness",
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
-                                           "--water-attenuation-distance", "--no-water-volumes", "--baseline-exposure-ev"};
+                                           "--water-attenuation-distance", "--no-water-volumes", "--baseline-exposure-ev",
+                                           "--auto-exposure-key", "--auto-exposure-min-ev", "--auto-exposure-max-ev", "--auto-exposure-brighten-time",
+                                           "--auto-exposure-darken-time"};
 
 struct FileCloser
 {
@@ -381,7 +385,9 @@ static void PrintUsage(std::ostream& stream)
               "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "                                [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]\n"
               "                                [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]\n"
-              "                                [--baseline-exposure-ev <EV>]\n"
+              "                                [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]\n"
+              "                                [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]\n"
+              "                                [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
@@ -412,6 +418,12 @@ static void PrintUsage(std::ostream& stream)
               "      64)\n"
               "  --baseline-exposure-ev <EV>: display exposure the renderer adds to every view of the map, in [-16, 16] (default 0,\n"
               "      which writes nothing into the manifest)\n"
+              "  --auto-exposure-key <key>: the map's auto exposure key, above 0, in place of the player's while auto exposure is on\n"
+              "      (written into the manifest's autoExposure, as the options below; none of them writes no entry)\n"
+              "  --auto-exposure-min-ev <EV>, --auto-exposure-max-ev <EV>: the map's auto exposure limits, both or neither, the lower\n"
+              "      not above the upper, within [-32, 32] once the baseline exposure moves them\n"
+              "  --auto-exposure-brighten-time <seconds>, --auto-exposure-darken-time <seconds>: the map's auto exposure time\n"
+              "      constants, at least 0\n"
               "  --no-water-volumes: neither find nor export closed water volumes: all water stays thin water faces, with no\n"
               "      water volume counts or diagnostics\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
@@ -1551,6 +1563,7 @@ int main(int argc, char** argv)
     bool                               bShadowProxyParameters{};
     float                              shadowProxyThickness{};
     float                              shadowProxyChunkSize{};
+    bool                               bAutoExposureMinEV{}, bAutoExposureMaxEV{};
 
     for (int i = 1; i < argc; ++i)
     {
@@ -1702,6 +1715,64 @@ int main(int argc, char** argv)
 
             request.options.baselineExposureEV = ev;
         }
+        else if (argument == "--auto-exposure-key" && bValue)
+        {
+            float      key{};
+            const bool bParsed = ParseFiniteFloat(argv[++i], key);
+
+            if (!bParsed || !(key > 0))
+            {
+                std::cerr << argument << " must be a finite float above 0\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.autoExposure.bKey = true;
+            request.options.autoExposure.key  = key;
+        }
+        else if ((argument == "--auto-exposure-min-ev" || argument == "--auto-exposure-max-ev") && bValue)
+        {
+            float      ev{};
+            const bool bParsed = ParseFiniteFloat(argv[++i], ev);
+
+            if (!bParsed)
+            {
+                std::cerr << argument << " must be a finite float\n";
+                return EXIT_FAILURE;
+            }
+
+            if (argument == "--auto-exposure-min-ev")
+            {
+                bAutoExposureMinEV                 = true;
+                request.options.autoExposure.minEV = ev;
+            }
+            else
+            {
+                bAutoExposureMaxEV                 = true;
+                request.options.autoExposure.maxEV = ev;
+            }
+        }
+        else if ((argument == "--auto-exposure-brighten-time" || argument == "--auto-exposure-darken-time") && bValue)
+        {
+            float      seconds{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], seconds);
+
+            if (!bParsed)
+            {
+                std::cerr << argument << " must be a finite nonnegative float\n";
+                return EXIT_FAILURE;
+            }
+
+            if (argument == "--auto-exposure-brighten-time")
+            {
+                request.options.autoExposure.bBrightenTime       = true;
+                request.options.autoExposure.brightenTimeSeconds = seconds;
+            }
+            else
+            {
+                request.options.autoExposure.bDarkenTime       = true;
+                request.options.autoExposure.darkenTimeSeconds = seconds;
+            }
+        }
         else if ((argument == "--water-transmission" || argument == "--water-roughness") && bValue)
         {
             float      value{};
@@ -1796,6 +1867,14 @@ int main(int argc, char** argv)
 
     if (!bModel && !sourceModelPath.empty())
         return Usage();
+
+    if (bAutoExposureMinEV != bAutoExposureMaxEV)
+    {
+        std::cerr << "--auto-exposure-min-ev and --auto-exposure-max-ev go together\n";
+        return EXIT_FAILURE;
+    }
+
+    request.options.autoExposure.bLimits = bAutoExposureMinEV;
 
     auto* pConverter = LoadConverter();
 

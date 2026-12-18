@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
+#include <cstdlib>
+#include <system_error>
 
 namespace GoldSrcAssetConverter
 {
@@ -144,6 +147,19 @@ std::string MakeFloatBitsKey(float value)
     std::snprintf(szBits, sizeof(szBits), "%08x", bits);
     return szBits;
 }
+double ToShortestDecimal(float value)
+{
+    //Enough for the shortest representation of any float, sign and exponent included.
+    constexpr std::size_t s_MaxFloatChars = 32;
+
+    char       szDecimal[s_MaxFloatChars + 1]{};
+    const auto result = std::to_chars(szDecimal, szDecimal + s_MaxFloatChars, value);
+    if (result.ec != std::errc{})
+        return value;
+
+    return std::strtod(szDecimal, nullptr);
+}
+
 bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension)
 {
     return path.size() > extension.size() && EqualsIgnoringASCIICase(path.substr(path.size() - extension.size()), extension);
