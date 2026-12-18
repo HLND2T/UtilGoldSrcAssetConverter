@@ -21,7 +21,7 @@ namespace GoldSrcAssetConverter
 {
 //The bodies of each leaf of a model's water: the leaves of the cells of each body, the bodies in order, unique. A leaf
 //has more than one where the bodies' cells share it: brush entities' trees may share one solid leaf.
-std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies);
+BSPWaterLeafBodies MapWaterLeavesToBodies(const BSPModelWater& water, const std::vector<BSPWaterBody>& bodies);
 
 //Why a body cannot be a volume, or why its group is not one. The first values are what the caller of
 //RelateWaterBodies already knows of a body (BSPPlacedWaterBody::block), the next what RelateWaterBodies finds, and the
@@ -39,7 +39,7 @@ enum class BSPWaterVolumeBlock : std::uint8_t
     AmbiguousNeighbor, //a neighbor is a leaf more than one body holds
     OtherLiquid,       //a neighbor holds another liquid
     BothStay,          //a Liquid triangle of it and one of a neighbor both stay on the boundary
-    NoClosedBody,      //its group has Exposed bodies only
+    NoPushedBody,      //its group has Exposed bodies only: closed, but none could be pushed behind what hides it
     SeveralMaterials,  //its group's water surfaces are drawn with more than one material
     NoSurface,         //its group has no water surface to take a material from
     LostSurface        //welding its mesh left a turbulent face facing out of it without triangles
@@ -63,10 +63,10 @@ struct BSPPlacedWaterBody
 //(BSPBrushWaterEntity::bMoves), the bodies of each leaf of its water (MapWaterLeavesToBodies), and its bodies.
 struct BSPPlacedWaterBodies
 {
-    std::uint32_t                                                 entity{};
-    bool                                                          bMoves{};
-    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> leafBodies{};
-    std::vector<BSPPlacedWaterBody>                               bodies{};
+    std::uint32_t                   entity{};
+    bool                            bMoves{};
+    BSPWaterLeafBodies              leafBodies{};
+    std::vector<BSPPlacedWaterBody> bodies{};
 };
 
 //What a body is in the map's volumes: whether it is one, the group of bodies its neighbors join it to, numbered from 0

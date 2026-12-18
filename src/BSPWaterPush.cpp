@@ -441,9 +441,10 @@ class CWaterMeshPusher
 public:
     //A pusher of the bodies of the model placement places, whose meshes WeldWaterBodyMeshes welded from shells,
     //surfaces and turbulentFaces, into the solid of the world's tree in hull and the liquid of the other models
-    //brushWater places, within budget.
-    CWaterMeshPusher(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget) :
-        m_Shells(shells), m_Surfaces(surfaces), m_Hull(hull), m_Placement(placement), m_BrushWater(brushWater), m_Meter(budget), m_Splitter(hull, m_Planes, m_Meter)
+    //brushWater places, or of the world's other bodies by the bodies of each leaf of the model's water in leafBodies,
+    //within budget.
+    CWaterMeshPusher(const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterLeafBodies& leafBodies, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget) :
+        m_Shells(shells), m_Surfaces(surfaces), m_Hull(hull), m_Placement(placement), m_LeafBodies(leafBodies), m_BrushWater(brushWater), m_Meter(budget), m_Splitter(hull, m_Planes, m_Meter)
     {
         m_Planes.reserve(hull.planes.size());
 
@@ -505,6 +506,8 @@ private:
     //Pushes one closed mesh, as PushWaterBodyMeshes describes. False when the budget runs out.
     bool PushMesh(std::size_t body, BSPWaterBodyMesh& mesh)
     {
+        m_Body = body;
+
         const bool bHasSolid  = HasTriangleOfKind(mesh, BSPWaterFaceKind::Solid);
         const bool bHasLiquid = HasTriangleOfKind(mesh, BSPWaterFaceKind::Liquid);
 
@@ -1218,10 +1221,26 @@ private:
         });
     }
 
-    //Whether what the world puts in a leaf is water that hides a hull: its liquid, when the body is a brush entity's.
-    bool IsHidingWorldLiquid(std::int32_t contents) const
+    //Whether what the world puts in a leaf is water that hides a hull: its liquid, when the body is a brush entity's,
+    //or when the body is the world's and other bodies hold the leaf, the body not among them. Its own water beyond a
+    //wall would have its shells on either side meet.
+    bool IsHidingWorldLiquid(std::int32_t contents, std::uint32_t leaf) const
     {
-        return m_Placement.model != BSPWorldModel && ClassifyPlacedContents(contents) == BSPWaterFaceKind::Liquid;
+        if (ClassifyPlacedContents(contents) != BSPWaterFaceKind::Liquid)
+            return false;
+
+        if (m_Placement.model != BSPWorldModel)
+            return true;
+
+        const auto found = m_LeafBodies.find(leaf);
+
+        if (found == m_LeafBodies.end())
+            return false;
+
+        const auto& bodies   = found->second;
+        const bool  bOwnLeaf = std::find(bodies.begin(), bodies.end(), static_cast<std::uint32_t>(m_Body)) != bodies.end();
+
+        return !bodies.empty() && !bOwnLeaf;
     }
 
     //Holds a piece with area, in the world's coordinates, and adds it to pieces; drops one without.
@@ -1262,7 +1281,7 @@ private:
             if (!HasPolygonArea(piece))
                 return BSPWaterSplitStep::Continue;
 
-            if (IsHidingWorldLiquid(contents))
+            if (IsHidingWorldLiquid(contents, leaf))
             {
                 m_HidingWater.push_back({m_World.entity, leaf});
                 return BSPWaterSplitStep::Continue;
@@ -1502,12 +1521,13 @@ private:
         return true;
     }
 
-    //The bodies' shells and surfaces, the BSP's hull 0 trees, where the model's water is in the map, and where the
-    //world and the brush entities' water are.
+    //The bodies' shells and surfaces, the BSP's hull 0 trees, where the model's water is in the map, the bodies of each
+    //leaf of its water, and where the world and the brush entities' water are.
     const std::vector<BSPWaterBodyShell>&   m_Shells;
     const std::vector<BSPWaterBodySurface>& m_Surfaces;
     const BSPPointHull&                     m_Hull;
     const BSPWaterPlacement&                m_Placement;
+    const BSPWaterLeafBodies&               m_LeafBodies;
     const std::vector<BSPWaterPlacement>&   m_BrushWater;
     BSPWaterPlacement                       m_World{};
 
@@ -1520,10 +1540,12 @@ private:
     //The turbulent faces' normals by their indices into the BSP's faces.
     std::unordered_map<std::uint32_t, Vector3d> m_TurbulentNormals{};
 
-    //The body being pushed: its triangles' outward normals, its weld distance, its directed edges' triangles and
-    //corners, the runs of pushed triangles around its vertices, whether any has strips from the top, the vertices of
-    //every pushed mesh and what a try holds, and whether the tries push its Liquid triangles; and, in the try, each
-    //moved vertex's offset, the strips, and the leaves of the other models' water that hides its hulls.
+    //The body being pushed: its index among the model's bodies, its triangles' outward normals, its weld distance, its
+    //directed edges' triangles and corners, the runs of pushed triangles around its vertices, whether any has strips
+    //from the top, the vertices of every pushed mesh and what a try holds, and whether the tries push its Liquid
+    //triangles; and, in the try, each moved vertex's offset, the strips, and the leaves of the other models' or
+    //bodies' water that hides its hulls.
+    std::size_t                                           m_Body{};
     std::vector<Vector3d>                                 m_Normals{};
     double                                                m_WeldDistance{};
     std::unordered_map<std::uint64_t, BSPWaterPushCorner> m_Edges{};
@@ -1537,11 +1559,11 @@ private:
     std::vector<BSPWaterNeighbor>                         m_HidingWater{};
 };
 
-BSPWaterMeshes PushWaterBodyMeshes(const BSPWaterMeshes& meshes, const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget)
+BSPWaterMeshes PushWaterBodyMeshes(const BSPWaterMeshes& meshes, const std::vector<BSPWaterBodyShell>& shells, const std::vector<BSPWaterBodySurface>& surfaces, const std::vector<BSPTurbulentFace>& turbulentFaces, const BSPPointHull& hull, const BSPWaterPlacement& placement, const BSPWaterLeafBodies& leafBodies, const std::vector<BSPWaterPlacement>& brushWater, const BSPWaterBudget& budget)
 {
     BSPWaterMeshes result;
 
-    CWaterMeshPusher pusher(shells, surfaces, turbulentFaces, hull, placement, brushWater, budget);
+    CWaterMeshPusher pusher(shells, surfaces, turbulentFaces, hull, placement, leafBodies, brushWater, budget);
     auto             bodies = meshes.bodies;
 
     result.bWithinBudget    = meshes.bWithinBudget && pusher.PushMeshes(bodies);
