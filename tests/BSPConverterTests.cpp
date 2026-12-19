@@ -2179,7 +2179,10 @@ static void TestEnvironmentLight()
         {"\"angles\" \"0 0 0\"\n\"angle\" \"43\"\n\"pitch\" \"-60\"\n", -60, 43, false},
         {"\"angles\" \"-30 90 0\"\n", -30, 90, false},
         {"\"angles\" \"-30 90 15\"\n\"pitch\" \"-75\"\n", -75, 90, false},
-        {"\"pitch\" \"-45\"\n\"angles\" \"-20 180 0\"\n", -20, 180, false},
+        {"\"pitch\" \"-50\"\n\"_light\" \"255 240 128 45\"\n\"angles\" \"0 150 0\"\n", -50, 150, false}, //de_piranesi
+        {"\"angles\" \"0 150 0\"\n\"pitch\" \"-50\"\n", -50, 150, false},
+        {"\"pitch\" \"-45\"\n\"angles\" \"-20 180 0\"\n", -45, 180, false},
+        {"\"angle\" \"30\"\n\"angles\" \"-20 180 0\"\n\"pitch\" \"0\"\n", -20, 30, false},
         {"\"pitch\" \"-90\"\n", -90, 0, true},
         {"\"angles\" \"0 45 0\"\n\"pitch\" \"-90\"\n", -90, 45, true},
         {"", 0, 0, false}};
@@ -2195,6 +2198,11 @@ static void TestEnvironmentLight()
         Require(!HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue) && !HasDiagnostic(run.result, DiagnosticCode::DuplicateEnvironmentLight), "valid light_environment keys cause no warning");
         Require(run.result.statistics.entityCount == baselineRun.result.statistics.entityCount + 1 && run.result.statistics.pointEntityNodeCount == baselineRun.result.statistics.pointEntityNodeCount + 1, "the light child does not change entity statistics");
     }
+
+    const auto    aimedFields = MakeEnvironmentEntity("\"pitch\" \"-50\"\n\"target\" \"aim\"\n");
+    ConversionRun aimedRun;
+    const auto    aimed = ConvertAndParse(MakeBSPWithEntities(aimedFields + "{\n\"classname\" \"info_target\"\n\"targetname\" \"aim\"\n\"origin\" \"-16 132 96\"\n}\n"), {}, aimedRun);
+    Require(Near(ExpectedSkyDirection(0, 90), LightDirection(aimed, EnvironmentLightNode(aimed, s_AppendedEntity)), s_UnitTolerance), "a target takes precedence over the sun's angle keys");
 
     //"_light" is read as for point lights; illuminance ignores the scene scale.
     struct LightCase
@@ -2300,9 +2308,10 @@ static void TestEnvironmentLight()
     //Repeated entities: only the first adds a light, and only different ones are reported.
     const auto    repeatedFields = std::string("\"_light\" \"250 240 200 80\"\n\"pitch\" \"-60\"\n\"angle\" \"122\"\n");
     ConversionRun sameRun;
-    const auto    same     = ConvertAndParse(MakeBSPWithEntities(MakeEnvironmentEntity(repeatedFields) + MakeEnvironmentEntity(repeatedFields)), {}, sameRun);
-    const auto    sameNode = EnvironmentLightNode(same, s_AppendedEntity);
-    const auto&   second   = same.gltf["nodes"][FindEntityNode(same, s_AppendedEntity + 1)];
+    const auto    reordered = MakeEnvironmentEntity("\"_light\" \"250 240 200 80\"\n\"pitch\" \"-60\"\n\"angles\" \"0 122 0\"\n");
+    const auto    same      = ConvertAndParse(MakeBSPWithEntities(MakeEnvironmentEntity(repeatedFields) + reordered), {}, sameRun);
+    const auto    sameNode  = EnvironmentLightNode(same, s_AppendedEntity);
+    const auto&   second    = same.gltf["nodes"][FindEntityNode(same, s_AppendedEntity + 1)];
     Require(sameNode >= 0 && !second.contains("children") && !HasDiagnostic(sameRun.result, DiagnosticCode::DuplicateEnvironmentLight), "an identical repeated light_environment adds no light and no warning");
 
     for (const auto* szOther : {"\"_light\" \"250 240 200 90\"\n\"pitch\" \"-60\"\n\"angle\" \"122\"\n", "\"_light\" \"250 240 200 80\"\n\"pitch\" \"-50\"\n\"angle\" \"122\"\n"})

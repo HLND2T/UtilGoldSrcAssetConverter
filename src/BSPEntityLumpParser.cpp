@@ -391,8 +391,7 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
             if (!ParseBSPEntityVector(pair.value, info.angles))
                 invalidValues.push_back(key);
 
-            info.lightAngles = info.angles;
-            info.bHasAngles  = true;
+            info.bHasAngles = true;
         }
         else if (key == "angle")
         {
@@ -401,10 +400,7 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
             if (!std::isfinite(yaw))
                 invalidValues.push_back(key);
             else
-            {
-                info.angles      = ApplyAngleKey(info.angles, yaw);
-                info.lightAngles = ApplyAngleKey(info.lightAngles, yaw);
-            }
+                info.angles = ApplyAngleKey(info.angles, yaw);
 
             info.bHasAngles = true;
         }
@@ -414,8 +410,6 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
 
             if (!std::isfinite(pitch))
                 invalidValues.push_back(key);
-            else
-                info.lightAngles = {pitch, info.lightAngles.y, info.lightAngles.z};
         }
     }
 
