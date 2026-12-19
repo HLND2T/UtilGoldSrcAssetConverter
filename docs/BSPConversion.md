@@ -208,7 +208,31 @@ that edge, joining the two bodies into a group (see "Water volumes"). ConverterV
 ConverterVersion 33 retries water bodies whose uniform push fails, with local offsets at folded walls and solid edge
 pinches (see "Water volumes"). ConverterVersion 34 (`UtilGoldSrcAssetConverterAPI_017`) adds
 `BSPConversionOptions::autoExposure`, which it writes into the render manifest's `autoExposure` (see "Render
-manifest"); with the default, which sets no member, the output is as before.
+manifest"); with the default, which sets no member, the output is as before. ConverterVersion 37 and extras schema 9
+keep of the brush models' thin water what GoldSrc draws of it (see "Water of brush entities").
+
+### Water of brush entities
+
+GoldSrc's map compilers clip the world's water against the solid around it, but not the water of a brush entity: a
+`func_door` with `!` faces keeps every face of its brushes, also those pressed against the walls and the floor of the
+world. GoldSrc's `R_DrawBrushModel` leaves them out: it draws no water face of an entity whose plane distance is at most
+the bottom of the entity's bounds plus a unit, and, unless `gl_watersides` is on, no water face whose plane is not
+horizontal (`PLANE_Z`). A path tracer that showed them would see the transmissive faces before the wall they lie on and
+pass through it: on c2a4 the water of the tower's `func_door` hid the tower's wall (#2520 of HLND2T-DiligentGraphics).
+
+The converter sorts the thin water faces of every brush model shown by an entity, those no water volume took, the same
+way, where the model's entities rest:
+
+- The bottom is the entity's origin plus the bottom of the model's bounds, which the engine spreads by a unit; for an
+  entity drawn rotated, the origin minus the model's radius (the engine's `RadiusFromBounds` of the spread bounds). A
+  model several entities show takes the lowest of their bottoms.
+- A face whose plane distance is at most the bottom plus a unit leaves the asset and is listed in the model's
+  `omittedWaterFaces`, with an `UnexportedFace` Info diagnostic.
+- A face whose plane is not horizontal moves into a primitive of a material of its own, the same as its texture's with
+  `waterSide: true` and `_side` appended to its name, which a renderer shows only with `gl_watersides`.
+
+GoldSrc takes the bottom where the entity is drawn, so a moved entity may show a face the asset left out; the asset
+keeps what it shows at rest. The world's water and the water volumes stay as they are (see "Water volumes").
 
 ### Brush entities that hold point lights
 
@@ -352,6 +376,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | --- | --- |
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
+| Turbulent, of a brush model, at the bottom of its entities' bounds or not horizontal | the model's `omittedWaterFaces`, or a side material of its own (see "Water of brush entities") |
 | Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water, or buried in the volume's bodies against solid, sky or other water, goes to the volume's `omittedFaces` instead (see "Water volumes") |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
 | Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |

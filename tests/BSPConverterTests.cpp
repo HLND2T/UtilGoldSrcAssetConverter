@@ -3989,6 +3989,116 @@ static void TestBrushWaterVolumeBlocks()
     Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, still) && !HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, "the entity rotates its model " + still), "the static prop's water is not rotated");
 }
 
+//The entity showing the water model, func_button entity 3, as the test entities write it.
+constexpr char s_WaterModelEntity[] = "{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n}\n";
+
+//The test lumps with entity 3 written as entity instead.
+static BSPTestLumps MakeLumpsWithWaterModelEntity(const std::string& entity)
+{
+    auto       entities = std::string(ConverterTestEntities);
+    const auto position = entities.find(s_WaterModelEntity);
+    Require(position != std::string::npos, "the test entities write the water model's entity");
+    entities.replace(position, std::char_traits<char>::length(s_WaterModelEntity), entity);
+
+    return MakeConverterTestLumps(entities.c_str());
+}
+
+//Turns the water face upright: it becomes the square x = 0, y and z in [0, 64], on a plane of its own appended to the
+//file's, so that it is a side of model 3's water (and of the world's, which draws every water face).
+static void StandWaterFaceUp(BSPTestLumps& lumps)
+{
+    constexpr std::uint32_t s_FacePlaneOffset     = 0;
+    constexpr std::uint32_t s_FaceFirstEdgeOffset = TestBSPFaceSideOffset + sizeof(std::int16_t);
+    constexpr std::int32_t  s_PlaneAxialX         = 0;
+    constexpr float         s_Side                = static_cast<float>(TestBSPQuadSize);
+    constexpr std::uint32_t s_SquareCorners       = 4;
+
+    const auto firstVertex   = static_cast<std::uint16_t>(lumps[BSPVertexLump].size() / BSPVertexBytes);
+    const auto firstEdge     = static_cast<std::int32_t>(lumps[BSPEdgeLump].size() / BSPEdgeBytes);
+    const auto firstSurfEdge = static_cast<std::uint16_t>(lumps[BSPSurfEdgeLump].size() / BSPSurfEdgeBytes);
+    const auto plane         = static_cast<std::uint16_t>(lumps[BSPPlaneLump].size() / BSPPlaneBytes);
+
+    CBSPWriter planes;
+    planes.Vector(1, 0, 0);
+    planes.Float(0);
+    planes.Int32(s_PlaneAxialX);
+
+    CBSPWriter vertices;
+    vertices.Vector(0, 0, 0);
+    vertices.Vector(0, s_Side, 0);
+    vertices.Vector(0, s_Side, s_Side);
+    vertices.Vector(0, 0, s_Side);
+
+    CBSPWriter edges;
+    CBSPWriter surfEdges;
+
+    for (std::uint32_t corner = 0; corner < s_SquareCorners; ++corner)
+    {
+        edges.UInt16(static_cast<std::uint16_t>(firstVertex + corner));
+        edges.UInt16(static_cast<std::uint16_t>(firstVertex + (corner + 1) % s_SquareCorners));
+        surfEdges.Int32(firstEdge + static_cast<std::int32_t>(corner));
+    }
+
+    for (auto [lump, pWriter] : {std::pair{BSPPlaneLump, &planes}, std::pair{BSPVertexLump, &vertices}, std::pair{BSPEdgeLump, &edges}, std::pair{BSPSurfEdgeLump, &surfEdges}})
+        lumps[lump].insert(lumps[lump].end(), pWriter->Bytes().begin(), pWriter->Bytes().end());
+
+    //Every index is below 2^16, so patching the low half of the little-endian int32 first edge sets it.
+    PatchUInt16(lumps[BSPFaceLump], TestBSPWaterFace * TestBSPFaceBytes + s_FacePlaneOffset, plane);
+    PatchUInt16(lumps[BSPFaceLump], TestBSPWaterFace * TestBSPFaceBytes + s_FaceFirstEdgeOffset, firstSurfEdge);
+}
+
+//The goldsrc extras of the material of the water face in the model's water mesh.
+static const json& WaterFaceExtras(const Document& document, std::uint32_t model)
+{
+    return FaceMaterial(document, ModelMesh(document, model, "water"), TestBSPWaterFace)["extras"]["goldsrc"];
+}
+
+//Whether the model's water face is left out as GoldSrc never draws it, alone in its omittedWaterFaces.
+static bool IsWaterFaceOmitted(const Document& document, std::uint32_t model)
+{
+    const auto& entry = document.Goldsrc()["models"][model];
+
+    return ModelMesh(document, model, "water") < 0 && entry.value("omittedWaterFaces", json::array()) == json::array({TestBSPWaterFace});
+}
+
+//GoldSrc's R_DrawBrushModel draws the water of a brush entity only above the bottom of the entity's bounds, and its
+//sides (planes that are not horizontal) only with gl_watersides (#2520). Model 3's horizontal water face lies
+//ConverterTestWaterModelDepth above its bottom; the world draws every water face.
+static void TestBrushWaterSides()
+{
+    constexpr char  s_RaisedEntity[]  = "{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n\"origin\" \"0 0 64\"\n}\n";
+    constexpr char  s_RotatedEntity[] = "{\n\"classname\" \"func_rotating\"\n\"model\" \"*3\"\n\"origin\" \"0 0 64\"\n\"angles\" \"0 0 90\"\n}\n";
+    constexpr float s_ModelBottomZ    = 0;
+
+    ConversionRun run;
+    const auto    drawn = ConvertAndParse(MakeConverterTestBSP(), {}, run);
+    Require(!WaterFaceExtras(drawn, ConverterTestWaterModel).contains("waterSide") && !drawn.Goldsrc()["models"][ConverterTestWaterModel].contains("omittedWaterFaces"),
+            "water above the bottom of the bounds is drawn as before");
+
+    auto atBottom = MakeConverterTestLumps();
+    SetModelBoundZ(atBottom, ConverterTestWaterModel, s_ModelMinsZOffset, s_ModelBottomZ);
+    const auto bottom = ConvertAndParse(AssembleTestBSP(atBottom), {}, run);
+    Require(IsWaterFaceOmitted(bottom, ConverterTestWaterModel) && HasDiagnosticSaying(run.result, DiagnosticCode::UnexportedFace, "omittedWaterFaces"), "water at the bottom of the bounds is left out and listed");
+    Require(ModelMesh(bottom, BSPWorldModel, "water") >= 0 && !bottom.Goldsrc()["models"][BSPWorldModel].contains("omittedWaterFaces"), "the world keeps its water");
+
+    //The entity's origin raises the bottom to the water face; drawn rotated, the entity is bounded by its model's radius
+    //(about 113 units) around it, below the face again.
+    const auto raised = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RaisedEntity)), {}, run);
+    Require(IsWaterFaceOmitted(raised, ConverterTestWaterModel), "the bottom is where the entity rests");
+    const auto rotated = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RotatedEntity)), {}, run);
+    Require(!rotated.Goldsrc()["models"][ConverterTestWaterModel].contains("omittedWaterFaces") && !WaterFaceExtras(rotated, ConverterTestWaterModel).contains("waterSide"),
+            "a rotated entity is bounded by its model's radius");
+
+    auto upright = MakeConverterTestLumps();
+    StandWaterFaceUp(upright);
+    const auto  side     = ConvertAndParse(AssembleTestBSP(upright), {}, run);
+    const auto& extras   = WaterFaceExtras(side, ConverterTestWaterModel);
+    const auto& material = FaceMaterial(side, ModelMesh(side, ConverterTestWaterModel, "water"), TestBSPWaterFace);
+    Require(extras.value("waterSide", false) && extras["surfaceType"] == "water" && material["doubleSided"] == true && material["name"].get<std::string>().find("_side") != std::string::npos,
+            "an upright water face of a brush model takes a side material of its own");
+    Require(!WaterFaceExtras(side, BSPWorldModel).contains("waterSide"), "the world's upright water is no side");
+}
+
 //Points of the world pool's water and of the air over it, and the pool's depth.
 static const Vec3     s_InPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, -(TestBSPQuadSize / 2.0)};
 static const Vec3     s_OverPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0};
@@ -4391,6 +4501,7 @@ int main(int argc, char** argv)
     TestWaterOptions();
     TestWaterVolumeStatistics();
     TestBrushWaterVolumeBlocks();
+    TestBrushWaterSides();
     TestNumberWaterVolumes();
     TestTakeWaterFaces();
     TestWaterVolumesWithoutBrushEntities();

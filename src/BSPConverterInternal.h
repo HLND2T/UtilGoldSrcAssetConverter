@@ -54,8 +54,9 @@ constexpr int BSPNoWaterPrimitive = -1;
 
 //What makes faces share a material: their kind, their miptex (NoMiptexIndex without texture lump entry), the binding
 //they show at scene time 0, their animation sequences (see GoldSrcRender::BSPWorldTextureGroup::animation) and
-//whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have, and whether they shadow
-//lights (bOccludesLights).
+//whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have, whether they shadow
+//lights (bOccludesLights) and whether they are water sides of a brush model (bWaterSide, see
+//SeparateBrushWaterSides).
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -71,12 +72,13 @@ struct BSPMaterialKey
     bool            bLightmapped{};
     std::uint32_t   waterVolume{BSPNoWaterVolume}; //the volume of a water volume's material (NumberWaterVolumes)
     bool            bOccludesLights{true};         //false for the faces of a model holding a point light (BSPPointLightHolders)
+    bool            bWaterSide{};                  //water GoldSrc draws only with gl_watersides (SeparateBrushWaterSides)
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume, other.bOccludesLights);
+                     other.waterVolume, other.bOccludesLights, other.bWaterSide);
     }
 };
 
@@ -140,6 +142,9 @@ struct BSPModelGeometry
 
     //Sky faces left out because BSPConversionOptions::bPreserveSkyGeometry is off.
     std::vector<std::uint32_t> omittedSkyFaces;
+
+    //Water faces of a brush model GoldSrc never draws where its entities rest (SeparateBrushWaterSides).
+    std::vector<std::uint32_t> omittedWaterFaces;
 
     //glTF mesh of each kind, -1 for kinds without primitives.
     std::array<int, BSPGeometryKindCount> meshes{-1, -1, -1};
@@ -301,6 +306,16 @@ std::vector<std::uint32_t> NumberWaterVolumes(const BSPWaterVolumes& volumes);
 //top triangles with their faces' texture coordinates and records, and a shell primitive, the rest of their meshes,
 //described in the model's waterVolumes.
 void AddBSPWaterVolumeGeometry(const BSPConversionSource& source, BSPMapWaterVolumes& water, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+
+//Sorts the thin water faces of the brush models (BSPGeometryConverter.cpp), those no water volume took, by what
+//GoldSrc's R_DrawBrushModel draws of a brush entity's water: it leaves out the water faces whose plane distance is at
+//most the bottom of the entity's bounds plus 1, and, without gl_watersides, those whose plane is not horizontal
+//(PLANE_Z). The bottom is taken where the model's entities rest: the lowest of them (renderFlags is
+//MakeEntityRenderFlags'). The first kind leaves the asset, listed in the model's omittedWaterFaces; the second moves
+//into primitives of materials of their own, with BSPMaterialKey::bWaterSide, which a renderer draws only with
+//gl_watersides. A model no entity shows, and the world, which draws every water face its view sees, keep their water.
+//Each model with faces left out is an UnexportedFace Info diagnostic.
+void SeparateBrushWaterSides(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
 //GL_Upload8 converts it: palette index 255 of '{' textures is transparent black. False with a reason when the record

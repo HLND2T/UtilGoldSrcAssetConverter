@@ -1,9 +1,13 @@
 # `extras.goldsrc` schema
 
-Version 8 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 9 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 9 added the water a brush entity draws only with `gl_watersides` or never (#2520 of HLND2T-DiligentGraphics):
+`omittedWaterFaces` of `models[]` (see "`models[]`") and `waterSide` of the materials of the side faces (see "Material
+extras").
 
 Version 8 added the brush entities that hold point lights (#2495): `occludesLights` and `enclosedLights` of their
 nodes (see "Node extras: entities") and `occludesLights` of their materials (see "Material extras").
@@ -40,7 +44,7 @@ General rules:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `8` |
+| `schemaVersion` | integer | `9` |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
 | `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
@@ -72,10 +76,12 @@ General rules:
 | `degenerateFaces` | integer[] | faces with no area: fewer than 3 edges, or (ConverterVersion 22) collinear corners; omitted when empty |
 | `unexportedFaces` | integer[] | faces that are neither drawn, water nor sky; omitted when empty |
 | `omittedSkyFaces` | integer[] | sky faces left out by `bPreserveSkyGeometry = false`; omitted when empty |
+| `omittedWaterFaces` | integer[] | thin water faces of a brush model at or below the bottom of its entities' bounds, which GoldSrc never draws (see `BSPConversion.md`, "Water of brush entities"); omitted when empty |
 | `waterVolumes` | object[] | the water volumes with bodies in the model, in `id` order (see below); omitted when empty |
 
 With `bPreserveSurfaceMetadata`, every face of the model's range is in exactly one of: a face record of one of its
-meshes, `degenerateFaces`, `unexportedFaces`, `omittedSkyFaces`, the `omittedFaces` of one of its `waterVolumes`.
+meshes, `degenerateFaces`, `unexportedFaces`, `omittedSkyFaces`, `omittedWaterFaces`, the `omittedFaces` of one of its
+`waterVolumes`.
 Without it the primitives have no face records, and the lists alone account for the faces left out.
 
 ### `models[].waterVolumes[]`
@@ -177,7 +183,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `8` |
+| `schemaVersion` | integer | `9` |
 | `entityIndex` | integer | the entity's index in the lump: its stable identity (node names are not) |
 | `renderFlags` | integer | rendering ownership bits; `STATIC_PROP = 0x1` makes this inline entity subtree package-owned, independent of runtime entities; zero or absent keeps runtime ownership |
 | `classname` | string | the `classname` value (last occurrence), `""` when absent |
@@ -231,7 +237,7 @@ converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `8` |
+| `schemaVersion` | integer | `9` |
 | `lightStyle` | integer | the entity's `style` as `atoi` reads it, 0 to 255; `0` when absent or out of range |
 | `targetname` | string | the entity's `targetname`, when it has a non-empty one |
 | `angularSize` | number | directional light children only: full sun angular diameter in degrees, finite in `[0, 180]`; default `2`, configurable through `environmentLightAngularSizeDegrees` / `--environment-light-angular-size`. Zero requests the hard-shadow limit |
@@ -251,7 +257,7 @@ Assets converted before schema 4 have no value; consumers retain their previous 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `8` |
+| `schemaVersion` | integer | `9` |
 | `bspModelIndex` | integer | the model the primitive belongs to |
 | `geometryKind` | string | `"surface"`, `"sky"` or `"water"` |
 | `faceCount` | integer | number of faces in the primitive |
@@ -277,7 +283,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `8` |
+| `schemaVersion` | integer | `9` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -289,6 +295,7 @@ Face record columns:
 | `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the compilers' name convention (`!lava`, `*slime`, …); a water volume's by its bodies' contents |
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture |
+| `waterSide` | boolean | `true` for the thin water faces of a brush model whose plane is not horizontal, which GoldSrc draws only with `gl_watersides` (see `BSPConversion.md`, "Water of brush entities"); absent otherwise |
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
 | `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities"): a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
 | `lightmapped` | boolean | the faces have a lightmap (`TEXCOORD_1`) |
