@@ -85,10 +85,10 @@ Vector3d GetGlassSolidShift(const std::vector<BSPBuriedGlassFace>& buriedFaces, 
 //up to MaxRenderAmount; 0 for the world, for a model no entity shows and for a model some entity draws otherwise. Render
 //keys are read as the game DLL reads them: rendermode as an integer, renderamt as a number. Of a glass model, the glass
 //faces (drawn faces of a glass texture) that lie against solid world (IsGlassFaceBuried) at the origins of all its
-//entities are buried, unless one of them is drawn rotated (IsEntityDrawnRotated by renderFlags, MakeEntityRenderFlags').
+//entities are buried, unless one of them is drawn rotated (IsEntityDrawnRotated).
 //A model with buried faces is a GlassMovedOffSolid Info diagnostic; a hull 0 that cannot be read is a GlassMovedOffSolid
 //warning, and buries nothing.
-std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics);
+std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source, CConversionDiagnostics& diagnostics);
 
 //The base color factor of a glass material (RGB, linear) whose faces show a texture of the average linear color
 //*pAverage (CBSPTextureConverter::GetMiptexLinearAverage) at amount (a FindBSPGlassModels amount): transmission tints

@@ -97,8 +97,7 @@ BSP_Root                      rotation -90° about x, scale = scaleFactor
 
 Since ConverterVersion 15, ordinary un-controlled `func_wall` and `func_illusionary` brushes default to package-owned
 static props (`extras.goldsrc.renderFlags`, see the extras schema for exclusions). Renderers keep these nodes as
-part of the world independently of network PVS and do not create additional runtime instances. Static `func_wall`
-and `func_illusionary` nodes have no rotation, as their Spawn clears angles. Controlled brushes and
+part of the world independently of network PVS and do not create additional runtime instances. Controlled brushes and
 other classes continue to require runtime entity presentation.
 
 The node of a brush or point entity has the translation of its `origin` and the rotation the engine's
@@ -111,6 +110,14 @@ The node of a brush or point entity has the translation of its `origin` and the 
   extras with `angleUsage: "moveDirection"`): `func_door`, `func_water`, `momentary_door`, `func_button`,
   `func_conveyor`, `func_plat`, `func_platrot` and every `trigger_*` (HLSDK `SetMovedir`, `InitTrigger`,
   `CFuncPlat::Setup` zero `pev->angles`).
+- Classes whose spawn clears the angles without using them get no rotation either, whatever their other keys
+  (`angleUsage: "cleared"`, ConverterVersion 41): `func_wall`, `func_wall_toggle` and `func_monsterclip`
+  (`CFuncWall::Spawn`) and `func_illusionary` (`CFuncIllusionary::Spawn`). Before 41 a `func_wall` or
+  `func_illusionary` that was no static prop, one with a `targetname` for example, was rotated, and its water was
+  sorted by the bounds of a rotated entity.
+- `func_breakable`, and a `func_pushable` with the `SF_PUSH_BREAKABLE` spawn flag (128), turn by their pitch and roll
+  only (`angleUsage: "yawCleared"`, ConverterVersion 41): `CBreakable::Spawn` keeps the yaw for the direction of the
+  gibs and clears it. A `func_pushable` without the flag keeps all its angles.
 - `dmodel_t.origin` is not applied: compilers write it for origin brushes, but the engine places brush models by the
   entity's `origin` key. It is kept in the models table.
 - Invalid numbers in `origin`/`angles` are read as the engine reads them (`atof`-like, missing components 0) and
@@ -216,6 +223,8 @@ the brush models, in materials with the distance of their planes, for a renderer
 each entity where it is drawn; 37 and 38 left out the faces at the bottom where the entities rest, in
 `omittedWaterFaces` (see "Water of brush entities"). ConverterVersion 40 and extras schema 12 sort the water of a model
 shown only by static props where they rest again, as 38 did, since they never move and the package draws them itself.
+ConverterVersion 41 and extras schema 13 never rotate the classes whose spawn clears their angles, and leave out the
+yaw of `func_breakable` and breakable `func_pushable` (see "Entity transforms").
 
 ### Water of brush entities
 

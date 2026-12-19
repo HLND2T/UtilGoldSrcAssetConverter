@@ -89,9 +89,9 @@ static BSPWaterVolumeSource MakeWorldWaterSource(const BSPConversionSource& sour
 }
 
 //Why none of a brush water entity's bodies can be volumes: its model drawn rotated, or shown by other entities too.
-static BSPWaterVolumeBlock GetBrushWaterBlock(const BSPEntityInfo& info, std::uint32_t renderFlags, std::uint32_t modelEntities)
+static BSPWaterVolumeBlock GetBrushWaterBlock(const BSPEntityInfo& info, std::uint32_t modelEntities)
 {
-    if (IsEntityDrawnRotated(info, renderFlags))
+    if (IsEntityDrawnRotated(info))
         return BSPWaterVolumeBlock::RotatedEntity;
 
     return modelEntities > 1 ? BSPWaterVolumeBlock::SharedModel : BSPWaterVolumeBlock::None;
@@ -122,7 +122,7 @@ static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& sour
 
 //The water the map places, the world's then, when the options keep brush entities, each brush water entity's, and the
 //entity in the lump of each.
-static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, std::vector<std::uint32_t>& entities)
+static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::vector<std::uint32_t>& entities)
 {
     const auto modelEntities = CountModelEntities(source);
 
@@ -136,7 +136,7 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
 
     for (const auto& brush : FindBrushWaterEntities(source.entities, source.entityInfos))
     {
-        const auto block = GetBrushWaterBlock(source.entityInfos[brush.entity], renderFlags[brush.entity], modelEntities[brush.model]);
+        const auto block = GetBrushWaterBlock(source.entityInfos[brush.entity], modelEntities[brush.model]);
         waterSources.push_back(MakeBrushWaterSource(source, models[brush.model], brush, block));
         entities.push_back(brush.entity);
     }
@@ -322,7 +322,7 @@ static void CountWaterVolumes(const BSPWaterVolumes& volumes, ConversionStatisti
     }
 }
 
-BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics)
+BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics)
 {
     BSPMapWaterVolumes water;
 
@@ -337,7 +337,7 @@ BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const
         return water;
     }
 
-    const auto waterSources = MakeWaterVolumeSources(source, models, renderFlags, water.entities);
+    const auto waterSources = MakeWaterVolumeSources(source, models, water.entities);
 
     for (const auto& waterSource : waterSources)
         water.placements.push_back(waterSource.placement);

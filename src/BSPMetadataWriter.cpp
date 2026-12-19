@@ -59,6 +59,23 @@ static const char* GetModelKindName(BSPEntityModelKind kind)
     return "none";
 }
 
+static const char* GetAngleUsageName(BSPEntityAngleUsage usage)
+{
+    switch (usage)
+    {
+        case BSPEntityAngleUsage::MoveDirection:
+            return "moveDirection";
+        case BSPEntityAngleUsage::Cleared:
+            return "cleared";
+        case BSPEntityAngleUsage::YawCleared:
+            return "yawCleared";
+        case BSPEntityAngleUsage::Rotation:
+            break;
+    }
+
+    return "rotation";
+}
+
 //Render keys parsed as the game DLL reads them (atoi, and a vector for rendercolor), for readers that do not parse
 //the key values themselves.
 static nlohmann::json MakeRenderProperties(const BSPEntity& entity)
@@ -197,7 +214,7 @@ nlohmann::json MakeEntityExtras(const BSPConversionSource& source, std::uint32_t
     if (info.bHasAngles)
         extras["originalAngles"] = MakeVector(info.angles);
 
-    extras["angleUsage"] = info.angleUsage == BSPEntityAngleUsage::MoveDirection ? "moveDirection" : "rotation";
+    extras["angleUsage"] = GetAngleUsageName(info.angleUsage);
 
     const auto render = MakeRenderProperties(entity);
 

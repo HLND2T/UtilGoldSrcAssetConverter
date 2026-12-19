@@ -56,22 +56,6 @@ static bool IsClassAmong(const std::string& classname, const char* const (&class
     });
 }
 
-//The integer an entity's entvars field holds, as EntvarsKeyvalue reads a FIELD_INTEGER key with atoi in the 32-bit
-//engine: the value's leading integer prefix, saturated to the int range; 0 when the entity has no such key or the value
-//has no digits.
-static std::int32_t ReadIntegerField(const BSPEntity& entity, const char* szField)
-{
-    const auto* pValue = entity.FindEntvarsValue(szField);
-
-    if (!pValue)
-        return 0;
-
-    constexpr long long s_MinInt = std::numeric_limits<std::int32_t>::min();
-    constexpr long long s_MaxInt = std::numeric_limits<std::int32_t>::max();
-
-    return static_cast<std::int32_t>(std::clamp(std::strtoll(pValue->c_str(), nullptr, 10), s_MinInt, s_MaxInt));
-}
-
 //Whether the game may move the brush entity from where the map places it: it has a targetname, is a door that starts
 //open, or its class moves by itself.
 static bool MayEntityMove(const BSPEntity& entity, const BSPEntityInfo& info)
@@ -81,7 +65,7 @@ static bool MayEntityMove(const BSPEntity& entity, const BSPEntityInfo& info)
     if (pTargetName && !pTargetName->empty())
         return true;
 
-    const bool bStartsOpen = IsClassAmong(info.classname, s_DoorClasses) && (ReadIntegerField(entity, "spawnflags") & s_DoorStartOpenFlag) != 0;
+    const bool bStartsOpen = IsClassAmong(info.classname, s_DoorClasses) && (ReadBSPEntityIntegerField(entity, "spawnflags") & s_DoorStartOpenFlag) != 0;
 
     return bStartsOpen || IsClassAmong(info.classname, s_SelfMovingClasses);
 }

@@ -33,7 +33,7 @@ constexpr std::int32_t  ConverterTestContentsSolid = -2;
 constexpr std::uint8_t  ConverterTestTransparent   = 255;
 
 //Entity indices in ConverterTestEntities.
-constexpr std::uint32_t ConverterTestWallEntity       = 0;
+constexpr std::uint32_t ConverterTestTankEntity       = 0;
 constexpr std::uint32_t ConverterTestWorldspawnEntity = 1;
 constexpr std::uint32_t ConverterTestDoorEntity       = 2;
 constexpr std::uint32_t ConverterTestButtonEntity     = 3;
@@ -46,14 +46,15 @@ constexpr std::uint32_t ConverterTestPathEntity       = 9;
 constexpr std::uint32_t ConverterTestEntityCount      = 10;
 
 //The height of the light entity's origin in ConverterTestEntities (keep in sync): the hull 0 of every model is solid
-//below z = 0, so the light lies above the solid of every brush entity, the rotated func_wall's too, and no brush entity
+//below z = 0, so the light lies above the solid of every brush entity, the rotated func_tank's too, and no brush entity
 //holds it (see BSPLightEnclosures.h).
 constexpr double ConverterTestLightHeight = 1000;
 
-//Entity 0 is a brush entity: the worldspawn is not assumed to come first. The worldspawn's message holds the Latin-1
+//Entity 0 is a brush entity: the worldspawn is not assumed to come first. It is a func_tank, whose spawn keeps its
+//angles, so it is drawn rotated (a func_wall's spawn clears them). The worldspawn's message holds the Latin-1
 //byte 0xE9 (not UTF-8) and a repeated key.
 constexpr char ConverterTestEntities[] =
-    "{\n\"classname\" \"func_wall\"\n\"model\" \"*1\"\n\"origin\" \"100 200 300\"\n\"angles\" \"10 90 30\"\n\"rendermode\" \"4\"\n\"renderamt\" \"200\"\n}\n"
+    "{\n\"classname\" \"func_tank\"\n\"model\" \"*1\"\n\"origin\" \"100 200 300\"\n\"angles\" \"10 90 30\"\n\"rendermode\" \"4\"\n\"renderamt\" \"200\"\n}\n"
     "{\n\"classname\" \"worldspawn\"\n\"wad\" \"\\valve\\halflife.wad\"\n\"skyname\" \"desert\"\n\"message\" \"caf\xE9\"\n\"_note\" \"first\"\n\"_note\" \"second\"\n\"custom_key\" \"custom value\"\n}\n"
     "{\n\"classname\" \"func_door\"\n\"model\" \"*2\"\n\"origin\" \"10 0 0\"\n\"angles\" \"0 90 0\"\n\"speed\" \"100\"\n\"wait\" \"4\"\n\"targetname\" \"door_01\"\n}\n"
     "{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n}\n"

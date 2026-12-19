@@ -55,10 +55,16 @@ enum class BSPEntityModelKind : std::uint32_t
 //What the game DLL does with an entity's angles. Rotation: its model is drawn rotated by them, as the engine's
 //R_GetEntityTransform does. MoveDirection: the entity's spawn function turns them into a movement direction and clears
 //them (SetMovedir, InitTrigger and CFuncPlat::Setup of the HLSDK, valve/dlls), so the entity is drawn unrotated.
+//Cleared: the spawn function clears them unused (CFuncWall::Spawn and CFuncIllusionary::Spawn), whatever the entity's
+//other keys, so the entity is drawn unrotated too. YawCleared: the spawn function keeps the yaw for itself and clears it
+//(CBreakable::Spawn: func_breakable, and func_pushable with SF_PUSH_BREAKABLE), so the entity is drawn turned by its
+//pitch and roll only.
 enum class BSPEntityAngleUsage : std::uint32_t
 {
     Rotation,
-    MoveDirection
+    MoveDirection,
+    Cleared,
+    YawCleared
 };
 
 struct BSPEntityInfo
@@ -82,6 +88,11 @@ struct BSPEntityInfo
 //Whether the class is a trigger_* class, whose HLSDK spawn calls CBaseTrigger::InitTrigger: it clears the entity's
 //angles into a movement direction and, without showtriggers, keeps the entity from being drawn.
 bool IsBSPTriggerClass(const std::string& classname);
+
+//The integer an entity's entvars field holds, as EntvarsKeyvalue reads a FIELD_INTEGER key with atoi in the 32-bit
+//engine: the value's leading integer prefix, saturated to the int range; 0 when the entity has no such key or the value
+//has no digits.
+std::int32_t ReadBSPEntityIntegerField(const BSPEntity& entity, const char* szField);
 
 //Interprets an entity of a file of modelCount models. origin and angles are parsed as the engine parses vectors
 //(three numbers, missing ones 0), and the "angle" key turned into angles as ED_ParseEntity does; the "pitch" key of

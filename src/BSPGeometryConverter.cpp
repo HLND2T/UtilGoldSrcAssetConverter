@@ -318,9 +318,9 @@ static constexpr double s_BrushWaterBottomMargin = 1;
 
 //The bottom of the bounds R_DrawBrushModel culls an entity showing model by, where the entity rests: a rotated one is
 //bounded by a cube around its origin, as large as the model's radius (the engine's RadiusFromBounds).
-static double GetBrushEntityBottom(const BSPRawModel& model, const BSPEntityInfo& info, std::uint32_t renderFlags)
+static double GetBrushEntityBottom(const BSPRawModel& model, const BSPEntityInfo& info)
 {
-    if (!IsEntityDrawnRotated(info, renderFlags))
+    if (!IsEntityDrawnRotated(info))
         return info.origin.z + model.mins.z - s_SubmodelBoundsSpread;
 
     const double mins[] = {model.mins.x - s_SubmodelBoundsSpread, model.mins.y - s_SubmodelBoundsSpread, model.mins.z - s_SubmodelBoundsSpread};
@@ -364,7 +364,7 @@ static BSPBrushWaterEntities FindBrushWaterEntities(const BSPConversionSource& s
 
         entities.bShown = true;
         bAllStatic      = bAllStatic && (renderFlags[entity] & BSPRenderFlagStaticProp) != 0;
-        floor           = std::min(floor, GetBrushEntityBottom(data, info, renderFlags[entity]) + s_BrushWaterBottomMargin);
+        floor           = std::min(floor, GetBrushEntityBottom(data, info) + s_BrushWaterBottomMargin);
     }
 
     if (entities.bShown && bAllStatic)
