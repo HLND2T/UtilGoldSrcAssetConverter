@@ -302,6 +302,16 @@ static bool HasDiagnostic(const ConversionResult& result, DiagnosticCode code)
     return std::any_of(result.warnings.begin(), result.warnings.end(), [code](const TestDiagnostic& diagnostic) { return diagnostic.code == code; });
 }
 
+//Whether a diagnostic of the code has a message containing the text.
+static bool HasDiagnosticSaying(const ConversionResult& result, DiagnosticCode code, const std::string& text)
+{
+    return std::any_of(result.warnings.begin(), result.warnings.end(), [&](const TestDiagnostic& diagnostic) {
+        const bool bCode = diagnostic.code == code;
+        const bool bText = diagnostic.message.find(text) != std::string::npos;
+        return bCode && bText;
+    });
+}
+
 //Face records of every primitive of a mesh, by face index, with the primitive they belong to.
 struct FaceLocation
 {
@@ -2300,75 +2310,117 @@ static const json& EntitySpotLight(const Document& document, std::uint32_t entit
     return light;
 }
 
-//light_spot entities become glTF spot lights (#2513): calibrated as point lights, aimed as qrad aims them, with qrad's
-//cone.
-static void TestSpotLights()
+//The spot cone in degrees, back from the radians glTF writes.
+constexpr double s_RadiansToDegrees = 180 / 3.14159265358979323846;
+
+//light_spot entities become glTF spot lights (#2513), calibrated as point lights, with qrad's cone. Spot lights follow
+//the point light options.
+static void TestSpotLightCones()
 {
-    constexpr double s_SpotPeak      = 255.0 * 60 / 255;
-    constexpr double s_DefaultCone   = 10;
-    constexpr double s_RightAngle    = 90;
-    constexpr double s_DegreesPerRad = 180 / 3.14159265358979323846;
+    constexpr double s_SpotPeak     = 255.0 * 60 / 255;
+    constexpr double s_DefaultCone  = 10;
+    constexpr double s_RightAngle   = 90;
+    constexpr double s_PowerOfTwo   = 32;
+    constexpr double s_DenormalCone = 1e-323;
 
     struct ConeCase
     {
         const char* fields;
         double      inner;
         double      outer;
-        bool        bWarning;
+        const char* szWarnedKey;
     };
     const ConeCase cones[] = {
-        {"\"_cone\" \"30\"\n\"_cone2\" \"60\"\n", 30, 60, false},
-        {"", s_DefaultCone, s_DefaultCone, false},
-        {"\"_cone\" \"0\"\n\"_cone2\" \"25\"\n", s_DefaultCone, 25, false},
-        {"\"_cone\" \"40\"\n\"_cone2\" \"20\"\n", 40, 40, false},
-        {"\"_cone\" \"30\"\n\"_cone2\" \"120\"\n", 30, s_RightAngle, true},
-        {"\"_cone\" \"bad\"\n\"_cone2\" \"-5\"\n", s_DefaultCone, s_DefaultCone, true}};
+        {"\"_cone\" \"30\"\n\"_cone2\" \"60\"\n", 30, 60, nullptr},
+        {"", s_DefaultCone, s_DefaultCone, nullptr},
+        {"\"_cone\" \"0\"\n\"_cone2\" \"25\"\n", s_DefaultCone, 25, nullptr},
+        {"\"_cone\" \"40\"\n\"_cone2\" \"20\"\n", 40, 40, nullptr},
+        {"\"_cone\" \"32\"\n", s_PowerOfTwo, s_PowerOfTwo, nullptr},
+        {"\"_cone\" \"90\"\n", s_RightAngle, s_RightAngle, nullptr},
+        {"\"_cone\" \"1e-323\"\n", s_DenormalCone, s_DenormalCone, nullptr},
+        {"\"_cone\" \"30\"\n\"_cone2\" \"120\"\n", 30, s_RightAngle, "spot light's cone is wider"},
+        {"\"_cone\" \"bad\"\n", s_DefaultCone, s_DefaultCone, "key \"_cone\""},
+        {"\"_cone\" \"   \"\n\"_cone2\" \"30\"\n", s_DefaultCone, 30, "key \"_cone\""},
+        {"\"_cone2\" \"-5\"\n", s_DefaultCone, s_DefaultCone, "key \"_cone2\""},
+        {"\"_cone2\" \"inf\"\n", s_DefaultCone, s_DefaultCone, "key \"_cone2\""}};
 
-    for (const auto& test : cones)
+    for (std::size_t test = 0; test < std::size(cones); ++test)
     {
+        const auto&   cone = cones[test];
         ConversionRun run;
-        const auto    document = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity(std::string("\"pitch\" \"-30\"\n\"angles\" \"0 315 0\"\n") + test.fields)), {}, run);
+        const auto    document = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity(std::string("\"pitch\" \"-30\"\n\"angles\" \"0 315 0\"\n") + cone.fields)), {}, run);
         int           node{};
         const auto&   light = EntitySpotLight(document, s_AppendedEntity, node);
-        const auto    inner = light["spot"].value("innerConeAngle", 0.0) * s_DegreesPerRad;
-        const auto    outer = light["spot"].value("outerConeAngle", 0.0) * s_DegreesPerRad;
-        Require(std::fabs(test.outer - outer) < s_UnitTolerance && std::fabs(test.inner - inner) < s_UnitTolerance, "the cone is qrad's, narrowed to the right angle glTF allows");
-        Require(static_cast<float>(inner) < static_cast<float>(outer), "the inner cone angle is below the outer one, also in float");
+        const auto    inner = light["spot"].value("innerConeAngle", 0.0);
+        const auto    outer = light["spot"].value("outerConeAngle", 0.0);
+        Require(std::fabs(cone.outer - outer * s_RadiansToDegrees) < s_UnitTolerance && std::fabs(cone.inner - inner * s_RadiansToDegrees) < s_UnitTolerance, "the cone is qrad's, narrowed to the right angle glTF allows");
+        Require(inner >= 0 && inner < outer && outer <= s_RightAngle / s_RadiansToDegrees, "the cone angles are in the order and range glTF requires");
+        Require(static_cast<float>(inner) < static_cast<float>(outer), "the cone angles are in order also read as floats");
         Require(IsNearIntensity(CalibratedPointLightIntensity(s_SpotPeak), light.value("intensity", 1.0)), "a spot light is calibrated as a point light");
         Require(Near(ExpectedSkyDirection(-30, 315), LightDirection(document, node), s_UnitTolerance), "the spot light shines along the sky vector of its light angles, cancelling the entity rotation");
-        Require(HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue) == test.bWarning, "malformed and too wide cones, and only those, are reported");
 
-        if (&test == &cones[0])
+        if (cone.szWarnedKey)
+            Require(HasDiagnosticSaying(run.result, DiagnosticCode::InvalidEntityValue, cone.szWarnedKey), "a malformed or too wide cone is reported by its key");
+        else
+            Require(!HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue), "a valid cone is not reported");
+
+        if (test == 0)
             WriteOutput("converter_spot_lights.glb", run.result.data);
     }
 
-    //qrad aims a spot light by "pitch" and "angle" before "angles", whatever their order; de_piranesi writes "angles" last.
+    BSPConversionOptions options;
+    options.pointLightIntensityScale = 0;
+    ConversionRun offRun;
+    const auto    off = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity("")), options, offRun);
+    Require(PointLightCount(off) == 0 && FindEntityNode(off, s_AppendedEntity) >= 0, "a point light multiplier of 0 omits spot lights too");
+}
+
+//qrad aims a spot light by "pitch" and "angle" before "angles", whatever their order; de_piranesi writes "angles" last.
+//Angle keys that are not finite are reported when the entity is read and read as 0 here.
+static void TestSpotLightAim()
+{
     struct AimCase
     {
         const char* fields;
         double      pitch;
         double      yaw;
+        bool        bWarning;
     };
     constexpr double s_StraightUp   = 90;
     constexpr double s_StraightDown = -90;
     const AimCase    aims[]         = {
-        {"\"angles\" \"-45 30 0\"\n", -45, 30},
-        {"\"angles\" \"-45 30 0\"\n\"pitch\" \"-60\"\n", -60, 30},
-        {"\"angle\" \"60\"\n\"angles\" \"-20 10 0\"\n", -20, 60},
-        {"\"angle\" \"-1\"\n", s_StraightUp, 0},
-        {"\"angle\" \"-2\"\n", s_StraightDown, 0},
-        {"\"angle\" \"-1\"\n\"pitch\" \"-30\"\n", s_StraightDown, 0}};
+        {"\"angles\" \"-45 30 0\"\n", -45, 30, false},
+        {"\"angles\" \"-45 30 0\"\n\"pitch\" \"-60\"\n", -60, 30, false},
+        {"\"angle\" \"60\"\n\"angles\" \"-20 10 0\"\n", -20, 60, false},
+        {"\"angle\" \"-1\"\n", s_StraightUp, 0, false},
+        {"\"angle\" \"-2\"\n", s_StraightDown, 0, false},
+        {"\"angle\" \"-1\"\n\"pitch\" \"-30\"\n", s_StraightDown, 0, false},
+        {"\"angle\" \"-1\"\n\"pitch\" \"270\"\n", s_StraightDown, 0, false},
+        {"\"angle\" \"-2\"\n\"pitch\" \"-270\"\n", s_StraightUp, 0, false},
+        {"\"pitch\" \"nan\"\n\"angles\" \"-30 315 0\"\n", -30, 315, true},
+        {"\"angle\" \"inf\"\n\"angles\" \"-20 10 0\"\n", -20, 10, true},
+        {"\"pitch\" \"1e100\"\n\"angles\" \"-45 30 0\"\n", -45, 30, true},
+        {"\"angles\" \"-45 nan 0\"\n", -45, 0, true}};
 
-    for (const auto& test : aims)
+    for (const auto& aim : aims)
     {
         ConversionRun run;
-        const auto    document = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity(test.fields)), {}, run);
+        const auto    document = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity(aim.fields)), {}, run);
         int           node{};
         EntitySpotLight(document, s_AppendedEntity, node);
-        Require(Near(ExpectedSkyDirection(test.pitch, test.yaw), LightDirection(document, node), s_UnitTolerance), "a spot light is aimed by qrad's rule for its keys");
+        Require(Near(ExpectedSkyDirection(aim.pitch, aim.yaw), LightDirection(document, node), s_UnitTolerance), "a spot light is aimed by qrad's rule for its keys, a key that is not finite read as 0");
+        Require(aim.bWarning == HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue), "angle keys that are not finite, and only those, are reported");
     }
+}
 
-    //qrad aims a spot light at the first entity its target names, whatever its angles.
+//qrad aims a spot light at the first entity its target names, whatever its angles, at the map's origin when that
+//entity has none. A target that names no entity, or one at the light's origin, is reported and the angles aim the light.
+static void TestSpotLightTargets()
+{
+    constexpr double s_LightX = -16;
+    constexpr double s_LightY = 32;
+    constexpr double s_LightZ = 96;
+
     const std::string target = "{\n\"classname\" \"info_target\"\n\"targetname\" \"aim\"\n\"origin\" \"-16 132 96\"\n}\n";
     ConversionRun     aimedRun;
     const auto        aimed = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity("\"pitch\" \"-30\"\n\"target\" \"aim\"\n") + target), {}, aimedRun);
@@ -2376,18 +2428,35 @@ static void TestSpotLights()
     EntitySpotLight(aimed, s_AppendedEntity, aimedNode);
     Require(Near(ExpectedSkyDirection(0, 90), LightDirection(aimed, aimedNode), s_UnitTolerance) && !HasDiagnostic(aimedRun.result, DiagnosticCode::InvalidEntityValue), "a spot light shines at its target");
 
-    ConversionRun missingRun;
-    const auto    missing = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity("\"pitch\" \"-30\"\n\"angle\" \"45\"\n\"target\" \"nowhere\"\n")), {}, missingRun);
-    int           missingNode{};
-    EntitySpotLight(missing, s_AppendedEntity, missingNode);
-    Require(Near(ExpectedSkyDirection(-30, 45), LightDirection(missing, missingNode), s_UnitTolerance) && HasDiagnostic(missingRun.result, DiagnosticCode::InvalidEntityValue), "a missing target is reported and the light angles aim the spot light");
+    const std::string unplaced = "{\n\"classname\" \"info_target\"\n\"targetname\" \"aim\"\n}\n";
+    ConversionRun     firstRun;
+    const auto        first = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity("\"target\" \"aim\"\n") + unplaced + target), {}, firstRun);
+    int               firstNode{};
+    EntitySpotLight(first, s_AppendedEntity, firstNode);
+    const double distance = std::sqrt(s_LightX * s_LightX + s_LightY * s_LightY + s_LightZ * s_LightZ);
+    const double pitch    = std::asin(-s_LightZ / distance) * s_RadiansToDegrees;
+    const double yaw      = std::atan2(-s_LightY, -s_LightX) * s_RadiansToDegrees;
+    Require(Near(ExpectedSkyDirection(pitch, yaw), LightDirection(first, firstNode), s_UnitTolerance) && !HasDiagnostic(firstRun.result, DiagnosticCode::InvalidEntityValue), "a spot light shines at the first entity its target names, at the map's origin without one of its own");
 
-    //Spot lights follow the point light options.
-    BSPConversionOptions options;
-    options.pointLightIntensityScale = 0;
-    ConversionRun offRun;
-    const auto    off = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity("")), options, offRun);
-    Require(PointLightCount(off) == 0 && FindEntityNode(off, s_AppendedEntity) >= 0, "a point light multiplier of 0 omits spot lights too");
+    struct MisaimCase
+    {
+        const char* fields;
+        const char* entities;
+        const char* szReason;
+    };
+    const MisaimCase misaims[] = {
+        {"\"target\" \"nowhere\"\n", "", "names no entity"},
+        {"\"target\" \"here\"\n", "{\n\"classname\" \"info_target\"\n\"targetname\" \"here\"\n\"origin\" \"-16 32 96\"\n}\n", "at the light's origin"}};
+
+    for (const auto& misaim : misaims)
+    {
+        ConversionRun run;
+        const auto    document = ConvertAndParse(MakeBSPWithEntities(MakeSpotLightEntity(std::string("\"pitch\" \"-30\"\n\"angle\" \"45\"\n") + misaim.fields) + misaim.entities), {}, run);
+        int           node{};
+        EntitySpotLight(document, s_AppendedEntity, node);
+        Require(Near(ExpectedSkyDirection(-30, 45), LightDirection(document, node), s_UnitTolerance), "the light angles aim a spot light whose target cannot");
+        Require(HasDiagnosticSaying(run.result, DiagnosticCode::InvalidEntityValue, misaim.szReason), "a target that cannot aim the spot light is reported with the reason");
+    }
 }
 
 //16.8 Special surfaces keep their GoldSrc semantics; textures come from the resolver, WADs or the BSP itself.
@@ -3835,15 +3904,6 @@ static std::vector<std::uint8_t> MakeBSPWithWorldPool(std::int32_t poolContents 
     return AssembleTestBSP(lumps);
 }
 
-//Whether a diagnostic of the code has a message containing the text.
-static bool HasDiagnosticSaying(const ConversionResult& result, DiagnosticCode code, const std::string& text)
-{
-    return std::any_of(result.warnings.begin(), result.warnings.end(), [&](const TestDiagnostic& diagnostic) {
-        const bool bCode = diagnostic.code == code;
-        const bool bText = diagnostic.message.find(text) != std::string::npos;
-        return bCode && bText;
-    });
-}
 
 //The skin of brush water, and the model the appended static water shows.
 constexpr char          s_WaterSkin[]      = "-3";
@@ -4286,7 +4346,9 @@ int main(int argc, char** argv)
     TestPointLightStyles();
     TestPointLightIntensityScale();
     TestEnvironmentLight();
-    TestSpotLights();
+    TestSpotLightCones();
+    TestSpotLightAim();
+    TestSpotLightTargets();
     TestEnvironmentLightAngularSize();
     TestTransforms();
     TestNegligibleEntityRotation();

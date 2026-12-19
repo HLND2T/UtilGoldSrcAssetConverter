@@ -101,7 +101,7 @@ static std::vector<BSPLightEnclosureCandidate> MakeLightEnclosureCandidates(cons
     return candidates;
 }
 
-//The origins of the lights, the entities of point lights, in the map's coordinates.
+//The origins of the lights, the entities of point and spot lights, in the map's coordinates.
 static std::vector<BSPLightOrigin> MakeLightOrigins(const BSPConversionSource& source, const std::vector<std::uint32_t>& lights)
 {
     std::vector<BSPLightOrigin> origins;
@@ -136,7 +136,7 @@ static void ReportLightEnclosure(const BSPConversionSource& source, const BSPLig
     bool bLatin1{};
 
     const auto message = "entity " + std::to_string(enclosure.entity) + " (" + MakeJSONString(source.entityInfos[enclosure.entity].classname, bLatin1) + ", model *" + std::to_string(enclosure.model) +
-        ") holds the point lights of " + MakeEntityList(enclosure.lights) + ": its model shadows no light";
+        ") holds the point and spot lights of " + MakeEntityList(enclosure.lights) + ": its model shadows no light";
 
     diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::PointLightEnclosed, message);
 }
@@ -160,7 +160,7 @@ static void AddPointLightHolders(const BSPConversionSource& source, const std::v
     }
     else
     {
-        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::PointLightEnclosed, "the map's hull 0 cannot be read: no brush entity is checked for the point lights it holds");
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::PointLightEnclosed, "the map's hull 0 cannot be read: no brush entity is checked for the point and spot lights it holds");
     }
 }
 

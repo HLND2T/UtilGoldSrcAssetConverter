@@ -15,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -68,7 +69,9 @@ constexpr float s_LightPitchDown = -90;
 
 //Largest component difference of two light_environment directions still taken as the same direction.
 constexpr double s_EnvironmentLightDirectionTolerance = 1e-6;
-constexpr double s_DegreesToRadians                   = 3.14159265358979323846 / 180.0;
+constexpr double s_Pi                                 = 3.14159265358979323846;
+constexpr double s_DegreesToRadians                   = s_Pi / 180.0;
+constexpr double s_RadiansToDegrees                   = 180.0 / s_Pi;
 
 //x, y, z, w of a glTF node rotation.
 constexpr std::size_t s_QuaternionComponents = 4;
@@ -1231,7 +1234,7 @@ static bool ParseLightValue(const BSPEntity& entity, tinygltf::Light& light)
     return true;
 }
 
-///Whether the entity is a light entity AddLocalLights exports as a point light: of class "light", without a brush model.
+//Whether the entity is a light entity AddLocalLights exports as a point light: of class "light", without a brush model.
 static bool IsPointLightEntity(const BSPEntityInfo& info)
 {
     return info.classname == "light" && info.modelKind != BSPEntityModelKind::Inline;
@@ -1303,20 +1306,28 @@ static Quaternion MakeLightAimRotation(const tinygltf::Node& entityNode, const G
     return NormalizeRotation(MultiplyQuaternions(InvertRotation(entityRotation), MultiplyQuaternions(aim, lightAxisToForward)));
 }
 
-//Whether other is an entity a light_spot's target names that qrad can aim it at: of the targetname, with an origin.
-static bool IsSpotLightTarget(const BSPConversionSource& source, std::size_t other, const std::string& target)
+//The first entity, in lump order, whose "targetname" is name: the entity a light_spot's "target" aims it at in qrad.
+static std::optional<std::size_t> FindFirstEntityNamed(const BSPConversionSource& source, const std::string& name)
 {
-    const auto* pName = source.entities[other].FindValue("targetname");
+    for (std::size_t other = 0; other < source.entities.size(); ++other)
+    {
+        const auto* pName = source.entities[other].FindValue("targetname");
 
-    return pName && *pName == target && source.entityInfos[other].bHasOrigin;
+        if (pName && *pName == name)
+            return other;
+    }
+
+    return std::nullopt;
 }
 
-//The value of a key as atof reads it: 0 when missing or not a number.
-static double ReadEntityFloat(const BSPEntity& entity, const char* szKey)
+//The value of an angle key as the game reads it: 0 when missing, not a number or not finite (InterpretBSPEntity warns
+//of a value that is not finite).
+static float ReadEntityAngle(const BSPEntity& entity, const char* szKey)
 {
     const auto* pValue = entity.FindValue(szKey);
+    const auto  value  = pValue ? static_cast<float>(std::atof(pValue->c_str())) : 0.0f;
 
-    return pValue ? std::atof(pValue->c_str()) : 0;
+    return std::isfinite(value) ? value : 0.0f;
 }
 
 /*
@@ -1332,67 +1343,75 @@ static GoldSrcRender::Vector3 GetQRADSpotLightAngles(const BSPEntity& entity)
     if (const auto* pAngles = entity.FindValue("angles"))
         ParseBSPEntityVector(*pAngles, angles);
 
-    const auto angle    = ReadEntityFloat(entity, "angle");
-    const auto pitchKey = ReadEntityFloat(entity, "pitch");
-    const auto pitch    = pitchKey != 0 ? pitchKey : static_cast<double>(angles.x);
-    const bool bUp      = angle == s_QRADAngleUp;
-    const bool bDown    = angle == s_QRADAngleDown;
+    const auto angle        = ReadEntityAngle(entity, "angle");
+    const auto keyPitch     = ReadEntityAngle(entity, "pitch");
+    const auto pitchDegrees = keyPitch != 0 ? keyPitch : angles.x;
+    const bool bUp          = angle == s_QRADAngleUp;
+    const bool bDown        = angle == s_QRADAngleDown;
 
     if (bUp || bDown)
     {
-        const bool bUpward = pitch != 0 ? pitch > 0 : bUp;
+        const auto pitchSine = std::sin(pitchDegrees * s_DegreesToRadians);
+        const bool bPitched  = pitchSine != 0;
+        const bool bPointsUp = bPitched ? pitchSine > 0 : bUp;
 
-        return {bUpward ? s_LightPitchUp : s_LightPitchDown, 0, 0};
+        return {bPointsUp ? s_LightPitchUp : s_LightPitchDown, 0, 0};
     }
 
-    const auto yaw = angle != 0 ? angle : static_cast<double>(angles.y);
+    const auto yawDegrees = angle != 0 ? angle : angles.y;
 
-    return {static_cast<float>(pitch), static_cast<float>(yaw), 0};
+    return {pitchDegrees, yawDegrees, 0};
 }
 
-//The light angles that aim a light_spot: qrad aims a spot light whose "target" names an entity at the origin of the
-//first entity of that targetname, else by GetQRADSpotLightAngles. A target that names no entity with an origin, or one
-//at the light's own origin, is warned and GetQRADSpotLightAngles aims the light.
+//The light angles that aim a light from its origin toward target, which must be away from it.
+static GoldSrcRender::Vector3 GetLightAnglesToward(const GoldSrcRender::Vector3& origin, const GoldSrcRender::Vector3& target)
+{
+    const double dx       = static_cast<double>(target.x) - origin.x;
+    const double dy       = static_cast<double>(target.y) - origin.y;
+    const double dz       = static_cast<double>(target.z) - origin.z;
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+    return {static_cast<float>(std::asin(dz / distance) * s_RadiansToDegrees), static_cast<float>(std::atan2(dy, dx) * s_RadiansToDegrees), 0};
+}
+
+/*
+    The light angles that aim a light_spot: qrad aims a spot light whose "target" names an entity at the origin of the
+    first entity of that targetname, read as the map's origin when it has none, else by GetQRADSpotLightAngles. A
+    target that names no entity, or one at the light's own origin, is warned and GetQRADSpotLightAngles aims the light.
+*/
 static GoldSrcRender::Vector3 GetSpotLightAngles(const BSPConversionSource& source, std::size_t entity, CConversionDiagnostics& diagnostics)
 {
-    const auto& info    = source.entityInfos[entity];
     const auto* pTarget = source.entities[entity].FindValue("target");
 
     if (!pTarget || pTarget->empty())
         return GetQRADSpotLightAngles(source.entities[entity]);
 
-    for (std::size_t other = 0; other < source.entities.size(); ++other)
+    const auto& origin = source.entityInfos[entity].origin;
+    const auto  target = FindFirstEntityNamed(source, *pTarget);
+    const auto  label  = "entity " + std::to_string(entity) + ": key \"target\" ";
+
+    if (!target)
     {
-        if (!IsSpotLightTarget(source, other, *pTarget))
-            continue;
-
-        const auto&  target   = source.entityInfos[other].origin;
-        const double dx       = static_cast<double>(target.x) - info.origin.x;
-        const double dy       = static_cast<double>(target.y) - info.origin.y;
-        const double dz       = static_cast<double>(target.z) - info.origin.z;
-        const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-
-        if (distance > 0)
-        {
-            const auto pitch = std::asin(dz / distance) / s_DegreesToRadians;
-            const auto yaw   = std::atan2(dy, dx) / s_DegreesToRadians;
-
-            return {static_cast<float>(pitch), static_cast<float>(yaw), 0};
-        }
-
-        break;
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, label + "names no entity; the spot light is aimed by its angles");
+        return GetQRADSpotLightAngles(source.entities[entity]);
     }
 
-    diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, "entity " + std::to_string(entity) + ": key \"target\" names no entity with an origin away from the light; the spot light is aimed by its angles");
+    const auto& targetOrigin = source.entityInfos[*target].origin;
+    const bool  bAtLight     = targetOrigin.x == origin.x && targetOrigin.y == origin.y && targetOrigin.z == origin.z;
+
+    if (!bAtLight)
+        return GetLightAnglesToward(origin, targetOrigin);
+
+    diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, label + "names an entity at the light's origin; the spot light is aimed by its angles");
 
     return GetQRADSpotLightAngles(source.entities[entity]);
 }
 
-//The half angles of a spot light's cone, in degrees.
+//The half angles of a spot light's cone, in radians, as glTF writes them.
 struct SpotLightCone
 {
-    double innerDegrees{};
-    double outerDegrees{};
+    double innerRadians{};
+    double outerRadians{};
 };
 
 //The degrees of a cone key of a light_spot, 0 when missing as qrad reads it. A value that is not one finite
@@ -1406,12 +1425,13 @@ static double ReadSpotConeKey(const BSPEntity& entity, std::size_t entityIndex, 
 
     const char* pText = pValue->c_str();
     char*       pEnd{};
-    const auto  value = std::strtod(pText, &pEnd);
+    const auto  value   = std::strtod(pText, &pEnd);
+    const bool  bNumber = pEnd != pText;
 
     while (std::isspace(static_cast<unsigned char>(*pEnd)))
         ++pEnd;
 
-    const bool bValid = pEnd != pText && !*pEnd && std::isfinite(value) && value >= 0;
+    const bool bValid = bNumber && !*pEnd && std::isfinite(value) && value >= 0;
 
     if (!bValid)
         diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, "entity " + std::to_string(entityIndex) + ": key \"" + szKey + "\" must be a finite nonnegative number of degrees; it is read as missing");
@@ -1424,26 +1444,28 @@ static double ReadSpotConeKey(const BSPEntity& entity, std::size_t entityIndex, 
     (s_DefaultSpotConeDegrees when missing or 0), fading to dark at "_cone2" degrees, linearly in the cosine of the
     angle; without a fade when "_cone2" is missing, 0 or not wider. glTF fades between innerConeAngle and
     outerConeAngle, which must be in order and at most a right angle: a cone without a fade has an inner angle just
-    below its outer one, and a wider cone is narrowed to a right angle with a warning.
+    below its outer one, and a wider cone is narrowed to a right angle with a warning. The order holds for the radians
+    written, also read as floats: the outer angle is at least the smallest positive float, and the inner one below the
+    float nearest the outer one.
 */
 static SpotLightCone ReadSpotLightCone(const BSPEntity& entity, std::size_t entityIndex, CConversionDiagnostics& diagnostics)
 {
     const auto cone  = ReadSpotConeKey(entity, entityIndex, "_cone", diagnostics);
     const auto cone2 = ReadSpotConeKey(entity, entityIndex, "_cone2", diagnostics);
 
-    SpotLightCone result;
-    result.innerDegrees = cone != 0 ? cone : s_DefaultSpotConeDegrees;
-    result.outerDegrees = std::max(cone2, result.innerDegrees);
+    const auto innerDegrees = cone != 0 ? cone : s_DefaultSpotConeDegrees;
+    auto       outerDegrees = std::max(cone2, innerDegrees);
 
-    if (result.outerDegrees > s_MaxSpotConeDegrees)
+    if (outerDegrees > s_MaxSpotConeDegrees)
     {
         diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, "entity " + std::to_string(entityIndex) + ": the spot light's cone is wider than the right angle glTF allows and is narrowed to it");
-        result.outerDegrees = s_MaxSpotConeDegrees;
+        outerDegrees = s_MaxSpotConeDegrees;
     }
 
-    //Below the outer angle in float, so that a renderer reading the angles as floats still finds them in order.
-    const auto maxInnerDegrees = static_cast<double>(std::nextafter(static_cast<float>(result.outerDegrees), 0.0f));
-    result.innerDegrees        = std::min(result.innerDegrees, maxInnerDegrees);
+    SpotLightCone result;
+    result.outerRadians        = std::max(outerDegrees * s_DegreesToRadians, static_cast<double>(std::numeric_limits<float>::denorm_min()));
+    const auto maxInnerRadians = std::nextafter(static_cast<float>(result.outerRadians), 0.0f);
+    result.innerRadians        = std::min(innerDegrees * s_DegreesToRadians, static_cast<double>(maxInnerRadians));
 
     return result;
 }
@@ -1456,7 +1478,8 @@ Only preserved point entities of class "light" and "light_spot" gain a child wit
 original node and metadata stay intact. The child's extras name the entity's lightstyle, which a renderer scales the
 light by as GoldSrc scales the lightmap layer of the style (switched and animated lights), and its targetname. The
 intensity is calibrated against the sun as qrad weighs the two (see s_QRADPointLightPeakDivisor), times the request's
-multiplier; qrad weighs a spot light as a point light within its cone. Compensate intensity for the root scale
+multiplier; a spot light is calibrated as a point light, which matches qrad's spot light on its axis (qrad also
+dims it by the cosine of the angle off its axis, which glTF's spot cone does not). Compensate intensity for the root scale
 explicitly: KHR_lights_punctual does not scale light intensity with node transforms. A point light's child has the
 identity transform; a spot light's child is turned to shine along the entity's aim (see GetSpotLightAngles), with the
 cone of ReadSpotLightCone. All validation finishes before any output is sent to the caller; a malformed entity is
@@ -1499,7 +1522,7 @@ static bool AddLocalLights(const BSPConversionSource& source, const BSPSceneNode
 
         if (!std::isfinite(light.intensity) || light.intensity > std::numeric_limits<float>::max())
         {
-            error = "entity " + std::to_string(entity) + ": the scaled point light intensity is too large for a float";
+            error = "entity " + std::to_string(entity) + ": the scaled " + std::string(bSpot ? "spot" : "point") + " light intensity is too large for a float";
             return false;
         }
 
@@ -1511,8 +1534,8 @@ static bool AddLocalLights(const BSPConversionSource& source, const BSPSceneNode
             const auto rotation       = MakeLightAimRotation(gltf.nodes[index], GetSpotLightAngles(source, entity, diagnostics));
             light.name                = gltf.nodes[index].name + "_SpotLight";
             light.type                = "spot";
-            light.spot.innerConeAngle = cone.innerDegrees * s_DegreesToRadians;
-            light.spot.outerConeAngle = cone.outerDegrees * s_DegreesToRadians;
+            light.spot.innerConeAngle = cone.innerRadians;
+            light.spot.outerConeAngle = cone.outerRadians;
 
             if (!IsNegligibleRotation(rotation))
                 child.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};

@@ -185,12 +185,23 @@ bool ParseBSPEntityVector(const std::string& text, GoldSrcRender::Vector3& vecto
         pText = pEnd;
     }
 
+    bool bFinite = true;
+
+    for (auto& value : values)
+    {
+        if (!std::isfinite(value))
+        {
+            value   = 0;
+            bFinite = false;
+        }
+    }
+
     vector = {values[0], values[1], values[2]};
 
     while (*pText && std::isspace(static_cast<unsigned char>(*pText)))
         ++pText;
 
-    return !*pText && std::isfinite(vector.x) && std::isfinite(vector.y) && std::isfinite(vector.z);
+    return !*pText && bFinite;
 }
 
 static bool ParseInlineModelIndex(const std::string& model, std::uint32_t& index)

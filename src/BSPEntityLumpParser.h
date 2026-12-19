@@ -85,8 +85,8 @@ bool IsBSPTriggerClass(const std::string& classname);
 //numbers are appended to invalidValues as "key" names.
 BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCount, std::vector<std::string>& invalidValues);
 
-//Up to three numbers, as sscanf("%f %f %f") reads a vector: those missing are 0. False when the text holds anything
-//that is not a number.
+//Up to three numbers, as sscanf("%f %f %f") reads a vector: those missing are 0, and so are those that are not finite
+//as floats. False when the text holds anything that is not a number, or a number that is not finite.
 bool ParseBSPEntityVector(const std::string& text, GoldSrcRender::Vector3& vector);
 } // namespace GoldSrcAssetConverter
 

@@ -230,26 +230,29 @@ as the light compilers had it.
 
 Every preserved point entity whose classname is exactly `light_spot` gains a `<entity-node-name>_SpotLight` child with
 `KHR_lights_punctual` type `spot`. The entity node and the child's extras are as for point lights, and so are its
-color and intensity: `qrad` weighs a spot light as a point light inside its cone. `pointLightIntensityScale` scales
+color and intensity, which match `qrad`'s spot light on its axis; `qrad` also dims a spot light by the cosine of the
+angle off its axis, even inside its cone, which glTF's spot cone does not. `pointLightIntensityScale` scales
 spot lights too, and 0 leaves them out. Spot lights count as point lights for the brush entities that hold lights
 (`enclosedLights`, see "Brush entities that hold point lights").
 
 The cone is `qrad`'s: full brightness within `_cone` degrees of the axis (10 when missing or 0), fading to dark at
 `_cone2` degrees, linearly in the cosine of the angle, and no fade when `_cone2` is missing, 0 or not wider.
 `innerConeAngle` and `outerConeAngle` are those half angles in radians. glTF requires the inner angle below the outer
-one and the outer one at most a right angle: a cone without a fade has an inner angle just below its outer one (in
-float as well), and a wider cone is narrowed to a right angle with an `InvalidEntityValue` warning. A cone key that is
-not one finite nonnegative number is warned and read as missing. glTF renderers fade between the two angles as they
+one and the outer one at most a right angle: a cone without a fade has an inner angle just below its outer one, in the
+radians written and in those radians read as floats (the outer angle is at least the smallest positive float), and a
+wider cone is narrowed to a right angle with an `InvalidEntityValue` warning. A cone key that is not one finite
+nonnegative number, blank included, is warned and read as missing. glTF renderers fade between the two angles as they
 choose; the KHR_lights_punctual sample implementation squares `qrad`'s linear fade.
 
-The child is turned to shine where `qrad` aims the light when it bakes the lightmaps. A `target` naming an entity with
-an origin aims it at the origin of the first entity of that `targetname`; a `target` that names none, or one at the
-light's origin, is warned and ignored. Otherwise the yaw is `angle`'s, or `angles`'s when `angle` is 0 or missing, and
+The child is turned to shine where `qrad` aims the light when it bakes the lightmaps. A `target` aims it at the origin
+of the first entity of that `targetname`, the map's origin when that entity has none; a `target` that names no entity,
+or one at the light's origin, is warned and ignored. Otherwise the yaw is `angle`'s, or `angles`'s when `angle` is 0 or missing, and
 the pitch is `pitch`'s, or `angles`'s when `pitch` is 0 or missing, in any key order: unlike the game's light angles
 of the environment light, a later `angles` key does not reset `pitch` (de_piranesi writes `pitch -30` before
 `angles 0 315 0`, a light that points down). The light shines along `(cos p cos y, cos p sin y, sin p)` as the
-environment light does. `angle` -1 and -2 aim it straight up and down; a nonzero pitch then turns it up or down by its
-sign, since `qrad` keeps only the sign of its sine. `qrad` also makes a `light` with a `target` a spot light; the
+environment light does. `angle` -1 and -2 aim it straight up and down; a pitch then turns it up or down by the sign of
+its sine (a pitch of 270 points down), since `qrad` keeps only that sign. An angle key that is not finite as a float is
+warned when the entity is read and read as 0. `qrad` also makes a `light` with a `target` a spot light; the
 converter exports such a light as a point light.
 
 ## Environment light
