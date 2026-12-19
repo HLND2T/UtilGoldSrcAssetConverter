@@ -49,6 +49,10 @@ constexpr double s_QRADPointLightPeakDivisor = 10;
 //lights are calibrated against, whatever sun a request converts.
 static const double s_PointLightLuxPerLightmapUnit = BSPConversionOptions{}.environmentLightIntensityScale;
 
+//The point light multiplier texture lights follow when a request leaves point lights out (a multiplier of 0): the
+//default one, of the units at the default sun.
+static const double s_DefaultPointLightIntensityScale = BSPConversionOptions{}.pointLightIntensityScale;
+
 //glTF directional and spot lights shine along their local -z; this rotation about y turns -z into +x, the forward axis
 //that GoldSrc angles rotate.
 constexpr double s_LightAxisToForwardRotationY = -90.0;
@@ -305,6 +309,17 @@ static nlohmann::json MakeRenderManifest(const BSPConversionOptions& options, co
     return manifest;
 }
 
+//The multiplier of normalized RAD texture light intensity: emissiveScale relative to the point light multiplier, so
+//that texture lights keep their ratio to point lights in the units the request gives point lights. A point light
+//multiplier of 0, which only leaves point lights out, counts as s_DefaultPointLightIntensityScale.
+static double GetTextureLightScale(const BSPConversionOptions& options)
+{
+    const bool   bPointLightsScaled = options.pointLightIntensityScale != 0;
+    const double pointLightScale    = bPointLightsScaled ? options.pointLightIntensityScale : s_DefaultPointLightIntensityScale;
+
+    return options.emissiveScale * pointLightScale;
+}
+
 static bool ValidateOptions(const BSPConversionOptions& options, std::string& error)
 {
     if (options.format != OutputFormat::GLB && options.format != OutputFormat::GLTF)
@@ -422,9 +437,9 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
     {
         for (std::size_t i = 0; i < table.lightCount; ++i)
         {
-            if (table.pLights[i].intensity / s_RADNormalization * options.emissiveScale > std::numeric_limits<float>::max())
+            if (table.pLights[i].intensity / s_RADNormalization * GetTextureLightScale(options) > std::numeric_limits<float>::max())
             {
-                error = "the emissive scale is too large for float texture light strengths";
+                error = "the emissive scale times the point light intensity scale is too large for float texture light strengths";
                 return false;
             }
         }
@@ -635,11 +650,12 @@ static const BSPTextureLightDefinition* FindTextureLight(const std::string& rawN
 }
 
 //RAD colors are linear radiosity coefficients. Normalize RGB and intensity separately by 255; the resulting
-//emission is texture * (RGB / 255) * (intensity / 255) * emissiveScale. This is not an HLRAD unit match.
-//Use glTF HDR emission on a PBR surface so path tracers can light nearby geometry; never mark emitters as unlit.
-static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& miptex, float emissiveScale)
+//emission is texture * (RGB / 255) * (intensity / 255) * textureLightScale (see GetTextureLightScale). This is not an
+//HLRAD unit match. Use glTF HDR emission on a PBR surface so path tracers can light nearby geometry; never mark
+//emitters as unlit.
+static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& miptex, double textureLightScale)
 {
-    const auto* pLight = emissiveScale != 0 ? FindTextureLight(miptex.rawName) : nullptr;
+    const auto* pLight = textureLightScale != 0 ? FindTextureLight(miptex.rawName) : nullptr;
 
     if (pLight)
     {
@@ -650,7 +666,7 @@ static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& mi
         for (const auto color : pLight->color)
             material.emissiveFactor.push_back(color / s_RADNormalization);
 
-        SetEmissiveStrength(material, pLight->intensity / s_RADNormalization * emissiveScale);
+        SetEmissiveStrength(material, pLight->intensity / s_RADNormalization * textureLightScale);
     }
 }
 
@@ -791,7 +807,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             }
 
             if (key.kind == BSPGeometryKind::Surface)
-                AddTextureLight(material, source.reader.GetMiptexes()[slot], source.pRequest->options.emissiveScale);
+                AddTextureLight(material, source.reader.GetMiptexes()[slot], GetTextureLightScale(source.pRequest->options));
 
             bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
         }

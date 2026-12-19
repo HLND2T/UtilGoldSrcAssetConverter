@@ -154,10 +154,10 @@ values inherit the renderer's global cutoff; invalid values warn and keep the li
 illuminance-equivalent threshold is a Forward+ range policy, not a photopic measurement or standard glTF `range`.
 Other renderers may ignore it. No automatic radius is baked into the standard light definition.
 
-`pointLightIntensityScale` multiplies that calibrated intensity and defaults to 1, independently of texture
-`emissiveScale`. It must be finite and
+`pointLightIntensityScale` multiplies that calibrated intensity and defaults to 1; texture lights follow it (see
+`emissiveScale` in "Materials and textures"). It must be finite and
 nonnegative. Set it to 0 to omit generated lights while keeping original entities; this also skips `_light`
-parsing. Invalid parameters or final intensities exceeding float range fail with `InvalidRequest` before any output
+parsing, and texture lights then take the default point light multiplier 1. Invalid parameters or final intensities exceeding float range fail with `InvalidRequest` before any output
 is published. Malformed entity values instead produce an `InvalidEntityValue` warning and omit only that light.
 
 The light child's `extras.goldsrc` carries `lightStyle`, the entity's `style` key read with `atoi` as HLSDK's
@@ -176,7 +176,9 @@ listed in `extensionsUsed` only when lights exist, and is not required. This is 
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
 `UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 35 and the
 extras schema is 8. ConverterVersion 35 exports `light_spot` entities as spot lights (see "Entity spot lights") and
-adds the Counter-Strike texture lights (see "Materials and textures"); earlier versions left both out. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
+adds the Counter-Strike texture lights (see "Materials and textures"); earlier versions left both out. ConverterVersion
+36 (`UtilGoldSrcAssetConverterAPI_018`) makes `emissiveScale` relative to `pointLightIntensityScale` and raises its
+default from 4 to 8 (see "Materials and textures"), so that texture lights follow the point lights' units. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
 leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
@@ -384,9 +386,11 @@ The converter embeds the Half-Life texture light definitions from Sven Co-op SDK
 `mapping/compilers/hl_lights.rad` ("lights.rad for hl.wad", by Hezus). Ordinary surfaces whose **stored** miptex name
 matches an entry, ignoring case, reuse their base texture and `TEXCOORD_0` as `emissiveTexture`. Stored names retain
 `~`, before the engine blanks the third character. RGB is divided by 255 for `emissiveFactor`, and
-`KHR_materials_emissive_strength.emissiveStrength` is `intensity / 255 * options.emissiveScale`. The multiplier
-defaults to **4** (reference intensity 2000 gives about 31.373), after testing the c1a0 interior in Cycles with AgX
-and exposure 0. These are linear multipliers of the sRGB-decoded texture. They remain PBR surfaces and can illuminate nearby
+`KHR_materials_emissive_strength.emissiveStrength` is `intensity / 255 * options.emissiveScale *
+options.pointLightIntensityScale`, a point light multiplier of 0 counting as 1. `emissiveScale` defaults to **8**
+(reference intensity 2000 gives about 62.745 at the default point light multiplier): at 8 times the point light
+multiplier, de_piranesi's lamps light the walls around them in RTXPT as in Legacy (HLND2T/HLND2T-DiligentGraphics#2513),
+and c1a0, converted with 8 at point light multiplier 1, keeps the same ratio. These are linear multipliers of the sRGB-decoded texture. They remain PBR surfaces and can illuminate nearby
 geometry in path tracers such as Cycles. Unlisted and unresolved textures have no emission; sky and water are not
 texture lights. This table needs no SDK installation and does not read external `.rad` files or map-specific overrides.
 
@@ -395,9 +399,12 @@ ConverterVersion 35 adds a second built-in table, looked up after the Half-Life 
 sign and poster lights, HLND2T/HLND2T-DiligentGraphics#2513): its color is that of the lightmaps its own faces
 received, 247 255 156, and its intensity 2000, as the Half-Life entries.
 
-`BSPConversionOptions::emissiveScale` is a finite nonnegative float. Set it to 1 for the initial normalized RAD
-intensity, or 0 to omit texture emission entirely while retaining the PBR material and alpha clipping. Negative,
-nonfinite and overflowing values fail with `InvalidRequest`; final emission strengths must fit in a float. The
+`BSPConversionOptions::emissiveScale` is a finite nonnegative float, relative to `pointLightIntensityScale` since
+ConverterVersion 36: a map whose point lights are calibrated in physical units, thousands of times the default,
+keeps its texture lights in proportion without a separate emissive multiplier. Set it to 1 for the normalized RAD
+intensity in the point lights' units, or 0 to omit texture emission entirely while retaining the PBR material and alpha clipping. Negative,
+nonfinite and overflowing values fail with `InvalidRequest`; final emission strengths, after the point light
+multiplier, must fit in a float. The
 multiplier is included in the cache key and changes neither base colors nor baked lightmap data. ConverterVersion
 is 13. The public interface is `UtilGoldSrcAssetConverterAPI_007` because the options/request layout changed;
 callers must rebuild against the new header. `extras.goldsrc` is schema version 2.
@@ -765,12 +772,14 @@ GoldSrcAssetConverterCLI <map> [-basedir <directory> [-game <mod>] [-addons] [-n
                          [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
 ```
 
-`--emissive-scale` overrides the default texture emission multiplier of 4; for example,
-`GoldSrcAssetConverterCLI c1a0 -basedir <game-directory> --emissive-scale 8 -o <output-directory>`.
+`--emissive-scale` overrides the default texture emission multiplier of 8, relative to
+`--point-light-intensity-scale`; for example,
+`GoldSrcAssetConverterCLI c1a0 -basedir <game-directory> --emissive-scale 4 -o <output-directory>`.
 Use `--emissive-scale 0` to disable texture emission. Invalid numeric strings are rejected rather than parsed as 0.
 
 `--point-light-intensity-scale` independently multiplies the calibrated entity point lights (default 1). Use 0 to retain the original
-entity nodes without generating lights; it does not change texture emission. For example,
+entity nodes without generating lights; texture emission then takes the default multiplier 1. Other values scale
+texture emission alike. For example,
 `GoldSrcAssetConverterCLI c1a0 -basedir <game-directory> --point-light-intensity-scale 4 -o <output-directory>`.
 
 `--environment-light-intensity-scale` sets the lux per `_light` brightness unit of the `light_environment` sun

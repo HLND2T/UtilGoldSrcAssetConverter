@@ -217,6 +217,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_014", nullptr), "the statistics without water volume counts are refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_015", nullptr), "the request layout without the baseline exposure is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_016", nullptr), "the request layout without the auto exposure is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_017", nullptr), "the absolute emissive multiplier is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");

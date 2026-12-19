@@ -96,9 +96,12 @@ struct BSPConversionOptions
     //Uniform scale applied by the root node, in glTF units per GoldSrc unit; finite and above 0.
     float scaleFactor{1.0f};
 
-    //Multiplier of normalized RAD texture light intensity; finite and nonnegative. 0 disables texture emission.
-    //The resulting emissive strengths must fit in a float. This does not affect base colors or lightmap metadata.
-    float emissiveScale{4.0f};
+    //Multiplier of normalized RAD texture light intensity relative to pointLightIntensityScale, so that texture lights
+    //follow the point lights' units: the emissive strength is RAD intensity / 255 * emissiveScale *
+    //pointLightIntensityScale, a pointLightIntensityScale of 0 counting as 1. Finite and nonnegative; 0 disables texture
+    //emission. The resulting emissive strengths must fit in a float. This does not affect base colors or lightmap
+    //metadata.
+    float emissiveScale{8.0f};
 
     //Multiplier for constant point lights generated as children of preserved "light" entities, whose intensity in
     //candela is 0.02 * P^3 for the peak channel P of "_light": GoldSrc's light compiler weighs point lights by the cube
@@ -636,6 +639,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_017"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_018"
 
 #endif
