@@ -169,12 +169,14 @@ which the game switches (`a` off, `m` normal) and animates; a renderer scales th
 animated lights follow the game, and a light the map starts off (`spawnflags` 1) is dark until it is switched on. A
 `style` outside 0 to 255 is reported as `InvalidEntityValue` and written as 0. The exported intensity is the light at
 style value `m`; `pattern` and `spawnflags` remain metadata. Converter versions before 14 wrote no light extras.
-`bPreservePointEntities = false` omits both entities and their lights. `light_spot` and lights already removed
-from the BSP are not converted; `light_environment` becomes a directional light (see below). `KHR_lights_punctual` is
+`bPreservePointEntities = false` omits both entities and their lights. `light_spot` becomes a spot light (see "Entity
+spot lights") and `light_environment` a directional light (see below); lights already removed from the BSP are not
+converted. `KHR_lights_punctual` is
 listed in `extensionsUsed` only when lights exist, and is not required. This is a relighting starting point, not a
 physical equivalence to HLRAD. The parameter is included in the cache key. Callers request
-`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 34 and the
-extras schema is 8. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
+`UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`; old interface versions are rejected. ConverterVersion is 35 and the
+extras schema is 8. ConverterVersion 35 exports `light_spot` entities as spot lights (see "Entity spot lights") and
+adds the Counter-Strike texture lights (see "Materials and textures"); earlier versions left both out. ConverterVersion 19 writes empty arrays of `extras.goldsrc`, such as the `entities` of an
 unreferenced model, as `[]`; earlier versions wrote them as `null`. ConverterVersion 20 converts SvEngine maps with
 their face lightmap sizes, records them as `BSP30_SvEngine`, and keys every map by its layout. ConverterVersion 22
 leaves out triangles without area (see "Faces"). ConverterVersion 23 writes the shadow proxy (see "Shadow proxy") and
@@ -214,7 +216,7 @@ light's shadow rays through every model, and the lamp stands in the way of every
 brush entities and export point lights, the converter checks every inline entity but the worldspawn, the brush
 water entities, whose liquid lets light through, and the brush entities the game never draws (the `trigger_*` classes
 and Counter-Strike's zones, whose spawn calls `InitTrigger`, `func_ladder`, which its spawn makes fully transparent, and
-any entity whose model has only `aaatrigger` faces), against the point lights it exports: an entity holds a light when the
+any entity whose model has only `aaatrigger` faces), against the point and spot lights it exports: an entity holds a light when the
 light's origin, taken into the model's coordinates by the inverse of the entity node's transform, lies in solid of the
 model's hull 0 tree, as the engine finds the contents of a point. The model's faces then take materials of their own,
 the same as those of their textures but with `occludesLights: false`, so that the world's faces of the same textures
@@ -223,6 +225,35 @@ keep shadowing; the entity's node names the lights in `enclosedLights`, and ever
 a `PointLightEnclosed` Info diagnostic; a model whose hull 0 tree cannot be used holds nothing; a hull 0 that cannot be read leaves every brush shadowing, with a
 `PointLightEnclosed` warning. There is no size limit: a light inside a large brush makes the whole brush stop shadowing,
 as the light compilers had it.
+
+## Entity spot lights
+
+Every preserved point entity whose classname is exactly `light_spot` gains a `<entity-node-name>_SpotLight` child with
+`KHR_lights_punctual` type `spot`. The entity node and the child's extras are as for point lights, and so are its
+color and intensity, which match `qrad`'s spot light on its axis; `qrad` also dims a spot light by the cosine of the
+angle off its axis, even inside its cone, which glTF's spot cone does not. `pointLightIntensityScale` scales
+spot lights too, and 0 leaves them out. Spot lights count as point lights for the brush entities that hold lights
+(`enclosedLights`, see "Brush entities that hold point lights").
+
+The cone is `qrad`'s: full brightness within `_cone` degrees of the axis (10 when missing or 0), fading to dark at
+`_cone2` degrees, linearly in the cosine of the angle, and no fade when `_cone2` is missing, 0 or not wider.
+`innerConeAngle` and `outerConeAngle` are those half angles in radians. glTF requires the inner angle below the outer
+one and the outer one at most a right angle: a cone without a fade has an inner angle just below its outer one, in the
+radians written and in those radians read as floats (the outer angle is at least the smallest positive float), and a
+wider cone is narrowed to a right angle with an `InvalidEntityValue` warning. A cone key that is not one finite
+nonnegative number, blank included, is warned and read as missing. glTF renderers fade between the two angles as they
+choose; the KHR_lights_punctual sample implementation squares `qrad`'s linear fade.
+
+The child is turned to shine where `qrad` aims the light when it bakes the lightmaps. A `target` aims it at the origin
+of the first entity of that `targetname`, the map's origin when that entity has none; a `target` that names no entity,
+or one at the light's origin, is warned and ignored. Otherwise the yaw is `angle`'s, or `angles`'s when `angle` is 0 or missing, and
+the pitch is `pitch`'s, or `angles`'s when `pitch` is 0 or missing, in any key order: unlike the game's light angles
+of the environment light, a later `angles` key does not reset `pitch` (de_piranesi writes `pitch -30` before
+`angles 0 315 0`, a light that points down). The light shines along `(cos p cos y, cos p sin y, sin p)` as the
+environment light does. `angle` -1 and -2 aim it straight up and down; a pitch then turns it up or down by the sign of
+its sine (a pitch of 270 points down), since `qrad` keeps only that sign. An angle key that is not finite as a float is
+warned when the entity is read and read as 0. `qrad` also makes a `light` with a `target` a spot light; the
+converter exports such a light as a point light.
 
 ## Environment light
 
@@ -358,6 +389,11 @@ defaults to **4** (reference intensity 2000 gives about 31.373), after testing t
 and exposure 0. These are linear multipliers of the sRGB-decoded texture. They remain PBR surfaces and can illuminate nearby
 geometry in path tracers such as Cycles. Unlisted and unresolved textures have no emission; sky and water are not
 texture lights. This table needs no SDK installation and does not read external `.rad` files or map-specific overrides.
+
+Counter-Strike maps are also lit by textures `hl_lights.rad` does not list, whose compile values are not published.
+ConverterVersion 35 adds a second built-in table, looked up after the Half-Life one, with `~trn_lt1` (de_piranesi's
+sign and poster lights, HLND2T/HLND2T-DiligentGraphics#2513): its color is that of the lightmaps its own faces
+received, 247 255 156, and its intensity 2000, as the Half-Life entries.
 
 `BSPConversionOptions::emissiveScale` is a finite nonnegative float. Set it to 1 for the initial normalized RAD
 intensity, or 0 to omit texture emission entirely while retaining the PBR material and alpha clipping. Negative,

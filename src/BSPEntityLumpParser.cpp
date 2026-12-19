@@ -168,9 +168,7 @@ bool ParseBSPEntityLump(const std::string& text, std::vector<BSPEntity>& entitie
     return true;
 }
 
-//Up to three numbers, as sscanf("%f %f %f") reads a vector: those missing are 0. False when the text holds anything
-//that is not a number.
-static bool ParseVector(const std::string& text, GoldSrcRender::Vector3& vector)
+bool ParseBSPEntityVector(const std::string& text, GoldSrcRender::Vector3& vector)
 {
     float       values[BSPVectorComponents]{};
     const char* pText = text.c_str();
@@ -187,12 +185,23 @@ static bool ParseVector(const std::string& text, GoldSrcRender::Vector3& vector)
         pText = pEnd;
     }
 
+    bool bFinite = true;
+
+    for (auto& value : values)
+    {
+        if (!std::isfinite(value))
+        {
+            value   = 0;
+            bFinite = false;
+        }
+    }
+
     vector = {values[0], values[1], values[2]};
 
     while (*pText && std::isspace(static_cast<unsigned char>(*pText)))
         ++pText;
 
-    return !*pText && std::isfinite(vector.x) && std::isfinite(vector.y) && std::isfinite(vector.z);
+    return !*pText && bFinite;
 }
 
 static bool ParseInlineModelIndex(const std::string& model, std::uint32_t& index)
@@ -308,14 +317,14 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
 
         if (key == "origin")
         {
-            if (!ParseVector(pair.value, info.origin))
+            if (!ParseBSPEntityVector(pair.value, info.origin))
                 invalidValues.push_back(key);
 
             info.bHasOrigin = true;
         }
         else if (key == "angles")
         {
-            if (!ParseVector(pair.value, info.angles))
+            if (!ParseBSPEntityVector(pair.value, info.angles))
                 invalidValues.push_back(key);
 
             info.lightAngles = info.angles;

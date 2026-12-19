@@ -6,6 +6,7 @@
 #    endif
 
 #    include <cstddef>
+#    include <iterator>
 
 namespace GoldSrcAssetConverter
 {
@@ -100,6 +101,23 @@ static constexpr BSPTextureLightDefinition s_HalfLifeTextureLights[] = {
     {"SUBWAY_LIGHTS", {255, 248, 202}, 2000},
     {"+0BUTTONLITE", {235, 22, 22}, 2000},
     {"+ABUTTONLITE", {24, 235, 24}, 2000}};
+
+//Counter-Strike textures outside hl_lights.rad that its maps are lit by (HLND2T/HLND2T-DiligentGraphics#2513). The
+//values the maps were compiled with are not published: the color is that of the lightmaps the texture's own faces
+//received, scaled to a peak channel of 255, and the intensity that of the Half-Life entries above.
+static constexpr BSPTextureLightDefinition s_CounterStrikeTextureLights[] = {
+    {"~TRN_LT1", {247, 255, 156}, 2000}};
+
+struct BSPTextureLightTable
+{
+    const BSPTextureLightDefinition* pLights;
+    std::size_t                      lightCount;
+};
+
+//The texture light tables a surface's texture is looked up in, in this order.
+static constexpr BSPTextureLightTable s_TextureLightTables[] = {
+    {s_HalfLifeTextureLights, std::size(s_HalfLifeTextureLights)},
+    {s_CounterStrikeTextureLights, std::size(s_CounterStrikeTextureLights)}};
 } // namespace GoldSrcAssetConverter
 
 #endif
