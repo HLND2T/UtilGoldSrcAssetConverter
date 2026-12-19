@@ -91,10 +91,11 @@ constexpr char s_TransmissionExtension[]  = "KHR_materials_transmission";
 constexpr char s_IorExtension[]           = "KHR_materials_ior";
 
 //Initial dielectric defaults of slime and lava; the water* options cover water only. Phase 4 calibrates these.
-constexpr float s_LiquidTransmission = 1.0f;
-constexpr float s_SlimeIOR           = 1.333f;
-constexpr float s_LavaIOR            = 1.5f;
-constexpr float s_LiquidRoughness    = 0.02f;
+constexpr float s_LiquidTransmission  = 1.0f;
+constexpr float s_SlimeIOR            = 1.333f;
+constexpr float s_LavaIOR             = 1.5f;
+constexpr float s_LiquidRoughness     = 0.02f;
+constexpr int   s_NodeNameIndexDigits = 4;
 
 //Glass (see FindBSPGlassModels): clear soda-lime glass, smooth enough for RTXPT's delta transmission, which it takes
 //below a roughness of 0.04.
@@ -104,7 +105,6 @@ constexpr float s_GlassRoughness    = 0.0f;
 
 //The alpha of the base color of a material that only transmission makes see-through.
 constexpr double s_OpaqueBaseColorAlpha = 1.0;
-constexpr int    s_NodeNameIndexDigits  = 4;
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -1832,10 +1832,14 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance);
 }
 
-//The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or 0 without.
+//The cache key part of a conversion that exports no glass, which no glass texture list's key (MakeGlassTexturesKey) is.
+constexpr char s_NoGlassKey[] = "0";
+
+//The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or s_NoGlassKey
+//without.
 static std::string MakeGlassKey(const BSPConversionSource& source)
 {
-    return source.pRequest->options.bExportGlass ? MakeGlassTexturesKey(source.glassTextures) : "0";
+    return source.pRequest->options.bExportGlass ? MakeGlassTexturesKey(source.glassTextures) : s_NoGlassKey;
 }
 
 //Face counts of the statistics, and diagnostics for the faces that are not exported.
@@ -1928,19 +1932,6 @@ static nlohmann::json MakeModelTable(const BSPConversionSource& source, const st
     return table;
 }
 
-//Whether the request's glass texture list, or the built-in one without, is null-terminated within
-//MaxGlassTextureListLength bytes.
-static bool IsGlassTextureListTerminated(const char* szList)
-{
-    for (std::uint32_t i = 0; szList && i <= MaxGlassTextureListLength; ++i)
-    {
-        if (!szList[i])
-            return true;
-    }
-
-    return !szList;
-}
-
 static void ConvertBSPInternal(const BSPConversionRequestView& request, CConversionDiagnostics& diagnostics, BSPConversionSummary& result)
 {
     std::string error;
@@ -1967,7 +1958,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     BSPConversionSource source;
     source.pRequest = &request;
 
-    if (!IsGlassTextureListTerminated(request.szGlassTextures))
+    if (!ValidRequestString(request.szGlassTextures, MaxGlassTextureListLength))
         return Fail(result, ConversionError::InvalidRequest, "the glass texture list is longer than " + std::to_string(MaxGlassTextureListLength) + " bytes");
 
     if (!ParseGlassTextureList(request.szGlassTextures ? request.szGlassTextures : GetBuiltInGlassTextures(), source.glassTextures, error))

@@ -46,6 +46,9 @@ const char* GetGeometryKindName(BSPGeometryKind kind);
 //Binding index of faces drawn with the missing texture (see GoldSrcRender::BSPMissingTextureBinding).
 constexpr std::uint32_t MissingBinding = GoldSrcRender::BSPMissingTextureBinding;
 
+//The first character of the name of a masked texture, whose last palette color is transparent.
+constexpr char BSPMaskedTexturePrefix = '{';
+
 //The water volume of a material or primitive that belongs to none.
 constexpr std::uint32_t BSPNoWaterVolume = std::numeric_limits<std::uint32_t>::max();
 
@@ -84,13 +87,22 @@ struct BSPMaterialKey
     }
 };
 
+//A glass face lying against solid world (IsGlassFaceBuried): its index among the BSP's faces, its outward normal and
+//its corners, in its model's coordinates.
+struct BSPBuriedGlassFace
+{
+    std::uint32_t        face{};
+    Vector3              normal{};
+    std::vector<Vector3> polygon;
+};
+
 //The glass of a model (FindBSPGlassModels, docs/BSPConversion.md, "Glass"): the largest renderamt of the entities
-//showing it (amount), 0 when it is no glass, and its glass faces lying against solid world (buriedFaces), which are
-//moved off it (GlassSolidGap).
+//showing it (amount), 0 when it is no glass, and its glass faces lying against solid world (buriedFaces), off which
+//its glass vertices are moved (GetGlassSolidShift).
 struct BSPGlassModel
 {
-    std::uint32_t           amount{};
-    std::set<std::uint32_t> buriedFaces;
+    std::uint32_t                   amount{};
+    std::vector<BSPBuriedGlassFace> buriedFaces;
 };
 
 //Faces of one model sharing a kind and a material, and the face records of the primitive (see
@@ -254,8 +266,9 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //without area are left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left
 //without faces is removed. The materials of a model in lightHolders.lightHoldingModels shadow no light
 //(BSPMaterialKey::bOccludesLights). The drawn faces of a model that is glass (glass, by model, see FindBSPGlassModels)
-//whose texture is a glass texture of the source take glass materials (BSPMaterialKey::glassAmount); those lying against
-//solid world (BSPGlassModel::buriedFaces) are moved GlassSolidGap off it, toward the inside of their brush.
+//whose texture is a glass texture of the source take glass materials (BSPMaterialKey::glassAmount); each of their
+//vertices is moved off the faces lying against solid world (BSPGlassModel::buriedFaces) it touches (GetGlassSolidShift),
+//toward the inside of their brush, so that faces sharing a corner still meet there.
 void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive

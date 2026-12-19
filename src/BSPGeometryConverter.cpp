@@ -57,17 +57,18 @@ static void TruncatePrimitiveVertices(BSPPrimitive& primitive, std::size_t verte
         primitive.lightmapTexcoords.resize(vertexCount);
 }
 
-//Moves the vertices of primitive from firstVertex on, those of one buried glass face (BSPGlassModel::buriedFaces) whose
-//outward normal is normal, GlassSolidGap off the solid world the face lies against.
-static void MoveOffSolid(const Vector3& normal, std::size_t firstVertex, BSPPrimitive& primitive)
+//Moves the vertices of primitive from firstVertex on, those of one glass face, off the buried glass faces of its model
+//they touch (GetGlassSolidShift).
+static void MoveOffSolid(const std::vector<BSPBuriedGlassFace>& buriedFaces, std::size_t firstVertex, BSPPrimitive& primitive)
 {
     for (auto vertex = firstVertex; vertex < primitive.positions.size(); ++vertex)
     {
-        auto& position = primitive.positions[vertex];
+        auto&      position = primitive.positions[vertex];
+        const auto shift    = GetGlassSolidShift(buriedFaces, position);
 
-        position.x = static_cast<float>(position.x - normal.x * GlassSolidGap);
-        position.y = static_cast<float>(position.y - normal.y * GlassSolidGap);
-        position.z = static_cast<float>(position.z - normal.z * GlassSolidGap);
+        position.x = static_cast<float>(position.x + shift.x);
+        position.y = static_cast<float>(position.y + shift.y);
+        position.z = static_cast<float>(position.z + shift.z);
     }
 }
 
@@ -243,8 +244,8 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 
                 AppendWorldTriangles(world, surface.firstIndex, surface.indexCount, key.bLightmapped ? &atlas : nullptr, surface.lightmapPage, *pPrimitive);
 
-                if (bGlass && glass[model].buriedFaces.count(face))
-                    MoveOffSolid(reader.ReadFaceNormal(data), firstVertex, *pPrimitive);
+                if (bGlass && !glass[model].buriedFaces.empty())
+                    MoveOffSolid(glass[model].buriedFaces, firstVertex, *pPrimitive);
             }
             else if (entry.waterSurface != BSPNoSurface)
             {

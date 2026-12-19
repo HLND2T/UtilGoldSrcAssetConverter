@@ -21,7 +21,6 @@ constexpr std::uint32_t s_PaletteColors          = 256;
 constexpr std::uint32_t s_PaletteColorBytes      = 3;
 constexpr std::uint8_t  s_TransparentIndex       = 255;
 constexpr std::uint8_t  s_OpaqueAlpha            = 255;
-constexpr char          s_MaskedTexturePrefix    = '{';
 constexpr std::uint32_t s_RGBChannels            = 3;
 
 //WAD3 layout (the engine's wadinfo_t and lumpinfo_t); TYP_MIPTEX lumps hold miptex records.
@@ -85,7 +84,7 @@ bool DecodeMiptex(const std::uint8_t* pRecord, std::size_t recordBytes, std::vec
 
     const auto* pPixels  = pRecord + pixelOffset;
     const auto* pPalette = pRecord + paletteOffset;
-    const bool  bMasked  = pRecord[0] == s_MaskedTexturePrefix;
+    const bool  bMasked  = pRecord[0] == BSPMaskedTexturePrefix;
 
     texels.resize(static_cast<std::size_t>(pixelCount) * GoldSrcRender::RGBABytes);
 
@@ -345,7 +344,7 @@ int CBSPTextureConverter::GetMiptexTexture(std::uint32_t slot)
     }
 
     //The engine alpha tests only '{' textures (TEX_TYPE_ALPHA); their transparent texels are kept.
-    const bool bAlpha  = miptex.name[0] == s_MaskedTexturePrefix;
+    const bool bAlpha  = miptex.name[0] == BSPMaskedTexturePrefix;
     const auto texture = AddImage(name, texels, width, height, bAlpha, GetRepeatSampler());
 
     m_MiptexTextures.emplace(slot, texture);

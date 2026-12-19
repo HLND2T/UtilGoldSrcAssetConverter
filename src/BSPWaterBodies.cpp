@@ -14,32 +14,12 @@ namespace GoldSrcAssetConverter
 //The model index of the world, which no brush entity's water can be.
 constexpr std::uint32_t s_WorldModel = 0;
 
-//Value of the last pair whose key is the entvars field's name, as EntvarsKeyvalue matches it: ignoring case (stricmp),
-//trailing spaces removed (ED_ParseEntity); null when there is none.
-static const std::string* FindEntvarsValue(const BSPEntity& entity, const char* szField)
-{
-    const std::string* pValue = nullptr;
-
-    for (const auto& pair : entity.keyValues)
-    {
-        std::string_view key = pair.key;
-
-        while (!key.empty() && key.back() == ' ')
-            key.remove_suffix(1);
-
-        if (EqualsIgnoringASCIICase(key, szField))
-            pValue = &pair.value;
-    }
-
-    return pValue;
-}
-
-//The skin contents of an entity, as EntvarsKeyvalue reads the FIELD_INTEGER "skin" field (FindEntvarsValue) and
+//The skin contents of an entity, as EntvarsKeyvalue reads the FIELD_INTEGER "skin" field (BSPEntity::FindEntvarsValue) and
 //PM_LinkContents returns it: the leading integer prefix of the value (atoi). BSPContentsNotLiquid when the entity has no
 //skin key, the value has no digits, or it is outside the int range.
 static std::int32_t ReadSkinContents(const BSPEntity& entity)
 {
-    const auto* pSkin = FindEntvarsValue(entity, "skin");
+    const auto* pSkin = entity.FindEntvarsValue("skin");
 
     if (!pSkin)
         return BSPContentsNotLiquid;
@@ -81,7 +61,7 @@ static bool IsClassAmong(const std::string& classname, const char* const (&class
 //has no digits.
 static std::int32_t ReadIntegerField(const BSPEntity& entity, const char* szField)
 {
-    const auto* pValue = FindEntvarsValue(entity, szField);
+    const auto* pValue = entity.FindEntvarsValue(szField);
 
     if (!pValue)
         return 0;
@@ -96,7 +76,7 @@ static std::int32_t ReadIntegerField(const BSPEntity& entity, const char* szFiel
 //open, or its class moves by itself.
 static bool MayEntityMove(const BSPEntity& entity, const BSPEntityInfo& info)
 {
-    const auto* pTargetName = FindEntvarsValue(entity, "targetname");
+    const auto* pTargetName = entity.FindEntvarsValue("targetname");
 
     if (pTargetName && !pTargetName->empty())
         return true;

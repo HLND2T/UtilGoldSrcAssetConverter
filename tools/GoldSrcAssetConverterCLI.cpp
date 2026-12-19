@@ -1902,6 +1902,15 @@ int main(int argc, char** argv)
             return EXIT_FAILURE;
         }
 
+        //A terminator inside the file would end the list early, which the converter could not tell.
+        const bool bHasNul = std::find(glassTextures.begin(), glassTextures.end(), 0) != glassTextures.end();
+
+        if (bHasNul || glassTextures.size() > MaxGlassTextureListLength)
+        {
+            std::cerr << glassTexturesPath.u8string() << " holds a NUL byte or is longer than " << MaxGlassTextureListLength << " bytes\n";
+            return EXIT_FAILURE;
+        }
+
         glassTextures.push_back(0);
         request.szGlassTextures = reinterpret_cast<const char*>(glassTextures.data());
     }

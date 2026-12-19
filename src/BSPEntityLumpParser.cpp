@@ -1,10 +1,13 @@
 #include "BSPEntityLumpParser.h"
 
+#include "ConversionCommon.h"
+
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 namespace GoldSrcAssetConverter
 {
@@ -25,6 +28,24 @@ static const char        s_TriggerClassPrefix[]   = "trigger_";
 
 //Classes of HLSDK's CLight, whose KeyValue sets the pitch of the entity's angles from the "pitch" key.
 static const char* const s_LightClasses[] = {"light", "light_spot", "light_environment"};
+
+const std::string* BSPEntity::FindEntvarsValue(const char* szField) const
+{
+    const std::string* pValue = nullptr;
+
+    for (const auto& pair : keyValues)
+    {
+        std::string_view key = pair.key;
+
+        while (!key.empty() && key.back() == ' ')
+            key.remove_suffix(1);
+
+        if (EqualsIgnoringASCIICase(key, szField))
+            pValue = &pair.value;
+    }
+
+    return pValue;
+}
 
 const std::string* BSPEntity::FindValue(const char* szKey) const
 {

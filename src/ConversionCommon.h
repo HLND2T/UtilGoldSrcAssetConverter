@@ -86,9 +86,8 @@ void Fail(Summary& summary, ConversionError error, std::string_view message)
     CopyTruncatedString(summary.szErrorMessage, message);
 }
 
-//A request string may be null; otherwise it must end within MaxConversionStringLength bytes. No byte past the limit
-//is read.
-bool ValidRequestString(const char* szString);
+//A request string may be null; otherwise it must end within maxLength bytes. No byte past the limit is read.
+bool ValidRequestString(const char* szString, std::uint32_t maxLength = MaxConversionStringLength);
 
 //The SHA-256 of bytes bytes at pData, as lowercase hexadecimal digits.
 std::string HashBytes(const void* pData, std::size_t bytes);

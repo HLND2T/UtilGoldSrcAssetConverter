@@ -4,10 +4,12 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 namespace GoldSrcAssetConverter
 {
-//GoldSrc's render modes of the translucent entities whose glass faces the converter exports as glass (const.h).
+//The render modes (kRenderTransTexture and kRenderTransAdd of the SDK's const.h) of the translucent entities whose glass
+//faces the converter exports as glass.
 constexpr int s_RenderTransTexture = 2;
 constexpr int s_RenderTransAdd     = 5;
 
@@ -17,8 +19,12 @@ constexpr char s_GlassTexturesKey[] = "textures";
 //Faces of a closed glass brush that a ray crosses: it enters through one and leaves through another.
 constexpr double s_GlassFacesCrossed = 2;
 
-//Characters of the glass textures key: those of a SHA-256 digest, half of which tell lists apart well enough.
+//Characters of the glass textures key: 16 of the 64 hexadecimal digits of a SHA-256 digest, which tell lists apart
+//well enough.
 constexpr std::size_t s_GlassTexturesKeyLength = 16;
+
+//What separates the length of a name from the name in the text the glass textures key digests.
+constexpr char s_GlassTexturesKeySeparator = ':';
 
 const char* GetBuiltInGlassTextures()
 {
@@ -80,10 +86,11 @@ bool IsGlassTextureName(const std::set<std::string>& names, const std::string& m
 
 std::string MakeGlassTexturesKey(const std::set<std::string>& names)
 {
+    //Each name follows its length, so that no other list of names, whatever bytes they hold, joins the same.
     std::string joined;
 
     for (const auto& name : names)
-        joined += name + '\n';
+        joined += std::to_string(name.size()) + s_GlassTexturesKeySeparator + name;
 
     return HashBytes(joined.data(), joined.size()).substr(0, s_GlassTexturesKeyLength);
 }
@@ -91,8 +98,8 @@ std::string MakeGlassTexturesKey(const std::set<std::string>& names)
 //The glass amount of an entity: its renderamt, up to MaxRenderAmount, when it draws its model translucent; 0 otherwise.
 static std::uint32_t GetEntityGlassAmount(const BSPEntity& entity)
 {
-    const auto* pMode   = entity.FindValue("rendermode");
-    const auto* pAmount = entity.FindValue("renderamt");
+    const auto* pMode   = entity.FindEntvarsValue("rendermode");
+    const auto* pAmount = entity.FindEntvarsValue("renderamt");
 
     const int  mode         = pMode ? std::atoi(pMode->c_str()) : 0;
     const bool bTranslucent = mode == s_RenderTransTexture || mode == s_RenderTransAdd;
@@ -110,7 +117,8 @@ bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex)
     const auto& miptexes = source.reader.GetMiptexes();
     const bool  bMiptex  = miptex < miptexes.size() && miptexes[miptex].bPresent;
 
-    return bMiptex && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
+    //A masked texture's holes are cut out by alpha testing, which glass, drawn blended, would lose.
+    return bMiptex && miptexes[miptex].name[0] != BSPMaskedTexturePrefix && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
 }
 
 static Vector3d ToVector3d(const Vector3& vector)
@@ -188,6 +196,62 @@ static std::vector<std::uint32_t> FindBSPGlassAmounts(const BSPConversionSource&
     return amounts;
 }
 
+//Whether position lies on the plane of the buried glass face and within its edges, GlassTouchTolerance included.
+static bool IsTouchingGlassFace(const BSPBuriedGlassFace& buried, const Vector3d& position)
+{
+    if (buried.polygon.empty())
+        return false;
+
+    const auto normal = ToVector3d(buried.normal);
+
+    if (std::abs(Dot(position - ToVector3d(buried.polygon.front()), normal)) > GlassTouchTolerance)
+        return false;
+
+    //A convex polygon holds the point when it lies on the inner side of every edge, whichever way the corners wind.
+    bool bInsideForward  = true;
+    bool bInsideBackward = true;
+
+    for (std::size_t i = 0; i < buried.polygon.size(); ++i)
+    {
+        const auto   corner = ToVector3d(buried.polygon[i]);
+        const auto   edge   = ToVector3d(buried.polygon[(i + 1) % buried.polygon.size()]) - corner;
+        const double length = Length(edge);
+
+        if (length <= 0)
+            continue;
+
+        const double side = Dot(Cross(edge, position - corner), normal) / length;
+
+        bInsideForward  = bInsideForward && side >= -GlassTouchTolerance;
+        bInsideBackward = bInsideBackward && side <= GlassTouchTolerance;
+    }
+
+    return bInsideForward || bInsideBackward;
+}
+
+Vector3d GetGlassSolidShift(const std::vector<BSPBuriedGlassFace>& buriedFaces, const Vector3& position)
+{
+    const auto point = ToVector3d(position);
+
+    std::vector<Vector3d> normals;
+
+    for (const auto& buried : buriedFaces)
+    {
+        const auto normal   = ToVector3d(buried.normal);
+        const bool bCounted = std::any_of(normals.begin(), normals.end(), [&normal](const Vector3d& other) { return Dot(normal, other) >= GlassSameNormalCosine; });
+
+        if (!bCounted && IsTouchingGlassFace(buried, point))
+            normals.push_back(normal);
+    }
+
+    Vector3d shift;
+
+    for (const auto& normal : normals)
+        shift = shift - normal * GlassSolidGap;
+
+    return shift;
+}
+
 //The origins of the entities showing model, or none when one of them is drawn rotated, which the probes do not follow.
 static std::vector<Vector3d> FindUnrotatedGlassOrigins(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, std::uint32_t model)
 {
@@ -232,7 +296,14 @@ static void FindBuriedGlassFaces(const BSPConversionSource& source, const BSPPoi
         source.reader.ReadFacePolygon(data, polygon);
 
         if (IsGlassFaceBuried(hull, polygon, source.reader.ReadFaceNormal(data), origins))
-            glass.buriedFaces.insert(face);
+        {
+            BSPBuriedGlassFace buried;
+            buried.face    = face;
+            buried.normal  = source.reader.ReadFaceNormal(data);
+            buried.polygon = polygon;
+
+            glass.buriedFaces.push_back(std::move(buried));
+        }
     }
 }
 
@@ -249,7 +320,7 @@ std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source,
     const bool   bHullRead = ReadPointHullFromBSP(source.reader, hull);
 
     if (!bHullRead)
-        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnexportedFace, "the map's hull 0 cannot be read: no glass face is moved off the solid world it lies against");
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::GlassMovedOffSolid, "the map's hull 0 cannot be read: no glass face is moved off the solid world it lies against");
 
     for (std::uint32_t model = 0; model < glass.size(); ++model)
     {
@@ -258,8 +329,16 @@ std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source,
         if (!amounts[model])
             continue;
 
-        if (bHullRead)
-            FindBuriedGlassFaces(source, hull, FindUnrotatedGlassOrigins(source, renderFlags, model), model, glass[model]);
+        if (!bHullRead)
+            continue;
+
+        FindBuriedGlassFaces(source, hull, FindUnrotatedGlassOrigins(source, renderFlags, model), model, glass[model]);
+
+        if (!glass[model].buriedFaces.empty())
+        {
+            const auto message = "model " + std::to_string(model) + ": " + std::to_string(glass[model].buriedFaces.size()) + " glass faces lie against solid world and are moved off it";
+            diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::GlassMovedOffSolid, message);
+        }
     }
 
     return glass;

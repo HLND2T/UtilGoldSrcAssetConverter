@@ -482,9 +482,17 @@ Glass often lies against the world: de_piranesi's panes stand in window frames, 
 them. Such a face shares its plane with the world's face, which a ray through the glass then meets at the same
 distance as the glass, and may pass by. A glass face lies against solid world when its centroid and its corners,
 moved 1 unit toward the centroid, are all `CONTENTS_SOLID` in the world's hull 0 1 unit outside the face, at the
-origins of all the entities showing its model; it is moved 0.125 units off the solid, toward the inside of its brush,
-which stays closed. Faces of a model an entity draws rotated are not checked, nor any face when hull 0 cannot be read
-(a Warning). de_piranesi's panes keep only their fronts where they were.
+origins of all the entities showing its model. Every vertex of the model's glass faces then moves 0.125 units off
+each such face it touches (on its plane, within its edges), toward the inside of the brush, each normal once however
+many pieces the compiler split a face into: the faces sharing a corner move it alike, so the brush stays closed, and
+the front of a pane recessed into a wall only shrinks off the side walls. Each model with such faces is a
+`GlassMovedOffSolid` Info diagnostic. Faces of a model an entity draws rotated are not checked, nor any face when hull
+0 cannot be read (a `GlassMovedOffSolid` warning). de_piranesi's panes keep their fronts in their plane.
+
+The check samples points: a face over an opening in the solid smaller than the face, which no sample falls in, or
+standing within the probe distance of a wall it does not touch, still counts as lying against solid world and moves.
+The move is too small to see, so that costs nothing visible. A list texture starting with `{`, masked with holes that
+alpha testing cuts out, is never glass: blended glass would lose the holes.
 
 ### Adjacent LTC area light descriptors
 

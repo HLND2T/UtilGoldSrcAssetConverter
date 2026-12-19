@@ -266,7 +266,11 @@ enum class DiagnosticCode : std::uint32_t
     WaterVolumeDegraded,
     //A brush entity whose model holds point lights in solid, as GoldSrc maps put a light inside the brush of its lamp:
     //the model's materials shadow no light. A warning when the map's hull 0 cannot be read to check the brush entities.
-    PointLightEnclosed
+    PointLightEnclosed,
+    //A glass brush model (BSPConversionOptions::bExportGlass) whose glass faces lie against solid world, as the back of a
+    //pane of glass in front of a poster: they are moved off it, so that what lies on the solid stays visible through the
+    //glass. A warning when the map's hull 0 cannot be read to check the glass, and nothing is moved.
+    GlassMovedOffSolid
 };
 
 //szMessage is borrowed for the duration of the sink call.

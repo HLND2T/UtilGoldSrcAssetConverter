@@ -4488,15 +4488,14 @@ static void TestLiquidMaterials()
     }
 }
 
-//Glass (docs/BSPConversion.md, "Glass"): the faces of a brush model that every entity showing it draws translucent, and
-//whose texture is on the glass texture list, become thin glass of their own; the same texture elsewhere keeps its
-//material.
+//Glass tests (docs/BSPConversion.md, "Glass"). The test map with entities after its worldspawn.
 static std::vector<std::uint8_t> MakeBSPWithGlassEntities(const std::string& entities)
 {
     const auto text = "{\n\"classname\" \"worldspawn\"\n}\n" + entities;
     return AssembleTestBSP(MakeConverterTestLumps(text.c_str()));
 }
 
+//A func_breakable showing the shared model, with fields.
 static std::string MakeGlassEntity(const std::string& fields)
 {
     return "{\n\"classname\" \"func_breakable\"\n\"model\" \"*1\"\n" + fields + "}\n";
@@ -4512,70 +4511,108 @@ static bool IsGlassMaterial(const json& material)
     return material["extras"]["goldsrc"].value("glass", false);
 }
 
-static void TestGlass()
+//Glass texture lists of the glass tests.
+constexpr char s_Floor2GlassList[]      = R"({"textures": ["FLOOR2"]})";
+constexpr char s_LowerFloor2GlassList[] = R"({"textures": ["floor2", "floor2"], "note": "duplicates and other keys"})";
+constexpr char s_WallGlassList[]        = R"({"textures": ["wall"]})";
+constexpr char s_GrateGlassList[]       = R"({"textures": ["{grate", "floor2"]})";
+
+//Two lists whose names, joined line by line, read the same: one name holding a line break, and its two halves.
+constexpr char s_JoinedNameGlassList[] = R"({"textures": ["ab\ncd"]})";
+constexpr char s_SplitNameGlassList[]  = R"({"textures": ["ab", "cd"]})";
+
+//The fields of a func_breakable drawing its model kRenderTransAdd at s_GlassTestAmount.
+constexpr char          s_TransAddGlassFields[] = "\"rendermode\" \"5\"\n\"renderamt\" \"64\"\n";
+constexpr std::uint32_t s_GlassTestAmount       = 64;
+
+//The {grate face of the shared model, the first of its faces.
+constexpr std::uint32_t s_SharedModelGrateFace = TestBSPSubmodelFirstFace;
+
+//The material of a listed texture of a translucent brush model is smooth thin glass, tinted toward its texture, that
+//shadows no light; the world and the unlisted textures of the model keep their materials, and so does a masked texture,
+//whose holes glass would lose.
+static void TestGlassMaterial()
 {
-    constexpr char          s_Floor2List[]      = R"({"textures": ["FLOOR2"]})";
-    constexpr char          s_LowerFloor2List[] = R"({"textures": ["floor2", "floor2"], "note": "duplicates and other keys"})";
-    constexpr char          s_WallList[]        = R"({"textures": ["wall"]})";
-    constexpr std::uint32_t s_Amount            = 64;
-    constexpr double        s_ChannelMax        = 255;
-    constexpr double        s_GlassIOR          = 1.5;
-    constexpr double        s_GlassTransmission = 1;
-    constexpr double        s_FacesCrossed      = 2;
-    constexpr std::size_t   s_BaseColorAlpha    = 3;
+    constexpr double      s_ChannelMax        = 255;
+    constexpr double      s_GlassIOR          = 1.5;
+    constexpr double      s_GlassTransmission = 1;
+    constexpr double      s_FacesCrossed      = 2;
+    constexpr std::size_t s_BaseColorAlpha    = 3;
 
-    const auto translucent = MakeBSPWithGlassEntities(MakeGlassEntity("\"rendermode\" \"5\"\n\"renderamt\" \"64\"\n"));
+    const auto translucent = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
 
-    {
-        ConversionRun run;
-        const auto    document = ConvertAndParse(translucent, {}, run, BSPLayout::GoldSrc, s_Floor2List);
-        const auto&   glass    = Floor2Material(document, ConverterTestSharedModel);
-        const auto&   goldsrc  = glass["extras"]["goldsrc"];
+    ConversionRun run;
+    const auto    document = ConvertAndParse(translucent, {}, run, BSPLayout::GoldSrc, s_Floor2GlassList);
+    const auto&   glass    = Floor2Material(document, ConverterTestSharedModel);
+    const auto&   goldsrc  = glass["extras"]["goldsrc"];
 
-        Require(glass["name"] == "floor2_glass" && IsGlassMaterial(glass) && goldsrc["glassAmount"] == s_Amount && goldsrc["occludesLights"] == false,
-                "a listed texture of a translucent brush model is glass that shadows no light");
-        Require(std::fabs(ExtensionProperty(glass, "KHR_materials_transmission", "transmissionFactor") - s_GlassTransmission) < s_UnitTolerance &&
-                    std::fabs(ExtensionProperty(glass, "KHR_materials_ior", "ior") - s_GlassIOR) < s_UnitTolerance && glass["pbrMetallicRoughness"]["roughnessFactor"] == 0,
-                "glass is smooth thin glass");
+    Require(glass["name"] == "floor2_glass" && IsGlassMaterial(glass) && goldsrc["glassAmount"] == s_GlassTestAmount && goldsrc["occludesLights"] == false,
+            "a listed texture of a translucent brush model is glass that shadows no light");
+    Require(std::fabs(ExtensionProperty(glass, "KHR_materials_transmission", "transmissionFactor") - s_GlassTransmission) < s_UnitTolerance &&
+                std::fabs(ExtensionProperty(glass, "KHR_materials_ior", "ior") - s_GlassIOR) < s_UnitTolerance && glass["pbrMetallicRoughness"]["roughnessFactor"] == 0,
+            "glass is smooth thin glass");
 
-        //Light crossing the brush, through two faces, takes white blended toward the texture by renderamt / 255.
-        const double blend    = s_Amount / s_ChannelMax;
-        const double expected = std::pow(1 - blend + blend * SRGBToLinear(s_ResolvedTexel / s_ChannelMax), 1 / s_FacesCrossed);
-        const auto   factor   = glass["pbrMetallicRoughness"]["baseColorFactor"].get<std::vector<double>>();
-        Require(BaseColorTexture(glass) == s_NoTexture && goldsrc.value("glassTexture", s_NoTexture) >= 0 && factor[s_BaseColorAlpha] == 1, "glass names its texture instead of showing it");
+    //Light crossing the brush, through two faces, takes white blended toward the texture by renderamt / 255.
+    const double blend    = s_GlassTestAmount / s_ChannelMax;
+    const double expected = std::pow(1 - blend + blend * SRGBToLinear(s_ResolvedTexel / s_ChannelMax), 1 / s_FacesCrossed);
+    const auto   factor   = glass["pbrMetallicRoughness"]["baseColorFactor"].get<std::vector<double>>();
+    Require(BaseColorTexture(glass) == s_NoTexture && goldsrc.value("glassTexture", s_NoTexture) >= 0 && factor[s_BaseColorAlpha] == 1, "glass names its texture instead of showing it");
 
-        for (std::size_t channel = 0; channel < s_BaseColorAlpha; ++channel)
-            Require(std::fabs(factor[channel] - expected) < s_UnitTolerance, "the glass tint blends white toward the texture by the entity's amount");
+    for (std::size_t channel = 0; channel < s_BaseColorAlpha; ++channel)
+        Require(std::fabs(factor[channel] - expected) < s_UnitTolerance, "the glass tint blends white toward the texture by the entity's amount");
 
-        const auto& world = Floor2Material(document, 0);
-        Require(!IsGlassMaterial(world) && BaseColorTexture(world) >= 0 && !world["extras"]["goldsrc"].contains("occludesLights"), "the world keeps the material of the same texture");
+    const auto& world = Floor2Material(document, 0);
+    Require(!IsGlassMaterial(world) && BaseColorTexture(world) >= 0 && !world["extras"]["goldsrc"].contains("occludesLights"), "the world keeps the material of the same texture");
 
-        const auto& trigger = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "surface"), TestBSPTriggerFace);
-        Require(!IsGlassMaterial(trigger), "an unlisted texture of the glass model is no glass");
+    const auto& trigger = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "surface"), TestBSPTriggerFace);
+    Require(!IsGlassMaterial(trigger), "an unlisted texture of the glass model is no glass");
 
-        const auto used = document.gltf["extensionsUsed"];
-        Require(std::find(used.begin(), used.end(), "KHR_materials_transmission") != used.end() && std::find(used.begin(), used.end(), "KHR_materials_ior") != used.end(), "glass declares its extensions");
-    }
+    const auto used = document.gltf["extensionsUsed"];
+    Require(std::find(used.begin(), used.end(), "KHR_materials_transmission") != used.end() && std::find(used.begin(), used.end(), "KHR_materials_ior") != used.end(), "glass declares its extensions");
 
-    {
-        ConversionRun builtIn;
-        const auto    document = ConvertAndParse(translucent, {}, builtIn);
-        Require(!IsGlassMaterial(Floor2Material(document, ConverterTestSharedModel)), "the built-in list does not hold the test texture");
+    ConversionRun maskedRun;
+    const auto    maskedDocument = ConvertAndParse(translucent, {}, maskedRun, BSPLayout::GoldSrc, s_GrateGlassList);
+    const auto&   grate          = FaceMaterial(maskedDocument, ModelMesh(maskedDocument, ConverterTestSharedModel, "surface"), s_SharedModelGrateFace);
+    Require(!IsGlassMaterial(grate) && grate["alphaMode"] == "MASK", "a listed masked texture keeps its alpha tested material");
+    Require(IsGlassMaterial(Floor2Material(maskedDocument, ConverterTestSharedModel)), "the other listed texture of the same model is glass");
+}
 
-        BSPConversionOptions noGlass;
-        noGlass.bExportGlass = false;
-        ConversionRun disabled;
-        const auto    disabledDocument = ConvertAndParse(translucent, noGlass, disabled, BSPLayout::GoldSrc, s_Floor2List);
-        Require(!IsGlassMaterial(Floor2Material(disabledDocument, ConverterTestSharedModel)), "bExportGlass false exports no glass");
+//The glass texture list and the glass option key the cache: the same names alike, whatever their case, order or
+//duplicates, and no other list alike, even one whose names join into the same lines.
+static void TestGlassCacheKey()
+{
+    const auto translucent = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
 
-        ConversionRun listed, lower, wall;
-        ConvertAndParse(translucent, {}, listed, BSPLayout::GoldSrc, s_Floor2List);
-        ConvertAndParse(translucent, {}, lower, BSPLayout::GoldSrc, s_LowerFloor2List);
-        ConvertAndParse(translucent, {}, wall, BSPLayout::GoldSrc, s_WallList);
-        Require(listed.result.cacheKey == lower.result.cacheKey, "the same names key the cache alike, whatever their case, order or duplicates");
-        Require(listed.result.cacheKey != wall.result.cacheKey && listed.result.cacheKey != builtIn.result.cacheKey && listed.result.cacheKey != disabled.result.cacheKey,
-                "the glass texture list and the glass option key the cache");
-    }
+    ConversionRun builtIn;
+    const auto    document = ConvertAndParse(translucent, {}, builtIn);
+    Require(!IsGlassMaterial(Floor2Material(document, ConverterTestSharedModel)), "the built-in list does not hold the test texture");
+
+    BSPConversionOptions noGlass;
+    noGlass.bExportGlass = false;
+    ConversionRun disabled;
+    const auto    disabledDocument = ConvertAndParse(translucent, noGlass, disabled, BSPLayout::GoldSrc, s_Floor2GlassList);
+    Require(!IsGlassMaterial(Floor2Material(disabledDocument, ConverterTestSharedModel)), "bExportGlass false exports no glass");
+
+    ConversionRun listed, lower, wall, joined, split;
+    ConvertAndParse(translucent, {}, listed, BSPLayout::GoldSrc, s_Floor2GlassList);
+    ConvertAndParse(translucent, {}, lower, BSPLayout::GoldSrc, s_LowerFloor2GlassList);
+    ConvertAndParse(translucent, {}, wall, BSPLayout::GoldSrc, s_WallGlassList);
+    ConvertAndParse(translucent, {}, joined, BSPLayout::GoldSrc, s_JoinedNameGlassList);
+    ConvertAndParse(translucent, {}, split, BSPLayout::GoldSrc, s_SplitNameGlassList);
+    Require(listed.result.cacheKey == lower.result.cacheKey, "the same names key the cache alike, whatever their case, order or duplicates");
+    Require(listed.result.cacheKey != wall.result.cacheKey && listed.result.cacheKey != builtIn.result.cacheKey && listed.result.cacheKey != disabled.result.cacheKey,
+            "the glass texture list and the glass option key the cache");
+    Require(joined.result.cacheKey != split.result.cacheKey, "names that join into the same lines key the cache apart");
+}
+
+//TransTexture and TransAdd above 0 are glass, at their amount up to 255, with the render keys matched as the game DLL
+//matches them; a shared model takes its largest amount, and an entity drawing it otherwise keeps it from being glass.
+static void TestGlassAmounts()
+{
+    constexpr std::uint32_t s_TransTextureAmount = 200;
+    constexpr std::uint32_t s_FullAmount         = 255;
+    constexpr std::uint32_t s_FractionAmount     = 1;
+    constexpr std::uint32_t s_LargerAmount       = 128;
 
     struct GlassCase
     {
@@ -4584,38 +4621,42 @@ static void TestGlass()
     };
 
     const GlassCase cases[] = {
-        {"\"rendermode\" \"2\"\n\"renderamt\" \"200\"\n", 200},
-        {"\"rendermode\" \"5\"\n\"renderamt\" \"300\"\n", 255},
-        {"\"rendermode\" \"5\"\n\"renderamt\" \"0.5\"\n", 1},
+        {"\"rendermode\" \"2\"\n\"renderamt\" \"200\"\n", s_TransTextureAmount},
+        {"\"rendermode\" \"5\"\n\"renderamt\" \"300\"\n", s_FullAmount},
+        {"\"rendermode\" \"5\"\n\"renderamt\" \"0.5\"\n", s_FractionAmount},
         {"\"rendermode\" \"5\"\n\"renderamt\" \"0\"\n", 0},
         {"\"rendermode\" \"5\"\n", 0},
         {"\"rendermode\" \"4\"\n\"renderamt\" \"255\"\n", 0},
         {"\"rendermode\" \"0\"\n\"renderamt\" \"255\"\n", 0},
         {"", 0},
+        //EntvarsKeyvalue matches the fields ignoring case, and ED_ParseEntity strips trailing spaces of the keys.
+        {"\"RenderMode\" \"5\"\n\"RENDERAMT \" \"64\"\n", s_GlassTestAmount},
     };
 
     for (const auto& glassCase : cases)
     {
         ConversionRun run;
-        const auto    document = ConvertAndParse(MakeBSPWithGlassEntities(MakeGlassEntity(glassCase.szFields)), {}, run, BSPLayout::GoldSrc, s_Floor2List);
+        const auto    document = ConvertAndParse(MakeBSPWithGlassEntities(MakeGlassEntity(glassCase.szFields)), {}, run, BSPLayout::GoldSrc, s_Floor2GlassList);
         const auto&   material = Floor2Material(document, ConverterTestSharedModel);
         Require(IsGlassMaterial(material) == (glassCase.amount != 0) && material["extras"]["goldsrc"].value("glassAmount", 0u) == glassCase.amount,
                 "TransTexture and TransAdd above 0 are glass, at their amount up to 255");
     }
 
-    {
-        //The largest amount of the entities showing the model; one that draws it otherwise keeps it from being glass.
-        const auto    both = MakeGlassEntity("\"rendermode\" \"5\"\n\"renderamt\" \"64\"\n") + MakeGlassEntity("\"rendermode\" \"2\"\n\"renderamt\" \"128\"\n");
-        ConversionRun bothRun;
-        const auto    bothDocument = ConvertAndParse(MakeBSPWithGlassEntities(both), {}, bothRun, BSPLayout::GoldSrc, s_Floor2List);
-        Require(Floor2Material(bothDocument, ConverterTestSharedModel)["extras"]["goldsrc"].value("glassAmount", 0u) == 128u, "a shared glass model takes its largest amount");
+    const auto    both = MakeGlassEntity(s_TransAddGlassFields) + MakeGlassEntity("\"rendermode\" \"2\"\n\"renderamt\" \"128\"\n");
+    ConversionRun bothRun;
+    const auto    bothDocument = ConvertAndParse(MakeBSPWithGlassEntities(both), {}, bothRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    Require(Floor2Material(bothDocument, ConverterTestSharedModel)["extras"]["goldsrc"].value("glassAmount", 0u) == s_LargerAmount, "a shared glass model takes its largest amount");
 
-        const auto    mixed = MakeGlassEntity("\"rendermode\" \"5\"\n\"renderamt\" \"64\"\n") + MakeGlassEntity("");
-        ConversionRun mixedRun;
-        const auto    mixedDocument = ConvertAndParse(MakeBSPWithGlassEntities(mixed), {}, mixedRun, BSPLayout::GoldSrc, s_Floor2List);
-        Require(!IsGlassMaterial(Floor2Material(mixedDocument, ConverterTestSharedModel)), "a model an entity draws opaque is no glass");
-    }
+    const auto    mixed = MakeGlassEntity(s_TransAddGlassFields) + MakeGlassEntity("");
+    ConversionRun mixedRun;
+    const auto    mixedDocument = ConvertAndParse(MakeBSPWithGlassEntities(mixed), {}, mixedRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    Require(!IsGlassMaterial(Floor2Material(mixedDocument, ConverterTestSharedModel)), "a model an entity draws opaque is no glass");
+}
 
+//A glass texture list that is not valid is refused, whether glass is exported or not.
+static void TestInvalidGlassLists()
+{
+    const auto        translucent = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
     const std::string tooLong(MaxGlassTextureListLength + 1, ' ');
     const char* const invalidLists[] = {"not json", "[]", R"({"names": ["floor2"]})", R"({"textures": "floor2"})", R"({"textures": [""]})",
                                         R"({"textures": ["sixteen_letters_"]})", R"({"textures": [1]})", tooLong.c_str()};
@@ -4677,7 +4718,10 @@ int main(int argc, char** argv)
     TestWaterVolumeOfWorldPool();
     TestWaterVolumeMaterials();
     TestLiquidMaterials();
-    TestGlass();
+    TestGlassMaterial();
+    TestGlassCacheKey();
+    TestGlassAmounts();
+    TestInvalidGlassLists();
     TestSpecialFaceExtents();
     TestTildeTextureName();
     TestDefaultSpatialDataOff();

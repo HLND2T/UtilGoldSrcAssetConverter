@@ -31,6 +31,10 @@ struct BSPEntity
     //Value of the last pair whose key is szKey, or null. Keys compare as the engine passes them: with case, trailing
     //spaces removed (ED_ParseEntity's "hack to fix keynames with trailing spaces").
     const std::string* FindValue(const char* szKey) const;
+
+    //Value of the last pair whose key is the entvars field's name, as EntvarsKeyvalue matches it: ignoring case
+    //(stricmp), trailing spaces removed (ED_ParseEntity); null when there is none.
+    const std::string* FindEntvarsValue(const char* szField) const;
 };
 
 //Parses the text as GoldSrc's ED_LoadFromFile tokenizes it with COM_Parse: "//" comments, quoted strings, and '{' and
