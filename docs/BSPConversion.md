@@ -214,7 +214,8 @@ keep only the part of the brush models' thin water that GoldSrc draws (see "Wate
 glass, by a list of glass textures (see "Glass"). ConverterVersion 39 and extras schema 11 keep every thin water face of
 the brush models, in materials with the distance of their planes, for a renderer to apply GoldSrc's bottom rule to
 each entity where it is drawn; 37 and 38 left out the faces at the bottom where the entities rest, in
-`omittedWaterFaces` (see "Water of brush entities").
+`omittedWaterFaces` (see "Water of brush entities"). ConverterVersion 40 and extras schema 12 sort the water of a model
+shown only by static props where they rest again, as 38 did, since they never move and the package draws them itself.
 
 ### Water of brush entities
 
@@ -229,8 +230,20 @@ The plane distance is in the model's space, but the bottom is that of the entity
 engine spreads the model's bounds by a unit and moves them to the entity's origin, or, for an entity drawn rotated,
 bounds it by a cube of the model's radius around its origin (the engine's `RadiusFromBounds`). Which faces GoldSrc
 leaves out therefore changes as the entity moves (c2a4's tower water `func_door` shows its bottom faces once it has
-descended, #2523), and differs between the entities that show one model. The converter cannot decide it, so it keeps
-every thin water face of a brush model shown by an entity, those no water volume took, and marks them for the renderer:
+descended, #2523), and differs between the entities that show one model.
+
+A model shown only by static props (the entities whose `renderFlags` has `STATIC_PROP`, see
+`GoldSrcBSPExtrasSchema.md`) never moves, and the package draws it itself, so the converter sorts its thin water faces,
+those no water volume took, where its entities rest, the lowest of their bottoms:
+
+- A face whose plane distance is at most the bottom plus a unit leaves the asset and is listed in the model's
+  `omittedWaterFaces`, with an `UnexportedFace` Info diagnostic.
+- A face whose plane is not horizontal moves into a primitive of a material of its own, the same as its texture's with
+  `waterSide: true` and `_side` appended to its name, which a renderer shows only with `gl_watersides`.
+
+Static props that share a model at different heights all keep the water above the lowest of their bottoms. For every
+other model shown by an entity the converter cannot decide it, so it keeps every thin water face, those no water volume
+took, and marks them for the renderer:
 
 - Each face moves into a primitive of a material of its own, the same as its texture's with `waterPlaneDistance`, the
   distance of the face's plane as the file stores it, in GoldSrc units of the model's space. Faces on planes of one
@@ -385,7 +398,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | --- | --- |
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
-| Turbulent, of a brush model an entity shows | the model's `Water` mesh, in a material of its own with the distance of its plane, a side material when not horizontal (see "Water of brush entities") |
+| Turbulent, of a brush model an entity shows | the model's `Water` mesh, in a material of its own with the distance of its plane, a side material when not horizontal; for a model shown only by static props, the model's `omittedWaterFaces` when at the bottom of their bounds, or a side material of its own (see "Water of brush entities") |
 | Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water, or buried in the volume's bodies against solid, sky or other water, goes to the volume's `omittedFaces` instead (see "Water volumes") |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
 | Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |
