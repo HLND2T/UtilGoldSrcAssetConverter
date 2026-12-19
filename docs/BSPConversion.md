@@ -304,8 +304,8 @@ choose; the KHR_lights_punctual sample implementation squares `qrad`'s linear fa
 The child is turned to shine where `qrad` aims the light when it bakes the lightmaps. A `target` aims it at the origin
 of the first entity of that `targetname`, the map's origin when that entity has none; a `target` that names no entity,
 or one at the light's origin, is warned and ignored. Otherwise the yaw is `angle`'s, or `angles`'s when `angle` is 0 or missing, and
-the pitch is `pitch`'s, or `angles`'s when `pitch` is 0 or missing, in any key order: unlike the game's light angles
-of the environment light, a later `angles` key does not reset `pitch` (de_piranesi writes `pitch -30` before
+the pitch is `pitch`'s, or `angles`'s when `pitch` is 0 or missing, in any key order. A later `angles` key does
+not reset `pitch` (de_piranesi writes `pitch -30` before
 `angles 0 315 0`, a light that points down). The light shines along `(cos p cos y, cos p sin y, sin p)` as the
 environment light does. `angle` -1 and -2 aim it straight up and down; a pitch then turns it up or down by the sign of
 its sine (a pitch of 270 points down), since `qrad` keeps only that sign. An angle key that is not finite as a float is
@@ -319,14 +319,11 @@ The first preserved point entity, in lump order, whose classname is exactly `lig
 the surfaces that see the sky. As for point lights, the entity stays an Empty with its name, transform and extras,
 the child has no entity identity, and entity statistics do not count it.
 
-The direction is the sky vector HLSDK's `CEnvLight::Spawn` computes from the entity's angles. Keys apply in file
-order: `angles` and `angle` as for every entity (see "Entity transforms"), and `pitch`, which `CLight::KeyValue`
-writes into the pitch of the angles for the classes `light`, `light_spot` and `light_environment` only (other classes,
-such as `ambient_generic`, use `pitch` for something else). `UTIL_MakeAimVectors` negates the pitch before
-`AngleVectors`, so for pitch `p` and yaw `y` the light shines along `(cos p cos y, cos p sin y, sin p)` in GoldSrc
-coordinates; `pitch -90` points straight down. The entity node keeps the engine's rotation, which ignores `pitch`;
-the child's rotation cancels it and turns glTF's light axis -z into that direction. `angle -1` and `-2` set the pitch
-as `ED_ParseEntity` does, -90 and 90, so the sun points down and up respectively; stock maps use `pitch` instead.
+Since ConverterVersion 42 the sun follows the same `qrad` target and angle rules as spot lights, including
+the fallback for a missing or coincident target. For example, de_piranesi writes `pitch -50` before
+`angles 0 150 0`. The baked sun has pitch -50 and yaw 150 regardless of key order. The entity node keeps
+the engine's rotation, which ignores `pitch`. The child cancels that rotation and turns glTF's light axis
+-z into the baked direction. Duplicate detection uses the same direction.
 
 `_light` is read as for point lights (`V`, `P = max(V)`, color `V / P`, white with intensity 0 for zero
 contributions). The intensity is illuminance, `P * options.environmentLightIntensityScale` lux; unlike point lights it

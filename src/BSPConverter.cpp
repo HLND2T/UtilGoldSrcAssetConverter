@@ -1345,9 +1345,7 @@ static std::vector<std::uint32_t> FindExportedLocalLights(const BSPConversionSou
     return lights;
 }
 
-//The direction a light aimed by light angles shines in, in GoldSrc coordinates, as HLSDK's CEnvLight::Spawn computes
-//the sky vector from them: UTIL_MakeAimVectors negates their pitch before AngleVectors, so a negative pitch points down.
-//qrad aims light_spot entities along the same vector.
+//The direction qrad aims a light in GoldSrc coordinates. A negative pitch points down.
 static std::array<double, 3> GetLightDirection(const GoldSrcRender::Vector3& lightAngles)
 {
     const double pitch = lightAngles.x * s_DegreesToRadians;
@@ -1372,7 +1370,7 @@ static Quaternion MakeLightAimRotation(const tinygltf::Node& entityNode, const G
     return NormalizeRotation(MultiplyQuaternions(InvertRotation(entityRotation), MultiplyQuaternions(aim, lightAxisToForward)));
 }
 
-//The first entity, in lump order, whose "targetname" is name: the entity a light_spot's "target" aims it at in qrad.
+//The first entity in lump order whose "targetname" matches the light's "target" in qrad.
 static std::optional<std::size_t> FindFirstEntityNamed(const BSPConversionSource& source, const std::string& name)
 {
     for (std::size_t other = 0; other < source.entities.size(); ++other)
@@ -1397,12 +1395,12 @@ static float ReadEntityAngle(const BSPEntity& entity, const char* szKey)
 }
 
 /*
-    The light angles (see GetLightDirection) qrad aims a light_spot by when no target aims it, whatever the order of
+    The light angles (see GetLightDirection) qrad uses when no target aims the light, whatever the order of
     its keys, unlike the game's light angles: the yaw of "angle", or of "angles" when "angle" is 0 or missing, and the
     pitch of "pitch", or of "angles" when "pitch" is 0 or missing. "angle" -1 and -2 aim it straight up and down; qrad
     still applies a nonzero pitch then, which keeps only the sign of its sine, turning the light up or down by it.
 */
-static GoldSrcRender::Vector3 GetQRADSpotLightAngles(const BSPEntity& entity)
+static GoldSrcRender::Vector3 GetLightAnglesFromKeys(const BSPEntity& entity)
 {
     GoldSrcRender::Vector3 angles;
 
@@ -1441,16 +1439,15 @@ static GoldSrcRender::Vector3 GetLightAnglesToward(const GoldSrcRender::Vector3&
 }
 
 /*
-    The light angles that aim a light_spot: qrad aims a spot light whose "target" names an entity at the origin of the
-    first entity of that targetname, read as the map's origin when it has none, else by GetQRADSpotLightAngles. A
-    target that names no entity, or one at the light's own origin, is warned and GetQRADSpotLightAngles aims the light.
+    qrad aims light_spot and light_environment at the first entity named by "target", using the map's origin
+    when that entity has none. A missing or coincident target is warned and the angle keys aim the light.
 */
-static GoldSrcRender::Vector3 GetSpotLightAngles(const BSPConversionSource& source, std::size_t entity, CConversionDiagnostics& diagnostics)
+static GoldSrcRender::Vector3 GetQRADLightAngles(const BSPConversionSource& source, std::size_t entity, CConversionDiagnostics& diagnostics)
 {
     const auto* pTarget = source.entities[entity].FindValue("target");
 
     if (!pTarget || pTarget->empty())
-        return GetQRADSpotLightAngles(source.entities[entity]);
+        return GetLightAnglesFromKeys(source.entities[entity]);
 
     const auto& origin = source.entityInfos[entity].origin;
     const auto  target = FindFirstEntityNamed(source, *pTarget);
@@ -1458,8 +1455,8 @@ static GoldSrcRender::Vector3 GetSpotLightAngles(const BSPConversionSource& sour
 
     if (!target)
     {
-        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, label + "names no entity; the spot light is aimed by its angles");
-        return GetQRADSpotLightAngles(source.entities[entity]);
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, label + "names no entity; the light is aimed by its angles");
+        return GetLightAnglesFromKeys(source.entities[entity]);
     }
 
     const auto& targetOrigin = source.entityInfos[*target].origin;
@@ -1468,9 +1465,9 @@ static GoldSrcRender::Vector3 GetSpotLightAngles(const BSPConversionSource& sour
     if (!bAtLight)
         return GetLightAnglesToward(origin, targetOrigin);
 
-    diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, label + "names an entity at the light's origin; the spot light is aimed by its angles");
+    diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::InvalidEntityValue, label + "names an entity at the light's origin; the light is aimed by its angles");
 
-    return GetQRADSpotLightAngles(source.entities[entity]);
+    return GetLightAnglesFromKeys(source.entities[entity]);
 }
 
 //The half angles of a spot light's cone, in radians, as glTF writes them.
@@ -1547,7 +1544,7 @@ intensity is calibrated against the sun as qrad weighs the two (see s_QRADPointL
 multiplier; a spot light is calibrated as a point light, which matches qrad's spot light on its axis (qrad also
 dims it by the cosine of the angle off its axis, which glTF's spot cone does not). Compensate intensity for the root scale
 explicitly: KHR_lights_punctual does not scale light intensity with node transforms. A point light's child has the
-identity transform; a spot light's child is turned to shine along the entity's aim (see GetSpotLightAngles), with the
+identity transform; a spot light's child is turned to shine along the entity's aim (see GetQRADLightAngles), with the
 cone of ReadSpotLightCone. All validation finishes before any output is sent to the caller; a malformed entity is
 warned and kept, while overflowing final intensity fails.
 ====================
@@ -1597,7 +1594,7 @@ static bool AddLocalLights(const BSPConversionSource& source, const BSPSceneNode
         if (bSpot)
         {
             const auto cone           = ReadSpotLightCone(source.entities[entity], entity, diagnostics);
-            const auto rotation       = MakeLightAimRotation(gltf.nodes[index], GetSpotLightAngles(source, entity, diagnostics));
+            const auto rotation       = MakeLightAimRotation(gltf.nodes[index], GetQRADLightAngles(source, entity, diagnostics));
             light.name                = gltf.nodes[index].name + "_SpotLight";
             light.type                = "spot";
             light.spot.innerConeAngle = cone.innerRadians;
@@ -1668,7 +1665,8 @@ static bool AddEnvironmentLight(const BSPConversionSource& source, const BSPScen
             continue;
         }
 
-        const auto direction = GetLightDirection(info.lightAngles);
+        const auto lightAngles = GetQRADLightAngles(source, entity, diagnostics);
+        const auto direction   = GetLightDirection(lightAngles);
 
         if (convertedEntity < source.entities.size())
         {
@@ -1698,7 +1696,7 @@ static bool AddEnvironmentLight(const BSPConversionSource& source, const BSPScen
             return false;
         }
 
-        const auto rotation = MakeLightAimRotation(gltf.nodes[index], info.lightAngles);
+        const auto rotation = MakeLightAimRotation(gltf.nodes[index], lightAngles);
 
         light.name             = gltf.nodes[index].name + "_DirectionalLight";
         light.type             = "directional";
