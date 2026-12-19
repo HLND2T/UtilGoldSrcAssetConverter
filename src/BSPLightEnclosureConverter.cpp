@@ -72,7 +72,7 @@ static bool IsHiddenBrushEntity(const BSPConversionSource& source, const BSPEnti
 //The brush entities of the asset that may hold lights, each placed as its node is (SetEntityTransform in
 //BSPConverter.cpp): every entity showing an inline submodel other than the world's, but the brush water entities and
 //the brush entities the game never draws (IsHiddenBrushEntity).
-static std::vector<BSPLightEnclosureCandidate> MakeLightEnclosureCandidates(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags)
+static std::vector<BSPLightEnclosureCandidate> MakeLightEnclosureCandidates(const BSPConversionSource& source)
 {
     const auto waterEntities = FindBrushWaterEntitySet(source);
 
@@ -91,8 +91,8 @@ static std::vector<BSPLightEnclosureCandidate> MakeLightEnclosureCandidates(cons
             candidate.model  = info.modelIndex;
             candidate.origin = {info.origin.x, info.origin.y, info.origin.z};
 
-            if (IsEntityDrawnRotated(info, renderFlags[entity]))
-                candidate.rotation = MakeGoldSrcAnglesRotation(info.angles);
+            if (IsEntityDrawnRotated(info))
+                candidate.rotation = MakeGoldSrcAnglesRotation(GetEntityDrawnAngles(info));
 
             candidates.push_back(candidate);
         }
@@ -143,14 +143,14 @@ static void ReportLightEnclosure(const BSPConversionSource& source, const BSPLig
 
 //Checks the brush entities against the map's hull 0, recording and reporting those that hold lights, or reports that
 //the hull cannot be read.
-static void AddPointLightHolders(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, const std::vector<std::uint32_t>& lights, BSPPointLightHolders& holders, CConversionDiagnostics& diagnostics)
+static void AddPointLightHolders(const BSPConversionSource& source, const std::vector<std::uint32_t>& lights, BSPPointLightHolders& holders, CConversionDiagnostics& diagnostics)
 {
     BSPPointHull hull;
     const bool   bHullRead = ReadPointHullFromBSP(source.reader, hull);
 
     if (bHullRead)
     {
-        for (const auto& enclosure : FindLightEnclosures(hull, MakeLightEnclosureCandidates(source, renderFlags), MakeLightOrigins(source, lights)))
+        for (const auto& enclosure : FindLightEnclosures(hull, MakeLightEnclosureCandidates(source), MakeLightOrigins(source, lights)))
         {
             holders.entityLights[enclosure.entity]      = enclosure.lights;
             holders.lightHoldingModels[enclosure.model] = true;
@@ -164,7 +164,7 @@ static void AddPointLightHolders(const BSPConversionSource& source, const std::v
     }
 }
 
-BSPPointLightHolders FindBSPPointLightHolders(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, const std::vector<std::uint32_t>& lights, CConversionDiagnostics& diagnostics)
+BSPPointLightHolders FindBSPPointLightHolders(const BSPConversionSource& source, const std::vector<std::uint32_t>& lights, CConversionDiagnostics& diagnostics)
 {
     BSPPointLightHolders holders;
     holders.entityLights.resize(source.entities.size());
@@ -173,7 +173,7 @@ BSPPointLightHolders FindBSPPointLightHolders(const BSPConversionSource& source,
     const bool bBrushesAndLights = source.pRequest->options.bPreserveBrushEntities && !lights.empty();
 
     if (bBrushesAndLights)
-        AddPointLightHolders(source, renderFlags, lights, holders, diagnostics);
+        AddPointLightHolders(source, lights, holders, diagnostics);
 
     return holders;
 }

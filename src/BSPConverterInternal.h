@@ -202,11 +202,15 @@ constexpr std::uint32_t BSPRenderFlagStaticProp = 0x1;
 //Flags by entity, with shared submodels kept dynamic when any reference is not static.
 std::vector<std::uint32_t> MakeEntityRenderFlags(const BSPConversionSource& source, CConversionDiagnostics& diagnostics);
 
-//Whether the entity's model is drawn rotated by its angles, as its node is (BSPConverter.cpp): the game draws it rotated
-//(BSPEntityAngleUsage::Rotation), the rotation turns by more than rounding (IsNegligibleRotation), so whole turns
-//like a yaw of 360 degrees do not count, and it is no static prop (renderFlags is
-//MakeEntityRenderFlags' for it), whose spawn clears its angles.
-bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags);
+//The angles the game draws the entity's model by, as its node is rotated (BSPConverter.cpp): its angles, without the
+//yaw its spawn clears (BSPEntityAngleUsage::YawCleared, func_breakable), or none when its spawn clears them all or
+//turns them into a movement direction (Cleared, like func_wall and func_illusionary whatever their other keys, and
+//MoveDirection).
+GoldSrcRender::Vector3 GetEntityDrawnAngles(const BSPEntityInfo& info);
+
+//Whether the entity's model is drawn rotated: its drawn angles (GetEntityDrawnAngles) turn by more than rounding
+//(IsNegligibleRotation), so whole turns like a yaw of 360 degrees do not count.
+bool IsEntityDrawnRotated(const BSPEntityInfo& info);
 
 //The brush entities that hold point lights (see BSPLightEnclosures.h): entityLights[e], the entities of the lights
 //entity e's model holds in solid, in lump order; lightHoldingModels[m], whether some entity showing model m holds a
@@ -218,12 +222,12 @@ struct BSPPointLightHolders
 };
 
 //Finds the brush entities whose model holds in solid the origin of one of lights, the entities of the point lights the
-//asset exports (BSPLightEnclosureConverter.cpp), each model placed as its entity's node places it (renderFlags is
-//MakeEntityRenderFlags'). The world is not checked, nor brush water entities, whose liquid lets light through, nor brush
-//entities the game never draws, nor brush entities when the options leave them out; a model whose hull 0 tree cannot be
-//used (see ReadPointHullFromBSP) holds nothing. Each entity found is a PointLightEnclosed Info diagnostic; a hull 0 that
-//cannot be read is a PointLightEnclosed warning, and nothing is found.
-BSPPointLightHolders FindBSPPointLightHolders(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, const std::vector<std::uint32_t>& lights, CConversionDiagnostics& diagnostics);
+//asset exports (BSPLightEnclosureConverter.cpp), each model placed as its entity's node places it. The world is not
+//checked, nor brush water entities, whose liquid lets light through, nor brush entities the game never draws, nor brush
+//entities when the options leave them out; a model whose hull 0 tree cannot be used (see ReadPointHullFromBSP) holds
+//nothing. Each entity found is a PointLightEnclosed Info diagnostic; a hull 0 that cannot be read is a
+//PointLightEnclosed warning, and nothing is found.
+BSPPointLightHolders FindBSPPointLightHolders(const BSPConversionSource& source, const std::vector<std::uint32_t>& lights, CConversionDiagnostics& diagnostics);
 
 //Materials in order of first use.
 class CBSPMaterialRegistry
@@ -320,10 +324,10 @@ struct BSPMapWaterVolumes
 
 //Builds the volumes of the map's water (BSPWaterVolumeConverter.cpp), when the options export them, from the water
 //faces the geometry exports: the world's water and, when the options keep brush entities, each brush water entity's
-//(see BuildWaterVolumes), each entity's model placed as its node is (renderFlags is MakeEntityRenderFlags'). Each group that stays thin water is a
+//(see BuildWaterVolumes), each entity's model placed as its node is. Each group that stays thin water is a
 //WaterVolumeDegraded diagnostic, and the bodies and groups are counted in the statistics. Empty when the options
 //export no volumes.
-BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
+BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
 
 //Takes the faces out of the thin water primitives and returns their records by face (BSPWaterVolumeConverter.cpp): the
 //other faces keep their order, their records and their vertices, renumbered, and a thin primitive left without faces is

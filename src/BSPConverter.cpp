@@ -1066,24 +1066,37 @@ static std::string MakeEntityNodeName(const BSPConversionSource& source, std::ui
     return "ent_" + std::string(szIndex) + "_" + MakeJSONString(source.entityInfos[entity].classname, bLatin1);
 }
 
-bool IsEntityDrawnRotated(const BSPEntityInfo& info, std::uint32_t renderFlags)
+GoldSrcRender::Vector3 GetEntityDrawnAngles(const BSPEntityInfo& info)
 {
-    //CFuncWall::Spawn and CFuncIllusionary::Spawn both clear angles.
-    const bool bStaticProp = renderFlags & BSPRenderFlagStaticProp;
+    switch (info.angleUsage)
+    {
+        case BSPEntityAngleUsage::Rotation:
+            return info.angles;
+        case BSPEntityAngleUsage::YawCleared:
+            return {info.angles.x, 0, info.angles.z};
+        case BSPEntityAngleUsage::MoveDirection:
+        case BSPEntityAngleUsage::Cleared:
+            break;
+    }
 
-    return info.angleUsage == BSPEntityAngleUsage::Rotation && !bStaticProp && !IsNegligibleRotation(MakeGoldSrcAnglesRotation(info.angles));
+    return {};
+}
+
+bool IsEntityDrawnRotated(const BSPEntityInfo& info)
+{
+    return !IsNegligibleRotation(MakeGoldSrcAnglesRotation(GetEntityDrawnAngles(info)));
 }
 
 //Entity transform: the origin, and the rotation of the angles when the entity is drawn rotated by them.
-static void SetEntityTransform(const BSPEntityInfo& info, std::uint32_t renderFlags, tinygltf::Node& node)
+static void SetEntityTransform(const BSPEntityInfo& info, tinygltf::Node& node)
 {
     if (info.origin.x || info.origin.y || info.origin.z)
         node.translation = {info.origin.x, info.origin.y, info.origin.z};
 
-    if (!IsEntityDrawnRotated(info, renderFlags))
+    if (!IsEntityDrawnRotated(info))
         return;
 
-    const auto rotation = MakeGoldSrcAnglesRotation(info.angles);
+    const auto rotation = MakeGoldSrcAnglesRotation(GetEntityDrawnAngles(info));
     node.rotation       = {rotation.x, rotation.y, rotation.z, rotation.w};
 }
 
@@ -1178,7 +1191,7 @@ static BSPSceneNodes AddSceneNodes(const BSPConversionSource& source, const std:
 
         tinygltf::Node node;
         node.name = MakeEntityNodeName(source, entity);
-        SetEntityTransform(info, renderFlags[entity], node);
+        SetEntityTransform(info, node);
 
         nlohmann::json extras;
         extras["goldsrc"]                = MakeEntityExtras(source, entity, diagnostics);
@@ -2006,10 +2019,10 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     const auto renderFlags = MakeEntityRenderFlags(source, diagnostics);
 
     //The models that hold point lights take materials of their own as their geometry is built.
-    const auto lightHolders = FindBSPPointLightHolders(source, renderFlags, FindExportedLocalLights(source), diagnostics);
+    const auto lightHolders = FindBSPPointLightHolders(source, FindExportedLocalLights(source), diagnostics);
 
     //The faces of translucent brush models that are on the glass texture list take glass materials.
-    const auto glass = request.options.bExportGlass ? FindBSPGlassModels(source, renderFlags, diagnostics) : std::vector<BSPGlassModel>(source.world.submodels.size());
+    const auto glass = request.options.bExportGlass ? FindBSPGlassModels(source, diagnostics) : std::vector<BSPGlassModel>(source.world.submodels.size());
 
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
@@ -2019,7 +2032,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     CountFaces(models, statistics, diagnostics);
 
     //The volume groups replace their thin water faces with their surfaces and shells.
-    auto water = BuildBSPWaterVolumes(source, models, renderFlags, diagnostics, statistics);
+    auto water = BuildBSPWaterVolumes(source, models, diagnostics, statistics);
     AddBSPWaterVolumeGeometry(source, water, materials, models);
 
     //The thin water of the brush models is sorted by its planes, for GoldSrc's rules of a brush entity's water.

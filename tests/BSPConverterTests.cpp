@@ -1077,7 +1077,7 @@ static void TestEntityNodes()
     const auto pointGroup = FindNode(document, "Point_Entities");
     const auto parents    = NodeParents(document);
 
-    for (const auto entity : {ConverterTestWallEntity, ConverterTestDoorEntity, ConverterTestButtonEntity, ConverterTestSharedEntity})
+    for (const auto entity : {ConverterTestTankEntity, ConverterTestDoorEntity, ConverterTestButtonEntity, ConverterTestSharedEntity})
         Require(parents[FindEntityNode(document, entity)] == brushGroup, "brush entities are under Brush_Entities");
 
     for (const auto entity : {ConverterTestPlayerEntity, ConverterTestLightEntity, ConverterTestInvalidEntity, ConverterTestSpriteEntity, ConverterTestPathEntity})
@@ -1086,19 +1086,19 @@ static void TestEntityNodes()
         Require(parents[node] == pointGroup && FindChildMesh(document, node) < 0 && !document.gltf["nodes"][node].contains("mesh"), "point entities are nodes without mesh");
     }
 
-    Require(document.gltf["nodes"][FindEntityNode(document, ConverterTestWallEntity)]["name"] == "ent_0000_func_wall", "node names show the entity index and class");
+    Require(document.gltf["nodes"][FindEntityNode(document, ConverterTestTankEntity)]["name"] == "ent_0000_func_tank", "node names show the entity index and class");
     Require(run.result.statistics.brushEntityNodeCount == 4 && run.result.statistics.pointEntityNodeCount == 5 && run.result.statistics.entityCount == ConverterTestEntityCount, "entity node statistics");
 
     //Entities 0 and 4 show model 1: one mesh, two nodes with their own transforms.
-    const auto wall   = FindEntityNode(document, ConverterTestWallEntity);
+    const auto tank   = FindEntityNode(document, ConverterTestTankEntity);
     const auto shared = FindEntityNode(document, ConverterTestSharedEntity);
-    const auto mesh   = FindChildMesh(document, wall);
+    const auto mesh   = FindChildMesh(document, tank);
 
     Require(mesh >= 0 && mesh == FindChildMesh(document, shared) && mesh == ModelMesh(document, ConverterTestSharedModel, "surface"), "brush entities of one model share its mesh");
-    Require(document.gltf["nodes"][wall]["translation"] != document.gltf["nodes"][shared]["translation"], "the sharing nodes keep their own transforms");
-    Require(document.Goldsrc()["models"][ConverterTestSharedModel]["entities"] == json::array({ConverterTestWallEntity, ConverterTestSharedEntity}), "the model lists the entities showing it");
+    Require(document.gltf["nodes"][tank]["translation"] != document.gltf["nodes"][shared]["translation"], "the sharing nodes keep their own transforms");
+    Require(document.Goldsrc()["models"][ConverterTestSharedModel]["entities"] == json::array({ConverterTestTankEntity, ConverterTestSharedEntity}), "the model lists the entities showing it");
 
-    //The door, button and wall show models 2, 3 and 1; the door's model also has a sky mesh, the button's water.
+    //The door, button and tank show models 2, 3 and 1; the door's model also has a sky mesh, the button's water.
     Require(FindChildMesh(document, FindEntityNode(document, ConverterTestDoorEntity)) == ModelMesh(document, ConverterTestSkyModel, "surface"), "the door shows model 2");
     Require(ModelMesh(document, ConverterTestWaterModel, "water") >= 0, "submodel water stays with its submodel");
 
@@ -1137,8 +1137,8 @@ static void TestEntityKeyValues()
     Require(door["entityIndex"] == ConverterTestDoorEntity && door["classname"] == "func_door" && door["originalModelString"] == "*2" && door["bspModelIndex"] == 2, "brush entity identity");
     Require(door["originalOrigin"] == json::array({10.0, 0.0, 0.0}) && door["originalAngles"] == json::array({0.0, 90.0, 0.0}), "original origin and angles");
 
-    const auto& wall = document.gltf["nodes"][FindEntityNode(document, ConverterTestWallEntity)]["extras"]["goldsrc"];
-    Require(wall["render"]["rendermode"] == 4 && wall["render"]["renderamt"] == 200, "render properties");
+    const auto& tank = document.gltf["nodes"][FindEntityNode(document, ConverterTestTankEntity)]["extras"]["goldsrc"];
+    Require(tank["render"]["rendermode"] == 4 && tank["render"]["renderamt"] == 200, "render properties");
 
     //"angle" turns into angles as ED_ParseEntity does: a yaw, or -1 for straight up.
     const auto& player = document.gltf["nodes"][FindEntityNode(document, ConverterTestPlayerEntity)]["extras"]["goldsrc"];
@@ -1204,9 +1204,9 @@ static void TestTransforms()
         Vec3          angles;
     };
 
-    //The wall rotates by its angles; the door's angles are its movement direction (SetMovedir), so it is unrotated.
+    //The tank rotates by its angles; the door's angles are its movement direction (SetMovedir), so it is unrotated.
     const Expectation expectations[] = {
-        {ConverterTestWallEntity, {100, 200, 300}, {10, 90, 30}},
+        {ConverterTestTankEntity, {100, 200, 300}, {10, 90, 30}},
         {ConverterTestSharedEntity, {-50, 0, 0}, {0, 0, 0}},
         {ConverterTestDoorEntity, {10, 0, 0}, {0, 0, 0}},
         {ConverterTestButtonEntity, {0, 0, 0}, {0, 0, 0}},
@@ -3305,6 +3305,61 @@ static void TestStaticProps()
     }
 }
 
+//The entity node of a map of the worldspawn and one brush entity of class classname showing model 1 with fields.
+static json ConvertBrushEntityNode(const std::string& classname, const std::string& fields)
+{
+    constexpr std::uint32_t s_BrushEntity = 1;
+
+    const auto    entities = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"" + classname + "\"\n\"model\" \"*1\"\n" + fields + "}\n";
+    ConversionRun run;
+    const auto    document = ConvertAndParse(AssembleTestBSP(MakeConverterTestLumps(entities.c_str())), {}, run);
+
+    return document.gltf["nodes"][FindEntityNode(document, s_BrushEntity)];
+}
+
+//The classes whose spawn clears their angles unused (CFuncWall::Spawn, CFuncIllusionary::Spawn) are drawn unrotated also
+//when they are no static prop, as a targetname makes them; CBreakable::Spawn clears only the yaw, of func_breakable and
+//of a func_pushable with SF_PUSH_BREAKABLE, read as atoi reads it (#2524).
+static void TestSpawnClearedEntityAngles()
+{
+    const std::string placement = "\"origin\" \"100 200 300\"\n\"angles\" \"10 90 30\"\n";
+
+    for (const auto* szClass : {"func_wall", "func_wall_toggle", "func_monsterclip", "func_illusionary"})
+    {
+        const auto node = ConvertBrushEntityNode(szClass, "\"targetname\" \"controlled\"\n" + placement);
+        Require(node["extras"]["goldsrc"]["renderFlags"] == 0, "a brush with a targetname is runtime-owned");
+        Require(node["extras"]["goldsrc"]["angleUsage"] == "cleared" && !node.contains("rotation"), "a class whose spawn clears its angles is not rotated, whatever its keys");
+        Require(node["translation"] == json::array({100, 200, 300}), "a class whose spawn clears its angles keeps its origin");
+    }
+
+    //func_tank keeps its angles: its nodes give the rotation of the angles with and without the yaw.
+    const auto turned  = ConvertBrushEntityNode("func_tank", placement)["rotation"];
+    const auto unyawed = ConvertBrushEntityNode("func_tank", "\"angles\" \"10 0 30\"\n")["rotation"];
+    Require(turned != unyawed, "the yaw changes the rotation");
+
+    struct YawCase
+    {
+        const char* szClass;
+        const char* szSpawnFlags;
+        bool        bYawCleared;
+        const char* szWhat;
+    };
+
+    const YawCase cases[] = {
+        {"func_breakable", "0", true, "a func_breakable's spawn clears its yaw"},
+        {"func_pushable", "128", true, "a breakable func_pushable's spawn clears its yaw"},
+        {"func_pushable", "129junk", true, "the spawn flags are read as atoi reads them"},
+        {"func_pushable", "1", false, "a func_pushable that is not breakable keeps its yaw"},
+    };
+
+    for (const auto& test : cases)
+    {
+        const auto node = ConvertBrushEntityNode(test.szClass, placement + "\"spawnflags\" \"" + test.szSpawnFlags + "\"\n");
+        Require(node["extras"]["goldsrc"]["angleUsage"] == (test.bYawCleared ? "yawCleared" : "rotation"), test.szWhat);
+        Require(node["rotation"] == (test.bYawCleared ? unyawed : turned), test.szWhat);
+    }
+}
+
 //The generated shadow proxy of a map (docs/ShadowProxy.md): its files, its manifest entry, its structure and the options
 //that shape it.
 constexpr std::size_t s_SHA256HexLength = 64;
@@ -3599,7 +3654,7 @@ constexpr char s_EnclosureEntities[] = "{\n\"classname\" \"worldspawn\"\n}\n"
                                        "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*1\"\n}\n"
                                        "{\n\"classname\" \"func_wall\"\n\"model\" \"*2\"\n\"origin\" \"0 0 -100\"\n}\n"
                                        "{\n\"classname\" \"func_wall\"\n\"model\" \"*3\"\n\"skin\" \"-3\"\n}\n"
-                                       "{\n\"classname\" \"func_wall\"\n\"model\" \"*4\"\n\"targetname\" \"turned\"\n\"angles\" \"0 0 180\"\n}\n"
+                                       "{\n\"classname\" \"func_tank\"\n\"model\" \"*4\"\n\"angles\" \"0 0 180\"\n}\n"
                                        "{\n\"classname\" \"light\"\n\"origin\" \"32 32 -16\"\n}\n"
                                        "{\n\"classname\" \"light\"\n\"origin\" \"32 32 16\"\n}\n"
                                        "{\n\"classname\" \"light_spot\"\n\"origin\" \"32 32 -16\"\n}\n"
@@ -3944,16 +3999,15 @@ constexpr std::uint32_t s_StaticWaterModel = ConverterTestUnusedModel;
 //The entity appended after the test entities.
 constexpr std::uint32_t s_AppendedWaterEntity = ConverterTestEntityCount;
 
-//The test BSP with three brush water entities: entity 0, a func_wall rendered as additive (not a static prop) and drawn
-//rotated, and entity 4, both showing model 1; and an appended func_illusionary showing model 4 with angles, a static
-//prop whose spawn clears them. The models reach s_WaterDepth below the floor, where their trees' solid leaf, the
-//water, lies.
-static std::vector<std::uint8_t> MakeBSPWithBrushWater()
+//The test BSP with three brush water entities: entity 0, a func_tank rendered as additive (not a static prop) and drawn
+//rotated, and entity 4, both showing model 1; and an appended func_illusionary showing model 4 with angles, which its
+//spawn clears, and the keys illusionaryKeys: a static prop without any. The models reach s_WaterDepth below the floor,
+//where their trees' solid leaf, the water, lies.
+static std::vector<std::uint8_t> MakeBSPWithBrushWater(const std::string& illusionaryKeys)
 {
     static const std::string s_RotatedOrigin = "\"origin\" \"100 200 300\"\n";
     static const std::string s_SharedOrigin  = "\"origin\" \"-50 0 0\"\n";
     static const std::string s_SkinField     = std::string("\"skin\" \"") + s_WaterSkin + "\"\n";
-    static const std::string s_StaticWater   = "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*" + std::to_string(s_StaticWaterModel) + "\"\n" + s_SkinField + "\"angles\" \"0 45 0\"\n}\n";
 
     constexpr float     s_WaterDepth    = -64.0f;
     const std::uint32_t s_WaterModels[] = {ConverterTestSharedModel, s_StaticWaterModel};
@@ -3963,11 +4017,11 @@ static std::vector<std::uint8_t> MakeBSPWithBrushWater()
     for (const auto* pOrigin : {&s_RotatedOrigin, &s_SharedOrigin})
     {
         const auto position = entities.find(*pOrigin);
-        Require(position != std::string::npos && entities.find(*pOrigin, position + 1) == std::string::npos, "each func_wall of model 1 has its own origin");
+        Require(position != std::string::npos && entities.find(*pOrigin, position + 1) == std::string::npos, "each entity of model 1 has its own origin");
         entities.insert(position + pOrigin->size(), s_SkinField);
     }
 
-    entities += s_StaticWater;
+    entities += "{\n\"classname\" \"func_illusionary\"\n\"model\" \"*" + std::to_string(s_StaticWaterModel) + "\"\n" + s_SkinField + "\"angles\" \"0 45 0\"\n" + illusionaryKeys + "}\n";
 
     auto lumps = MakeConverterTestLumps(entities.c_str());
 
@@ -3978,18 +4032,23 @@ static std::vector<std::uint8_t> MakeBSPWithBrushWater()
 }
 
 //A brush water entity whose model another entity shows, or which rotates its model, stays thin water; entity 0 is
-//brush water like any other; a static prop's angles do not rotate its water, as they do not rotate its node.
+//brush water like any other; a func_illusionary's angles do not rotate its water, as they do not rotate its node, also
+//when a targetname keeps it from being a static prop (#2524).
 static void TestBrushWaterVolumeBlocks()
 {
-    const auto run = Convert(MakeBSPWithBrushWater(), {});
+    const auto run = Convert(MakeBSPWithBrushWater({}), {});
     Require(run.result.bSuccess && run.result.statistics.waterBodyCount == 3 && run.result.statistics.waterVolumeCount == 0, "each brush water entity's water is a body, none a volume");
 
-    const auto rotated = "the entity rotates its model (body 0 of model " + std::to_string(ConverterTestSharedModel) + " (entity " + std::to_string(ConverterTestWallEntity) + "))";
+    const auto rotated = "the entity rotates its model (body 0 of model " + std::to_string(ConverterTestSharedModel) + " (entity " + std::to_string(ConverterTestTankEntity) + "))";
     const auto shared  = "more than one entity shows the model (body 0 of model " + std::to_string(ConverterTestSharedModel) + " (entity " + std::to_string(ConverterTestSharedEntity) + "))";
     const auto still   = "(body 0 of model " + std::to_string(s_StaticWaterModel) + " (entity " + std::to_string(s_AppendedWaterEntity) + "))";
     Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, rotated), "entity 0's rotated water stays thin, named by its own index");
     Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, shared), "the shared model's water stays thin");
     Require(HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, still) && !HasDiagnosticSaying(run.result, DiagnosticCode::WaterVolumeDegraded, "the entity rotates its model " + still), "the static prop's water is not rotated");
+
+    const auto controlled = Convert(MakeBSPWithBrushWater("\"targetname\" \"pool\"\n"), {});
+    Require(controlled.result.bSuccess && controlled.result.statistics.waterBodyCount == 3, "the controlled func_illusionary's water is a body");
+    Require(HasDiagnosticSaying(controlled.result, DiagnosticCode::WaterVolumeDegraded, still) && !HasDiagnosticSaying(controlled.result, DiagnosticCode::WaterVolumeDegraded, "the entity rotates its model " + still), "the controlled func_illusionary's water is not rotated");
 }
 
 //The entity showing the water model, func_button entity 3, as the test entities write it.
@@ -4293,7 +4352,7 @@ static void TestTakeWaterFaces()
 //Without brush entities in the asset, their water neither has bodies nor joins the world's volumes.
 static void TestWaterVolumesWithoutBrushEntities()
 {
-    const auto file = MakeBSPWithBrushWater();
+    const auto file = MakeBSPWithBrushWater({});
 
     BSPConversionOptions withoutBrushes;
     withoutBrushes.bPreserveBrushEntities = false;
@@ -4736,6 +4795,7 @@ int main(int argc, char** argv)
     TestEntityNodes();
     TestEntityKeyValues();
     TestStaticProps();
+    TestSpawnClearedEntityAngles();
     TestPointLightEntities();
     TestPointLightStyles();
     TestPointLightIntensityScale();

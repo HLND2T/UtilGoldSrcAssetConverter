@@ -1,9 +1,15 @@
 # `extras.goldsrc` schema
 
-Version 12 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 13 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 13 adds `angleUsage: "cleared"` for the classes whose spawn clears their angles unused (`func_wall`,
+`func_wall_toggle`, `func_monsterclip`, `func_illusionary`), whose nodes never rotate, whatever their other keys;
+version 12 called them `"rotation"` and rotated those that were no static prop (#2524). It also adds
+`angleUsage: "yawCleared"` for `func_breakable` and a `func_pushable` with the `SF_PUSH_BREAKABLE` spawn flag (128),
+whose spawn clears the yaw: their nodes turn by the pitch and roll only, where version 12 turned them by the yaw too.
 
 Version 12 writes `omittedWaterFaces` of `models[]` again, for the brush models shown only by static props, whose
 water carries no `waterPlaneDistance` (see `BSPConversion.md`, "Water of brush entities").
@@ -201,7 +207,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 | `bspModelIndex` | integer | the inline model shown (0 for the worldspawn), else `-1` |
 | `originalOrigin` | vector | the `origin` key as parsed, when present |
 | `originalAngles` | vector | `pitch yaw roll` from `angles`/`angle` as the engine parses them, when present |
-| `angleUsage` | string | `"rotation"`: the node's rotation applies the angles; `"moveDirection"`: the class uses them as a movement direction (doors, buttons, plats, conveyors, water, triggers) and the node has no rotation |
+| `angleUsage` | string | `"rotation"`: the node's rotation applies the angles; `"moveDirection"`: the class uses them as a movement direction (doors, buttons, plats, conveyors, water, triggers) and the node has no rotation; `"cleared"` (version 13): the class's spawn clears them unused (`func_wall`, `func_wall_toggle`, `func_monsterclip`, `func_illusionary`) and the node has no rotation; `"yawCleared"` (version 13): the class's spawn clears the yaw (`func_breakable`, `func_pushable` with `SF_PUSH_BREAKABLE`) and the node's rotation applies the pitch and roll only |
 | `render` | object | `rendermode`, `renderamt`, `renderfx` (integers, as `atoi`) and `rendercolor` (`[r, g, b]`), those present; omitted when none |
 | `keyvalues` | array | every pair in file order, duplicates and unknown keys included: `[key, value]`, or `[key, value, "latin1"]` when the pair was not UTF-8; omitted without `bPreserveEntityKeyValues` |
 | `occludesLights` | boolean | `false` for a brush entity whose model holds a point light (see below), or is shown by another entity whose model holds one: its geometry shadows no light; absent otherwise |
@@ -215,8 +221,8 @@ without raw key values. The converter defaults `func_wall` and `func_illusionary
 without a non-empty `targetname` or `globalname`, and with `rendermode`, `renderfx`, `effects`, `frame` and `spawnflags`
 zero or absent. Malformed values keep runtime ownership. If a submodel has both static and runtime references, all its
 references remain runtime-owned, with a diagnostic. Other entities have zero flags. Readers ignore unknown bits.
-Static props retain their original metadata; their node rotation follows Spawn: both `func_wall` and
-`func_illusionary` clear it. Package renderers retain the marked subtree and suppress runtime instances of the same
+Static props retain their original metadata; their nodes have no rotation, as for every `func_wall` and
+`func_illusionary` (`angleUsage: "cleared"`). Package renderers retain the marked subtree and suppress runtime instances of the same
 submodel. The flag does not change game logic or collision. Old packages without it need reconversion for this behavior.
 
 GoldSrc's light compilers only let the world (model 0) shadow a light, so maps put light entities inside the brush that
@@ -234,7 +240,8 @@ faces of the same texture keep shadowing; and every entity showing the model say
 not reported. A model whose hull 0 tree cannot be used (a cycle) holds nothing, as for the water volumes.
 
 The node's TRS is the entity transform in GoldSrc coordinates: translation = origin, rotation = the engine's
-`R_GetEntityTransform` rotation (yaw about z, pitch about y, roll about x) for `angleUsage: "rotation"`. Brush entity
+`R_GetEntityTransform` rotation (yaw about z, pitch about y, roll about x) for `angleUsage: "rotation"`, and the
+same rotation with a yaw of 0 for `angleUsage: "yawCleared"`. Brush entity
 nodes show their model through child nodes named `Model_<n>_<Geometry|Sky|Water>` that reference the model's shared
 meshes; point entity nodes have no mesh.
 
@@ -292,7 +299,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `12` |
+| `schemaVersion` | integer | `13` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |

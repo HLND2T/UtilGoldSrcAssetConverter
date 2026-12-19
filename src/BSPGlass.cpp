@@ -253,7 +253,7 @@ Vector3d GetGlassSolidShift(const std::vector<BSPBuriedGlassFace>& buriedFaces, 
 }
 
 //The origins of the entities showing model, or none when one of them is drawn rotated, which the probes do not follow.
-static std::vector<Vector3d> FindUnrotatedGlassOrigins(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, std::uint32_t model)
+static std::vector<Vector3d> FindUnrotatedGlassOrigins(const BSPConversionSource& source, std::uint32_t model)
 {
     std::vector<Vector3d> origins;
 
@@ -264,7 +264,7 @@ static std::vector<Vector3d> FindUnrotatedGlassOrigins(const BSPConversionSource
         if (info.modelKind != BSPEntityModelKind::Inline || info.modelIndex != model)
             continue;
 
-        if (IsEntityDrawnRotated(info, renderFlags[i]))
+        if (IsEntityDrawnRotated(info))
             return {};
 
         origins.push_back(ToVector3d(info.origin));
@@ -307,7 +307,7 @@ static void FindBuriedGlassFaces(const BSPConversionSource& source, const BSPPoi
     }
 }
 
-std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics)
+std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source, CConversionDiagnostics& diagnostics)
 {
     const auto amounts = FindBSPGlassAmounts(source);
 
@@ -332,7 +332,7 @@ std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source,
         if (!bHullRead)
             continue;
 
-        FindBuriedGlassFaces(source, hull, FindUnrotatedGlassOrigins(source, renderFlags, model), model, glass[model]);
+        FindBuriedGlassFaces(source, hull, FindUnrotatedGlassOrigins(source, model), model, glass[model]);
 
         if (!glass[model].buriedFaces.empty())
         {

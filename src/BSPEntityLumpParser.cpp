@@ -2,6 +2,7 @@
 
 #include "ConversionCommon.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -26,6 +27,17 @@ constexpr std::size_t BSPVectorComponents = 3;
 static const char* const s_MoveDirectionClasses[] = {"func_door", "func_water", "momentary_door", "func_button", "func_conveyor", "func_plat", "func_platrot"};
 static const char        s_TriggerClassPrefix[]   = "trigger_";
 
+//Brush entity classes whose HLSDK spawn function clears their angles without using them (see BSPEntityAngleUsage):
+//CFuncWall::Spawn, which func_wall_toggle and func_monsterclip also call, and CFuncIllusionary::Spawn. func_conveyor
+//calls CFuncWall::Spawn too, after taking its movement direction from them, so it is a move direction class.
+static const char* const s_ClearedAngleClasses[] = {"func_wall", "func_wall_toggle", "func_monsterclip", "func_illusionary"};
+
+//CBreakable::Spawn keeps the yaw of a func_breakable for its gibs and clears it; CPushable::Spawn calls it only for a
+//func_pushable with SF_PUSH_BREAKABLE, and keeps the angles of the others.
+static const char      s_BreakableClass[]  = "func_breakable";
+static const char      s_PushableClass[]   = "func_pushable";
+constexpr std::int32_t s_PushBreakableFlag = 128;
+
 //Classes of HLSDK's CLight, whose KeyValue sets the pitch of the entity's angles from the "pitch" key.
 static const char* const s_LightClasses[] = {"light", "light_spot", "light_environment"};
 
@@ -45,6 +57,19 @@ const std::string* BSPEntity::FindEntvarsValue(const char* szField) const
     }
 
     return pValue;
+}
+
+std::int32_t ReadBSPEntityIntegerField(const BSPEntity& entity, const char* szField)
+{
+    const auto* pValue = entity.FindEntvarsValue(szField);
+
+    if (!pValue)
+        return 0;
+
+    constexpr long long s_MinInt = std::numeric_limits<std::int32_t>::min();
+    constexpr long long s_MaxInt = std::numeric_limits<std::int32_t>::max();
+
+    return static_cast<std::int32_t>(std::clamp(std::strtoll(pValue->c_str(), nullptr, 10), s_MinInt, s_MaxInt));
 }
 
 const std::string* BSPEntity::FindValue(const char* szKey) const
@@ -253,7 +278,16 @@ bool IsBSPTriggerClass(const std::string& classname)
     return classname.compare(0, sizeof(s_TriggerClassPrefix) - 1, s_TriggerClassPrefix) == 0;
 }
 
-static BSPEntityAngleUsage GetAngleUsage(const std::string& classname)
+//Whether the spawn function of the entity's class is CBreakable::Spawn, which clears the yaw.
+static bool IsYawClearedEntity(const BSPEntity& entity, const std::string& classname)
+{
+    if (classname == s_BreakableClass)
+        return true;
+
+    return classname == s_PushableClass && (ReadBSPEntityIntegerField(entity, "spawnflags") & s_PushBreakableFlag) != 0;
+}
+
+static BSPEntityAngleUsage GetAngleUsage(const BSPEntity& entity, const std::string& classname)
 {
     if (IsBSPTriggerClass(classname))
         return BSPEntityAngleUsage::MoveDirection;
@@ -263,6 +297,15 @@ static BSPEntityAngleUsage GetAngleUsage(const std::string& classname)
         if (classname == szClass)
             return BSPEntityAngleUsage::MoveDirection;
     }
+
+    for (const auto* szClass : s_ClearedAngleClasses)
+    {
+        if (classname == szClass)
+            return BSPEntityAngleUsage::Cleared;
+    }
+
+    if (IsYawClearedEntity(entity, classname))
+        return BSPEntityAngleUsage::YawCleared;
 
     return BSPEntityAngleUsage::Rotation;
 }
@@ -308,7 +351,7 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
         info.classname = *pClassname;
 
     info.bWorldspawn = info.classname == "worldspawn";
-    info.angleUsage  = GetAngleUsage(info.classname);
+    info.angleUsage  = GetAngleUsage(entity, info.classname);
 
     if (const auto* pModel = entity.FindValue("model"))
     {

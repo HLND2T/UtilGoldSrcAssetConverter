@@ -101,19 +101,19 @@ static void TestDocument(const std::filesystem::path& path)
         }
     }
 
-    //The wall entity: origin (100, 200, 300) under the root's -90 degree rotation about x.
-    const auto* pWall = FindNode(model, "ent_0000_func_wall");
-    Require(pWall && pWall->Children.size() == 1 && pWall->Children[0]->pMesh, "the brush entity node shows its mesh through a child");
-    Require(std::fabs(pWall->Translation.x - 100) < s_Tolerance && std::fabs(pWall->Translation.y - 200) < s_Tolerance && std::fabs(pWall->Translation.z - 300) < s_Tolerance, "entity translation");
+    //The tank entity: origin (100, 200, 300) under the root's -90 degree rotation about x.
+    const auto* pTank = FindNode(model, "ent_0000_func_tank");
+    Require(pTank && pTank->Children.size() == 1 && pTank->Children[0]->pMesh, "the brush entity node shows its mesh through a child");
+    Require(std::fabs(pTank->Translation.x - 100) < s_Tolerance && std::fabs(pTank->Translation.y - 200) < s_Tolerance && std::fabs(pTank->Translation.z - 300) < s_Tolerance, "entity translation");
 
     const auto* pShared = FindNode(model, "ent_0004_func_wall");
-    Require(pShared && pShared->Children[0]->pMesh == pWall->Children[0]->pMesh, "entities of one model share its mesh");
+    Require(pShared && pShared->Children[0]->pMesh == pTank->Children[0]->pMesh, "entities of one model share its mesh");
 
     GLTF::ModelTransforms transforms;
     model.ComputeTransforms(0, transforms);
 
     //GoldSrc (100, 200, 300) is glTF (100, 300, -200).
-    const auto& global = transforms.NodeGlobalMatrices[pWall->Index];
+    const auto& global = transforms.NodeGlobalMatrices[pTank->Index];
     Require(std::fabs(global._41 - 100) < s_Tolerance && std::fabs(global._42 - 300) < s_Tolerance && std::fabs(global._43 + 200) < s_Tolerance, "the root turns GoldSrc coordinates into glTF's");
 
     Require(FindNode(model, "ent_0005_info_player_start") && !FindNode(model, "ent_0005_info_player_start")->pMesh, "point entities load as nodes without mesh");
