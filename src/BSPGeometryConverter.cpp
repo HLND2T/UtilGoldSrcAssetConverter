@@ -34,16 +34,6 @@ static std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFac
 }
 
 //Corners of a triangle in an index list.
-//Whether a drawn face of miptex miptex in a model of the glass amount glassAmount (FindBSPGlassModels) is glass: the
-//model is glass and the miptex is on the source's glass texture list.
-static bool IsGlassFace(const BSPConversionSource& source, std::uint32_t glassAmount, std::uint32_t miptex)
-{
-    const auto& miptexes = source.reader.GetMiptexes();
-    const bool  bMiptex  = miptex < miptexes.size() && miptexes[miptex].bPresent;
-
-    return glassAmount && bMiptex && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
-}
-
 static constexpr std::uint32_t s_TriangleCorners = 3;
 
 bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c)
@@ -65,6 +55,20 @@ static void TruncatePrimitiveVertices(BSPPrimitive& primitive, std::size_t verte
 
     if (!primitive.lightmapTexcoords.empty())
         primitive.lightmapTexcoords.resize(vertexCount);
+}
+
+//Moves the vertices of primitive from firstVertex on, those of one buried glass face (BSPGlassModel::buriedFaces) whose
+//outward normal is normal, GlassSolidGap off the solid world the face lies against.
+static void MoveOffSolid(const Vector3& normal, std::size_t firstVertex, BSPPrimitive& primitive)
+{
+    for (auto vertex = firstVertex; vertex < primitive.positions.size(); ++vertex)
+    {
+        auto& position = primitive.positions[vertex];
+
+        position.x = static_cast<float>(position.x - normal.x * GlassSolidGap);
+        position.y = static_cast<float>(position.y - normal.y * GlassSolidGap);
+        position.z = static_cast<float>(position.z - normal.z * GlassSolidGap);
+    }
 }
 
 //Copies the vertices that indices first to first + count of the BSPWorld reference, which belong to one face and are
@@ -153,7 +157,7 @@ reported as not exported. Primitives keep the faces in file order, each with its
 point light (BSPPointLightHolders::lightHoldingModels) takes materials of its own, which shadow no light.
 ====================
 */
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<std::uint32_t>& glassAmounts, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto& world   = source.world;
     const auto& reader  = source.reader;
@@ -211,9 +215,11 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 key.bTexSpecial    = group.bUnlit;
                 key.bLightmapped   = bLightmaps && !group.bUnlit;
 
-                if (IsGlassFace(source, glassAmounts[model], key.miptex))
+                const bool bGlass = glass[model].amount && IsBSPGlassMiptex(source, key.miptex);
+
+                if (bGlass)
                 {
-                    key.glassAmount     = glassAmounts[model];
+                    key.glassAmount     = glass[model].amount;
                     key.bOccludesLights = false;
                 }
 
@@ -236,6 +242,9 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 }
 
                 AppendWorldTriangles(world, surface.firstIndex, surface.indexCount, key.bLightmapped ? &atlas : nullptr, surface.lightmapPage, *pPrimitive);
+
+                if (bGlass && glass[model].buriedFaces.count(face))
+                    MoveOffSolid(reader.ReadFaceNormal(data), firstVertex, *pPrimitive);
             }
             else if (entry.waterSurface != BSPNoSurface)
             {

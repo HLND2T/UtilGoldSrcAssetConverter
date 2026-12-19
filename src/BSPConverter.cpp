@@ -2018,11 +2018,11 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     const auto lightHolders = FindBSPPointLightHolders(source, renderFlags, FindExportedLocalLights(source), diagnostics);
 
     //The faces of translucent brush models that are on the glass texture list take glass materials.
-    const auto glassAmounts = request.options.bExportGlass ? FindBSPGlassModels(source) : std::vector<std::uint32_t>(source.world.submodels.size());
+    const auto glass = request.options.bExportGlass ? FindBSPGlassModels(source, renderFlags, diagnostics) : std::vector<BSPGlassModel>(source.world.submodels.size());
 
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
-    BuildBSPModelGeometry(source, atlas, lightHolders, glassAmounts, materials, models);
+    BuildBSPModelGeometry(source, atlas, lightHolders, glass, materials, models);
 
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);

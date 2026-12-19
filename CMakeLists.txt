@@ -263,6 +263,15 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   endif()
   add_test(NAME UtilGoldSrcAssetConverter.BSPLightEnclosures COMMAND UtilGoldSrcAssetConverterBSPLightEnclosuresTests)
 
+  add_executable(UtilGoldSrcAssetConverterBSPGlassTests tests/BSPGlassTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE UtilGoldSrcAssetConverterCore)
+  target_include_directories(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.BSPGlass COMMAND UtilGoldSrcAssetConverterBSPGlassTests)
+
   add_executable(UtilGoldSrcAssetConverterBSPWaterVolumeTests tests/BSPWaterVolumeTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterBSPWaterVolumeTests PRIVATE UtilGoldSrcAssetConverterCore)
   target_include_directories(UtilGoldSrcAssetConverterBSPWaterVolumeTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

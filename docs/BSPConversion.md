@@ -478,6 +478,14 @@ The same texture elsewhere, on the world or on a brush entity drawn opaque, keep
 entities of different amounts takes the largest; a renderer draws the glass whatever amount above 0 an entity has at
 runtime.
 
+Glass often lies against the world: de_piranesi's panes stand in window frames, their backs on the posters behind
+them. Such a face shares its plane with the world's face, which a ray through the glass then meets at the same
+distance as the glass, and may pass by. A glass face lies against solid world when its centroid and its corners,
+moved 1 unit toward the centroid, are all `CONTENTS_SOLID` in the world's hull 0 1 unit outside the face, at the
+origins of all the entities showing its model; it is moved 0.125 units off the solid, toward the inside of its brush,
+which stays closed. Faces of a model an entity draws rotated are not checked, nor any face when hull 0 cannot be read
+(a Warning). de_piranesi's panes keep only their fronts where they were.
+
 ### Adjacent LTC area light descriptors
 
 Every successful conversion writes `<resource>/<resource>.sh9/area-lights.json` through the output sink, beside the model.

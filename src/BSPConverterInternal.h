@@ -84,6 +84,15 @@ struct BSPMaterialKey
     }
 };
 
+//The glass of a model (FindBSPGlassModels, docs/BSPConversion.md, "Glass"): the largest renderamt of the entities
+//showing it (amount), 0 when it is no glass, and its glass faces lying against solid world (buriedFaces), which are
+//moved off it (GlassSolidGap).
+struct BSPGlassModel
+{
+    std::uint32_t           amount{};
+    std::set<std::uint32_t> buriedFaces;
+};
+
 //Faces of one model sharing a kind and a material, and the face records of the primitive (see
 //docs/GoldSrcBSPExtrasSchema.md, "Face records").
 struct BSPFaceRecord
@@ -244,9 +253,10 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //surfaces rebuilt from the file (see ExtractBSPFace), each face in exactly one primitive of its model. Triangles
 //without area are left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left
 //without faces is removed. The materials of a model in lightHolders.lightHoldingModels shadow no light
-//(BSPMaterialKey::bOccludesLights). The drawn faces of a model of a glassAmounts amount (FindBSPGlassModels) above 0
-//whose texture is a glass texture of the source take glass materials (BSPMaterialKey::glassAmount).
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<std::uint32_t>& glassAmounts, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+//(BSPMaterialKey::bOccludesLights). The drawn faces of a model that is glass (glass, by model, see FindBSPGlassModels)
+//whose texture is a glass texture of the source take glass materials (BSPMaterialKey::glassAmount); those lying against
+//solid world (BSPGlassModel::buriedFaces) are moved GlassSolidGap off it, toward the inside of their brush.
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
 //(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,

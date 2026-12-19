@@ -105,7 +105,60 @@ static std::uint32_t GetEntityGlassAmount(const BSPEntity& entity)
     return static_cast<std::uint32_t>(std::clamp(std::ceil(amount), 1.0, static_cast<double>(MaxRenderAmount)));
 }
 
-std::vector<std::uint32_t> FindBSPGlassModels(const BSPConversionSource& source)
+bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex)
+{
+    const auto& miptexes = source.reader.GetMiptexes();
+    const bool  bMiptex  = miptex < miptexes.size() && miptexes[miptex].bPresent;
+
+    return bMiptex && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
+}
+
+static Vector3d ToVector3d(const Vector3& vector)
+{
+    return {vector.x, vector.y, vector.z};
+}
+
+bool IsGlassFaceBuried(const BSPPointHull& hull, const std::vector<Vector3>& polygon, const Vector3& normal, const std::vector<Vector3d>& origins)
+{
+    if (polygon.empty() || origins.empty())
+        return false;
+
+    Vector3d centroid;
+
+    for (const auto& corner : polygon)
+        centroid = centroid + ToVector3d(corner);
+
+    centroid = centroid * (1.0 / static_cast<double>(polygon.size()));
+
+    std::vector<Vector3d> samples{centroid};
+
+    for (const auto& corner : polygon)
+    {
+        const auto   toCentroid = centroid - ToVector3d(corner);
+        const double distance   = Length(toCentroid);
+        const double inset      = distance > 0 ? std::min(GlassProbeInset, distance) / distance : 0.0;
+
+        samples.push_back(ToVector3d(corner) + toCentroid * inset);
+    }
+
+    const auto outward = ToVector3d(normal) * GlassProbeDistance;
+
+    for (const auto& origin : origins)
+    {
+        for (const auto& sample : samples)
+        {
+            std::int32_t contents{};
+
+            if (!GetPointHullContents(hull, BSPWorldModel, origin + sample + outward, contents) || contents != BSPContentsSolid)
+                return false;
+        }
+    }
+
+    return true;
+}
+
+//The glass amount of every model of the source (see FindBSPGlassModels).
+static std::vector<std::uint32_t> FindBSPGlassAmounts(const BSPConversionSource& source)
 {
     std::vector<std::uint32_t> amounts(source.world.submodels.size());
     std::vector<bool>          opaqueModels(amounts.size());
@@ -133,6 +186,83 @@ std::vector<std::uint32_t> FindBSPGlassModels(const BSPConversionSource& source)
     }
 
     return amounts;
+}
+
+//The origins of the entities showing model, or none when one of them is drawn rotated, which the probes do not follow.
+static std::vector<Vector3d> FindUnrotatedGlassOrigins(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, std::uint32_t model)
+{
+    std::vector<Vector3d> origins;
+
+    for (std::size_t i = 0; i < source.entityInfos.size(); ++i)
+    {
+        const auto& info = source.entityInfos[i];
+
+        if (info.modelKind != BSPEntityModelKind::Inline || info.modelIndex != model)
+            continue;
+
+        if (IsEntityDrawnRotated(info, renderFlags[i]))
+            return {};
+
+        origins.push_back(ToVector3d(info.origin));
+    }
+
+    return origins;
+}
+
+//Finds the buried glass faces of model (see FindBSPGlassModels).
+static void FindBuriedGlassFaces(const BSPConversionSource& source, const BSPPointHull& hull, const std::vector<Vector3d>& origins, std::uint32_t model, BSPGlassModel& glass)
+{
+    const auto& world     = source.world;
+    const auto& submodel  = world.submodels[model];
+    const bool  bTextures = !source.reader.GetMiptexes().empty();
+
+    std::vector<Vector3> polygon;
+
+    for (std::uint32_t i = 0; i < submodel.faceCount; ++i)
+    {
+        const auto face = submodel.firstFace + i;
+        const auto data = source.reader.ReadFace(face);
+
+        const bool bDrawn = world.faces[submodel.firstFaceEntry + i].surface != BSPNoSurface;
+        const bool bGlass = bDrawn && bTextures && IsBSPGlassMiptex(source, static_cast<std::uint32_t>(source.reader.ReadTexInfo(data.texInfo).miptex));
+
+        if (!bGlass)
+            continue;
+
+        source.reader.ReadFacePolygon(data, polygon);
+
+        if (IsGlassFaceBuried(hull, polygon, source.reader.ReadFaceNormal(data), origins))
+            glass.buriedFaces.insert(face);
+    }
+}
+
+std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics)
+{
+    const auto amounts = FindBSPGlassAmounts(source);
+
+    std::vector<BSPGlassModel> glass(amounts.size());
+
+    if (std::none_of(amounts.begin(), amounts.end(), [](std::uint32_t amount) { return amount != 0; }))
+        return glass;
+
+    BSPPointHull hull;
+    const bool   bHullRead = ReadPointHullFromBSP(source.reader, hull);
+
+    if (!bHullRead)
+        diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::UnexportedFace, "the map's hull 0 cannot be read: no glass face is moved off the solid world it lies against");
+
+    for (std::uint32_t model = 0; model < glass.size(); ++model)
+    {
+        glass[model].amount = amounts[model];
+
+        if (!amounts[model])
+            continue;
+
+        if (bHullRead)
+            FindBuriedGlassFaces(source, hull, FindUnrotatedGlassOrigins(source, renderFlags, model), model, glass[model]);
+    }
+
+    return glass;
 }
 
 std::array<double, 3> MakeGlassTint(const std::array<double, 3>* pAverage, std::uint32_t amount)
