@@ -128,6 +128,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPAreaLightConverter.cpp
   src/BSPEntityLumpParser.cpp
   src/BSPFileReader.cpp
+  src/BSPGlass.cpp
   src/BSPGeometryConverter.cpp
   src/BSPLightEnclosureConverter.cpp
   src/BSPLightEnclosures.cpp
@@ -168,9 +169,18 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/ShadowProxyTriangleTree.cpp
   src/TinyGLTF.cpp)
 target_compile_features(UtilGoldSrcAssetConverterCore PUBLIC cxx_std_17)
+
+# The glass texture list built into the converter (docs/BSPConversion.md, "Glass"): data/GlassTextures.json as a raw
+# string literal, regenerated whenever the file changes.
+set(UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES "${CMAKE_CURRENT_SOURCE_DIR}/data/GlassTextures.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES}")
+file(READ "${UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES}" UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES_TEXT)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/BuiltInGlassTextures.inc"
+  CONTENT "R\"glass(${UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES_TEXT})glass\"\n" @ONLY)
+
 target_include_directories(UtilGoldSrcAssetConverterCore
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  PRIVATE ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}")
+  PRIVATE ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(UtilGoldSrcAssetConverterCore PUBLIC UtilGoldSrcAssetConverterInterface GoldSrcRenderCore)
 set_target_properties(UtilGoldSrcAssetConverterCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
@@ -252,6 +262,15 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
     target_compile_options(UtilGoldSrcAssetConverterBSPLightEnclosuresTests PRIVATE /bigobj /utf-8)
   endif()
   add_test(NAME UtilGoldSrcAssetConverter.BSPLightEnclosures COMMAND UtilGoldSrcAssetConverterBSPLightEnclosuresTests)
+
+  add_executable(UtilGoldSrcAssetConverterBSPGlassTests tests/BSPGlassTests.cpp)
+  target_link_libraries(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE UtilGoldSrcAssetConverterCore)
+  target_include_directories(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}")
+  if(MSVC)
+    target_compile_options(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE /bigobj /utf-8)
+  endif()
+  add_test(NAME UtilGoldSrcAssetConverter.BSPGlass COMMAND UtilGoldSrcAssetConverterBSPGlassTests)
 
   add_executable(UtilGoldSrcAssetConverterBSPWaterVolumeTests tests/BSPWaterVolumeTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterBSPWaterVolumeTests PRIVATE UtilGoldSrcAssetConverterCore)

@@ -1,4 +1,5 @@
 #include "BSPConverterInternal.h"
+#include "BSPGlass.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +55,21 @@ static void TruncatePrimitiveVertices(BSPPrimitive& primitive, std::size_t verte
 
     if (!primitive.lightmapTexcoords.empty())
         primitive.lightmapTexcoords.resize(vertexCount);
+}
+
+//Moves the vertices of primitive from firstVertex on, those of one glass face, off the buried glass faces of its model
+//they touch (GetGlassSolidShift).
+static void MoveOffSolid(const std::vector<BSPBuriedGlassFace>& buriedFaces, std::size_t firstVertex, BSPPrimitive& primitive)
+{
+    for (auto vertex = firstVertex; vertex < primitive.positions.size(); ++vertex)
+    {
+        auto&      position = primitive.positions[vertex];
+        const auto shift    = GetGlassSolidShift(buriedFaces, position);
+
+        position.x = static_cast<float>(position.x + shift.x);
+        position.y = static_cast<float>(position.y + shift.y);
+        position.z = static_cast<float>(position.z + shift.z);
+    }
 }
 
 //Copies the vertices that indices first to first + count of the BSPWorld reference, which belong to one face and are
@@ -142,7 +158,7 @@ reported as not exported. Primitives keep the faces in file order, each with its
 point light (BSPPointLightHolders::lightHoldingModels) takes materials of its own, which shadow no light.
 ====================
 */
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto& world   = source.world;
     const auto& reader  = source.reader;
@@ -200,6 +216,14 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 key.bTexSpecial    = group.bUnlit;
                 key.bLightmapped   = bLightmaps && !group.bUnlit;
 
+                const bool bGlass = glass[model].amount && IsBSPGlassMiptex(source, key.miptex);
+
+                if (bGlass)
+                {
+                    key.glassAmount     = glass[model].amount;
+                    key.bOccludesLights = false;
+                }
+
                 pPrimitive = &FindPrimitive(geometry.primitives[static_cast<std::uint32_t>(key.kind)], primitiveIndices[static_cast<std::uint32_t>(key.kind)], materials.Register(key));
 
                 record.sourceSurface  = entry.surface;
@@ -219,6 +243,9 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 }
 
                 AppendWorldTriangles(world, surface.firstIndex, surface.indexCount, key.bLightmapped ? &atlas : nullptr, surface.lightmapPage, *pPrimitive);
+
+                if (bGlass && !glass[model].buriedFaces.empty())
+                    MoveOffSolid(glass[model].buriedFaces, firstVertex, *pPrimitive);
             }
             else if (entry.waterSurface != BSPNoSurface)
             {

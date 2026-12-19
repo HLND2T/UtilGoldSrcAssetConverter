@@ -209,7 +209,9 @@ ConverterVersion 33 retries water bodies whose uniform push fails, with local of
 pinches (see "Water volumes"). ConverterVersion 34 (`UtilGoldSrcAssetConverterAPI_017`) adds
 `BSPConversionOptions::autoExposure`, which it writes into the render manifest's `autoExposure` (see "Render
 manifest"); with the default, which sets no member, the output is as before. ConverterVersion 37 and extras schema 9
-keep only the part of the brush models' thin water that GoldSrc draws (see "Water of brush entities").
+keep only the part of the brush models' thin water that GoldSrc draws (see "Water of brush entities"). ConverterVersion
+38 and extras schema 10 (`UtilGoldSrcAssetConverterAPI_019`) export the glass of translucent brush entities as thin
+glass, by a list of glass textures (see "Glass").
 
 ### Water of brush entities
 
@@ -433,6 +435,64 @@ multiplier, must fit in a float. The
 multiplier is included in the cache key and changes neither base colors nor baked lightmap data. ConverterVersion
 is 13. The public interface is `UtilGoldSrcAssetConverterAPI_007` because the options/request layout changed;
 callers must rebuild against the new header. `extras.goldsrc` is schema version 2.
+
+### Glass
+
+GoldSrc has no glass material: a map draws glass as a brush entity it blends over the scene, `kRenderTransTexture` (2)
+or `kRenderTransAdd` (5) at a `renderamt` above 0, with a texture that looks like glass. de_piranesi's poster windows
+are three `func_breakable`s of `glassblue2` at `kRenderTransAdd` 64 (HLND2T/HLND2T-DiligentGraphics#2514). Renderers
+of the asset that draw it as a scene, such as a path tracer, need to know it is glass to let light through it; a
+translucent brush entity of another texture, a light beam or a glow, is no glass.
+
+The converter keeps a list of the textures that are glass, `data/GlassTextures.json`, which the build embeds:
+
+```json
+{
+  "textures": [
+    "glassblue2"
+  ]
+}
+```
+
+`textures` holds miptex names as the engine reads them, matched whatever the case of their ASCII letters, each of 1 to
+15 bytes; other keys are ignored. A caller replaces the list with `BSPConversionRequestView::szGlassTextures`, the JSON
+text of a list of the same format (the CLI's `--glass-textures <file.json>`), and turns glass off with
+`BSPConversionOptions::bExportGlass` false (the CLI's `--no-glass`). A list that is not valid fails the conversion with
+`InvalidRequest`, even with glass off. Add a texture to the list only once a map shows that it is glass.
+
+A brush model is glass when every entity showing it draws it translucent: `rendermode` 2 or 5, read as an integer as
+the game DLL reads it, with a `renderamt` above 0. Its amount is the largest `renderamt` of those entities, rounded up
+and at most 255. Its drawn faces whose texture is on the list take a material of their own, the texture's with
+`_glass` appended to its name:
+
+- `KHR_materials_transmission` 1 and `KHR_materials_ior` 1.5, roughness 0 and metallic 0: smooth thin glass, which
+  RTXPT takes as delta transmission. No `KHR_materials_volume`: glass absorbs nothing.
+- The base color, which tints the light transmission lets through, is white blended toward the texture's average
+  linear color by amount / 255, as GoldSrc blends a `kRenderTransTexture` entity over what lies behind it, then
+  square-rooted: light crossing a closed glass brush passes two of its faces. The material shows no texture; its
+  extras name it (`glassTexture`). de_piranesi's glass lets about 78 % of the light through, tinted blue.
+- The extras say `glass: true`, `glassAmount` and `occludesLights: false`: renderers leave glass out of shadow rays,
+  and the shadow proxy leaves it out of its casters (see "Brush entities that hold point lights").
+
+The same texture elsewhere, on the world or on a brush entity drawn opaque, keeps its material. A model shown by
+entities of different amounts takes the largest; a renderer draws the glass whatever amount above 0 an entity has at
+runtime.
+
+Glass often lies against the world: de_piranesi's panes stand in window frames, their backs on the posters behind
+them. Such a face shares its plane with the world's face, which a ray through the glass then meets at the same
+distance as the glass, and may pass by. A glass face lies against solid world when its centroid and its corners,
+moved 1 unit toward the centroid, are all `CONTENTS_SOLID` in the world's hull 0 1 unit outside the face, at the
+origins of all the entities showing its model. Every vertex of the model's glass faces then moves 0.125 units off
+each such face it touches (on its plane, within its edges), toward the inside of the brush, each normal once however
+many pieces the compiler split a face into: the faces sharing a corner move it alike, so the brush stays closed, and
+the front of a pane recessed into a wall only shrinks off the side walls. Each model with such faces is a
+`GlassMovedOffSolid` Info diagnostic. Faces of a model an entity draws rotated are not checked, nor any face when hull
+0 cannot be read (a `GlassMovedOffSolid` warning). de_piranesi's panes keep their fronts in their plane.
+
+The check samples points: a face over an opening in the solid smaller than the face, which no sample falls in, or
+standing within the probe distance of a wall it does not touch, still counts as lying against solid world and moves.
+The move is too small to see, so that costs nothing visible. A list texture starting with `{`, masked with holes that
+alpha testing cuts out, is never glass: blended glass would lose the holes.
 
 ### Adjacent LTC area light descriptors
 

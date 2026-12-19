@@ -117,12 +117,12 @@ void CConversionDiagnostics::Report(DiagnosticSeverity severity, DiagnosticCode 
     m_pSink->OnDiagnostic(diagnostic);
 }
 
-bool ValidRequestString(const char* szString)
+bool ValidRequestString(const char* szString, std::uint32_t maxLength)
 {
     if (!szString)
         return true;
 
-    for (std::uint32_t i = 0; i <= MaxConversionStringLength; ++i)
+    for (std::uint32_t i = 0; i <= maxLength; ++i)
     {
         if (!szString[i])
             return true;

@@ -9,9 +9,8 @@
 namespace GoldSrcAssetConverter
 {
 //Miptex name prefixes: '{' textures are alpha tested, '-' animations tile at random.
-constexpr char s_MaskedTexturePrefix = '{';
-constexpr char s_RandomTilingPrefix  = '-';
-constexpr int  s_DecimalBase         = 10;
+constexpr char s_RandomTilingPrefix = '-';
+constexpr int  s_DecimalBase        = 10;
 
 //Highest lightstyle of a light: the engine animates 256 styles.
 constexpr int s_MaxLightStyle = 255;
@@ -396,6 +395,13 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
 
         case BSPGeometryKind::Surface:
             extras["surfaceType"] = "regular";
+
+            if (key.glassAmount)
+            {
+                extras["glass"]       = true;
+                extras["glassAmount"] = key.glassAmount;
+            }
+
             break;
     }
 
@@ -406,7 +412,7 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
         extras["occludesLights"] = false;
 
     extras["lightmapped"]    = key.bLightmapped;
-    extras["alphaTest"]      = pMiptex && pMiptex->name[0] == s_MaskedTexturePrefix;
+    extras["alphaTest"]      = pMiptex && pMiptex->name[0] == BSPMaskedTexturePrefix;
     extras["missingTexture"] = key.kind != BSPGeometryKind::Sky && (displayedSlot == NoMiptexIndex || textures.GetMiptexTexture(displayedSlot) < 0);
 
     if (key.kind == BSPGeometryKind::Surface)

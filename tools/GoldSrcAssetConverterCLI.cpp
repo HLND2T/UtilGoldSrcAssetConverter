@@ -14,6 +14,7 @@
 //                           [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]
 //                           [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]
 //                           [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
+//                           [--glass-textures <file.json> | --no-glass]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>]
 //  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
@@ -131,7 +132,7 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
                                            "--water-attenuation-distance", "--no-water-volumes", "--baseline-exposure-ev",
                                            "--auto-exposure-key", "--auto-exposure-min-ev", "--auto-exposure-max-ev", "--auto-exposure-brighten-time",
-                                           "--auto-exposure-darken-time"};
+                                           "--auto-exposure-darken-time", "--glass-textures", "--no-glass"};
 
 struct FileCloser
 {
@@ -388,6 +389,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]\n"
               "                                [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]\n"
               "                                [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]\n"
+              "                                [--glass-textures <file.json> | --no-glass]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
@@ -427,6 +429,9 @@ static void PrintUsage(std::ostream& stream)
               "      constants, at least 0\n"
               "  --no-water-volumes: neither find nor export closed water volumes: all water stays thin water faces, with no\n"
               "      water volume counts or diagnostics\n"
+              "  --glass-textures <file.json>: the glass texture list, in the format of the converter's data/GlassTextures.json,\n"
+              "      in place of the list built into the converter\n"
+              "  --no-glass: export no glass: the faces of translucent brush entities keep the materials of their textures\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
               "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
               "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
@@ -1565,6 +1570,7 @@ int main(int argc, char** argv)
     float                              shadowProxyThickness{};
     float                              shadowProxyChunkSize{};
     bool                               bAutoExposureMinEV{}, bAutoExposureMaxEV{};
+    std::filesystem::path              glassTexturesPath;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -1831,6 +1837,10 @@ int main(int argc, char** argv)
         }
         else if (argument == "--no-water-volumes")
             request.options.bExportWaterVolumes = false;
+        else if (argument == "--glass-textures" && bValue)
+            glassTexturesPath = std::filesystem::u8path(argv[++i]);
+        else if (argument == "--no-glass")
+            request.options.bExportGlass = false;
         else if (input.empty() && argument[0] != '-')
             input = argument;
         else
@@ -1873,6 +1883,36 @@ int main(int argc, char** argv)
     {
         std::cerr << "--auto-exposure-min-ev and --auto-exposure-max-ev go together\n";
         return EXIT_FAILURE;
+    }
+
+    if (!request.options.bExportGlass && !glassTexturesPath.empty())
+    {
+        std::cerr << "--glass-textures and --no-glass exclude each other\n";
+        return EXIT_FAILURE;
+    }
+
+    //The converter checks the list's text, which a terminator ends.
+    std::vector<std::uint8_t> glassTextures;
+
+    if (!glassTexturesPath.empty())
+    {
+        if (!ReadLocalFile(glassTexturesPath, glassTextures))
+        {
+            std::cerr << "cannot read " << glassTexturesPath.u8string() << '\n';
+            return EXIT_FAILURE;
+        }
+
+        //A terminator inside the file would end the list early, which the converter could not tell.
+        const bool bHasNul = std::find(glassTextures.begin(), glassTextures.end(), 0) != glassTextures.end();
+
+        if (bHasNul || glassTextures.size() > MaxGlassTextureListLength)
+        {
+            std::cerr << glassTexturesPath.u8string() << " holds a NUL byte or is longer than " << MaxGlassTextureListLength << " bytes\n";
+            return EXIT_FAILURE;
+        }
+
+        glassTextures.push_back(0);
+        request.szGlassTextures = reinterpret_cast<const char*>(glassTextures.data());
     }
 
     request.options.autoExposure.bLimits = bAutoExposureMinEV;

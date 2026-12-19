@@ -1,4 +1,5 @@
 #include "BSPConverterInternal.h"
+#include "BSPGlass.h"
 #include "CoordinateConverter.h"
 #include "HalfLifeTextureLights.h"
 #include "PNGEncoder.h"
@@ -95,6 +96,15 @@ constexpr float s_SlimeIOR            = 1.333f;
 constexpr float s_LavaIOR             = 1.5f;
 constexpr float s_LiquidRoughness     = 0.02f;
 constexpr int   s_NodeNameIndexDigits = 4;
+
+//Glass (see FindBSPGlassModels): clear soda-lime glass, smooth enough for RTXPT's delta transmission, which it takes
+//below a roughness of 0.04.
+constexpr float s_GlassTransmission = 1.0f;
+constexpr float s_GlassIOR          = 1.5f;
+constexpr float s_GlassRoughness    = 0.0f;
+
+//The alpha of the base color of a material that only transmission makes see-through.
+constexpr double s_OpaqueBaseColorAlpha = 1.0;
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -618,6 +628,9 @@ static std::string MakeMaterialName(const BSPConversionSource& source, const BSP
     if (key.bWaterSide)
         name += "_side";
 
+    if (key.glassAmount)
+        name += "_glass";
+
     return name;
 }
 
@@ -753,7 +766,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
     auto& model = document.GetModel();
     bool  bSkyMaterial{};
     bool  bEmissiveMaterial{};
-    bool  bWaterDielectric{};
+    bool  bDielectric{};
     bool  bWaterVolume{};
 
     std::set<std::string> usedNames;
@@ -781,11 +794,21 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             GetLiquidDielectric(source.pRequest->options, szLiquid, transmission, ior, roughness);
         }
 
+        //Glass faces are thin glass of their own (FindBSPGlassModels).
+        if (key.glassAmount)
+        {
+            transmission = s_GlassTransmission;
+            ior          = s_GlassIOR;
+            roughness    = s_GlassRoughness;
+        }
+
         //Transmission is tinted by the base color, and GoldSrc liquid textures are dark (linear 0.02 to 0.1): a
         //transmissive liquid keeps the default white base color, and the material extras name its texture
-        //(liquidTexture), which stays in the asset. A missing texture still shows the placeholder.
+        //(liquidTexture), which stays in the asset. A missing texture still shows the placeholder. Glass takes the
+        //tint of its texture at its entities' amount (MakeGlassTint), and its extras name the texture (glassTexture).
         const auto texture        = key.kind == BSPGeometryKind::Sky || slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
-        const bool bLiquidTexture = transmission > 0 && texture >= 0;
+        const bool bLiquidTexture = key.kind == BSPGeometryKind::Water && transmission > 0 && texture >= 0;
+        const bool bGlassTexture  = key.glassAmount && texture >= 0;
 
         if (key.kind == BSPGeometryKind::Sky)
         {
@@ -793,6 +816,12 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             SetPlaceholderColor(material, s_SkyPlaceholderColor);
             material.extensions[s_UnlitExtension] = tinygltf::Value(tinygltf::Value::Object());
             bSkyMaterial                          = true;
+        }
+        else if (key.glassAmount)
+        {
+            const auto tint = MakeGlassTint(textures.GetMiptexLinearAverage(slot), key.glassAmount);
+            material.pbrMetallicRoughness.baseColorFactor.assign(tint.begin(), tint.end());
+            material.pbrMetallicRoughness.baseColorFactor.push_back(s_OpaqueBaseColorAlpha);
         }
         else if (texture < 0)
         {
@@ -815,7 +844,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
         }
 
-        if (key.kind == BSPGeometryKind::Water)
+        const bool bTransmissive = key.kind == BSPGeometryKind::Water || key.glassAmount;
+
+        if (bTransmissive)
         {
             material.pbrMetallicRoughness.roughnessFactor = roughness;
 
@@ -829,7 +860,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
                 iorExt["ior"]                       = tinygltf::Value(static_cast<double>(ior));
                 material.extensions[s_IorExtension] = tinygltf::Value(std::move(iorExt));
 
-                bWaterDielectric = true;
+                bDielectric = true;
             }
 
             if (key.waterVolume != BSPNoWaterVolume)
@@ -850,6 +881,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         if (bLiquidTexture)
             extras["goldsrc"]["liquidTexture"] = texture;
 
+        if (bGlassTexture)
+            extras["goldsrc"]["glassTexture"] = texture;
+
         if (key.waterVolume != BSPNoWaterVolume)
         {
             extras["goldsrc"]["liquidType"]  = szLiquid;
@@ -867,7 +901,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
     if (bEmissiveMaterial)
         model.extensionsUsed.push_back(EmissiveStrengthExtension);
 
-    if (bWaterDielectric)
+    if (bDielectric)
     {
         model.extensionsUsed.push_back(s_TransmissionExtension);
         model.extensionsUsed.push_back(s_IorExtension);
@@ -1798,6 +1832,16 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance);
 }
 
+//The cache key part of a conversion that exports no glass, which no glass texture list's key (MakeGlassTexturesKey) is.
+constexpr char s_NoGlassKey[] = "0";
+
+//The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or s_NoGlassKey
+//without.
+static std::string MakeGlassKey(const BSPConversionSource& source)
+{
+    return source.pRequest->options.bExportGlass ? MakeGlassTexturesKey(source.glassTextures) : s_NoGlassKey;
+}
+
 //Face counts of the statistics, and diagnostics for the faces that are not exported.
 static void CountFaces(const std::vector<BSPModelGeometry>& models, ConversionStatistics& statistics, CConversionDiagnostics& diagnostics)
 {
@@ -1914,6 +1958,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     BSPConversionSource source;
     source.pRequest = &request;
 
+    if (!ValidRequestString(request.szGlassTextures, MaxGlassTextureListLength))
+        return Fail(result, ConversionError::InvalidRequest, "the glass texture list is longer than " + std::to_string(MaxGlassTextureListLength) + " bytes");
+
+    if (!ParseGlassTextureList(request.szGlassTextures ? request.szGlassTextures : GetBuiltInGlassTextures(), source.glassTextures, error))
+        return Fail(result, ConversionError::InvalidRequest, error);
+
     std::vector<std::uint32_t> miptexSlots;
 
     if (!ScanBSPMiptexSlots(request.asset.pFile, request.asset.fileBytes, miptexSlots))
@@ -1958,9 +2008,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //The models that hold point lights take materials of their own as their geometry is built.
     const auto lightHolders = FindBSPPointLightHolders(source, renderFlags, FindExportedLocalLights(source), diagnostics);
 
+    //The faces of translucent brush models that are on the glass texture list take glass materials.
+    const auto glass = request.options.bExportGlass ? FindBSPGlassModels(source, renderFlags, diagnostics) : std::vector<BSPGlassModel>(source.world.submodels.size());
+
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
-    BuildBSPModelGeometry(source, atlas, lightHolders, materials, models);
+    BuildBSPModelGeometry(source, atlas, lightHolders, glass, materials, models);
 
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);
@@ -2050,7 +2103,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //The lightmaps derive from the BSP itself; the texture digest covers the resolved images only.
     const auto sourceDigest  = sourceHash.FinishHex();
     const auto textureDigest = textures.FinishHash();
-    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ":layout=" + GetSourceFormat(request.asset.layout);
+    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ";glass=" + MakeGlassKey(source) + ":layout=" + GetSourceFormat(request.asset.layout);
 
     if (sourceDigest.size() >= SHA256HexCapacity || textureDigest.size() >= SHA256HexCapacity || cacheKey.size() >= CacheKeyCapacity)
         return Fail(result, ConversionError::InternalError, "the digests or the cache key do not fit the summary");
