@@ -4053,7 +4053,8 @@ static const json& WaterFaceExtras(const Document& document, std::uint32_t model
     return FaceMaterial(document, ModelMesh(document, model, "water"), TestBSPWaterFace)["extras"]["goldsrc"];
 }
 
-//Whether the model's water face is left out as GoldSrc never draws it, alone in its omittedWaterFaces.
+//Whether the model's water face is left out because GoldSrc never draws it: the model has no water mesh, and the face
+//alone is in its omittedWaterFaces.
 static bool IsWaterFaceOmitted(const Document& document, std::uint32_t model)
 {
     const auto& entry = document.Goldsrc()["models"][model];
@@ -4082,12 +4083,12 @@ static void TestBrushWaterSides()
     Require(ModelMesh(bottom, BSPWorldModel, "water") >= 0 && !bottom.Goldsrc()["models"][BSPWorldModel].contains("omittedWaterFaces"), "the world keeps its water");
 
     //The entity's origin raises the bottom to the water face; drawn rotated, the entity is bounded by its model's radius
-    //(about 113 units) around it, below the face again.
+    //around it (the length of the spread bounds' farthest corner from the origin), below the face again.
     const auto raised = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RaisedEntity)), {}, run);
     Require(IsWaterFaceOmitted(raised, ConverterTestWaterModel), "the bottom is where the entity rests");
     const auto rotated = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RotatedEntity)), {}, run);
     Require(!rotated.Goldsrc()["models"][ConverterTestWaterModel].contains("omittedWaterFaces") && !WaterFaceExtras(rotated, ConverterTestWaterModel).contains("waterSide"),
-            "a rotated entity is bounded by its model's radius");
+            "a rotated entity's water stays: it is bounded by its model's radius");
 
     auto upright = MakeConverterTestLumps();
     StandWaterFaceUp(upright);
@@ -4219,6 +4220,26 @@ static void TestTakeWaterFaces()
 
         Require(position.x == value && kept.texcoords[vertex].y == -value && kept.lightmapTexcoords[vertex].x == value && kept.normals.size() == kept.positions.size(), "each kept corner keeps its vertex's attributes");
     }
+
+    //The primitives of a water volume are left as they are, even with a face taken from the thin water: its surface,
+    //and its shell, which has no face records (#2520: a brush model with a volume and thin water sides).
+    constexpr std::uint32_t s_Volume = 2;
+
+    BSPPrimitive surface = alone;
+    surface.waterVolume  = s_Volume;
+
+    BSPPrimitive shell;
+    shell.waterVolume       = s_Volume;
+    shell.bWaterVolumeShell = true;
+    shell.positions         = alone.positions;
+    shell.indices           = alone.indices;
+
+    std::vector<BSPPrimitive> withVolume = {alone, surface, shell};
+    const auto                takenThin  = TakeWaterFaces(withVolume, {s_FaceD});
+
+    Require(takenThin.size() == 1 && withVolume.size() == 2, "only the thin primitive gives up its face and is removed");
+    Require(withVolume[0].waterVolume == s_Volume && !withVolume[0].bWaterVolumeShell && withVolume[0].faces.size() == 1 && withVolume[0].indices == alone.indices, "the volume's surface keeps its face");
+    Require(withVolume[1].waterVolume == s_Volume && withVolume[1].bWaterVolumeShell && withVolume[1].indices == shell.indices, "the volume's shell stays");
 }
 
 //Without brush entities in the asset, their water neither has bodies nor joins the world's volumes.

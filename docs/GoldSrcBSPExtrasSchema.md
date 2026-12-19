@@ -5,7 +5,7 @@ in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVer
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
 
-Version 9 added the water a brush entity draws only with `gl_watersides` or never (#2520 of HLND2T-DiligentGraphics):
+Version 9 added the water a brush entity draws only with `gl_watersides` or never (#2520):
 `omittedWaterFaces` of `models[]` (see "`models[]`") and `waterSide` of the materials of the side faces (see "Material
 extras").
 

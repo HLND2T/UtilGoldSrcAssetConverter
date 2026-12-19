@@ -291,8 +291,9 @@ struct BSPMapWaterVolumes
 //export no volumes.
 BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const std::vector<std::uint32_t>& renderFlags, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
 
-//Takes the faces out of the primitives and returns their records by face (BSPWaterVolumeConverter.cpp): the other
-//faces keep their order, their records and their vertices, renumbered, and a primitive left without faces is removed.
+//Takes the faces out of the thin water primitives and returns their records by face (BSPWaterVolumeConverter.cpp): the
+//other faces keep their order, their records and their vertices, renumbered, and a thin primitive left without faces is
+//removed. The primitives of water volumes are left as they are.
 std::map<std::uint32_t, BSPFaceRecord> TakeWaterFaces(std::vector<BSPPrimitive>& primitives, const std::set<std::uint32_t>& faces);
 
 //The number of each group's volume in the asset: consecutive from 0 over the volume groups in their order,

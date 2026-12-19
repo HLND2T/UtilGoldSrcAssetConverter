@@ -402,13 +402,20 @@ std::map<std::uint32_t, BSPFaceRecord> TakeWaterFaces(std::vector<BSPPrimitive>&
 {
     std::map<std::uint32_t, BSPFaceRecord> taken;
 
-    for (auto& primitive : primitives)
-        primitive = RemovePrimitiveFaces(primitive, faces, taken);
-
-    const auto IsEmpty = [](const BSPPrimitive& primitive) {
-        return primitive.faces.empty();
+    const auto IsThin = [](const BSPPrimitive& primitive) {
+        return primitive.waterVolume == BSPNoWaterVolume;
     };
-    primitives.erase(std::remove_if(primitives.begin(), primitives.end(), IsEmpty), primitives.end());
+
+    for (auto& primitive : primitives)
+    {
+        if (IsThin(primitive))
+            primitive = RemovePrimitiveFaces(primitive, faces, taken);
+    }
+
+    const auto IsEmptyThin = [&IsThin](const BSPPrimitive& primitive) {
+        return IsThin(primitive) && primitive.faces.empty();
+    };
+    primitives.erase(std::remove_if(primitives.begin(), primitives.end(), IsEmptyThin), primitives.end());
 
     return taken;
 }

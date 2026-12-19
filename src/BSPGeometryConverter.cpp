@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <optional>
 
@@ -292,11 +293,11 @@ static constexpr double s_BrushWaterBottomMargin = 1;
 //bounded by a cube around its origin, as large as the model's radius (the engine's RadiusFromBounds).
 static double GetBrushEntityBottom(const BSPRawModel& model, const BSPEntityInfo& info, std::uint32_t renderFlags)
 {
+    if (!IsEntityDrawnRotated(info, renderFlags))
+        return info.origin.z + model.mins.z - s_SubmodelBoundsSpread;
+
     const double mins[] = {model.mins.x - s_SubmodelBoundsSpread, model.mins.y - s_SubmodelBoundsSpread, model.mins.z - s_SubmodelBoundsSpread};
     const double maxs[] = {model.maxs.x + s_SubmodelBoundsSpread, model.maxs.y + s_SubmodelBoundsSpread, model.maxs.z + s_SubmodelBoundsSpread};
-
-    if (!IsEntityDrawnRotated(info, renderFlags))
-        return info.origin.z + mins[BSPAxes - 1];
 
     double squaredRadius = 0;
 
@@ -334,7 +335,7 @@ static std::optional<double> FindBrushWaterFloor(const BSPConversionSource& sour
     return *bottom + s_BrushWaterBottomMargin;
 }
 
-//What R_DrawBrushModel does with a brush entity's water face of group, whose entity rests where waterFloor is.
+//How R_DrawBrushModel treats a water face of a brush entity.
 enum class BSPBrushWaterFaceKind : std::uint32_t
 {
     Drawn,
@@ -342,6 +343,8 @@ enum class BSPBrushWaterFaceKind : std::uint32_t
     Hidden //never drawn
 };
 
+//How R_DrawBrushModel treats the water faces of group in a brush model whose entities rest where waterFloor is (see
+//FindBrushWaterFloor).
 static BSPBrushWaterFaceKind ClassifyBrushWaterFace(const GoldSrcRender::BSPWaterGroup& group, double waterFloor)
 {
     if (group.dist <= waterFloor)
@@ -362,8 +365,9 @@ static int FindWaterVolumePrimitive(const std::vector<BSPPrimitive>& primitives,
     return BSPNoWaterPrimitive;
 }
 
-//Sorts the thin water faces of a brush model by ClassifyBrushWaterFace (see SeparateBrushWaterSides); waterGroups is
-//MapWaterGroups'.
+//Sorts the thin water faces of a brush model by ClassifyBrushWaterFace (see SeparateBrushWaterSides): the hidden ones
+//leave the primitives for omittedWaterFaces, the side ones move to primitives of the side variants of their materials,
+//placed before the volumes' primitives, whose indices are found again. waterGroups is MapWaterGroups'.
 static void SeparateModelWaterSides(const BSPConversionSource& source, const std::vector<std::uint32_t>& waterGroups, double waterFloor, CBSPMaterialRegistry& materials, BSPModelGeometry& geometry)
 {
     auto& primitives = geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)];
@@ -399,15 +403,17 @@ static void SeparateModelWaterSides(const BSPConversionSource& source, const std
 
     const auto records = TakeWaterFaces(primitives, leaving);
 
-    //The side faces in file order, each in the primitive of its material's side material.
-    std::map<std::uint32_t, std::size_t> sidePrimitives;
+    //The side faces in file order, each in the primitive of the side variant of its material. The side primitives join
+    //the thin ones, before those of the volumes.
+    std::vector<BSPPrimitive>            sidePrimitives;
+    std::map<std::uint32_t, std::size_t> sidePrimitiveIndices;
 
     for (const auto& [face, material] : sideMaterials)
     {
         auto key       = materials.GetKeys()[material];
         key.bWaterSide = true;
 
-        auto& primitive = FindPrimitive(primitives, sidePrimitives, materials.Register(key));
+        auto& primitive = FindPrimitive(sidePrimitives, sidePrimitiveIndices, materials.Register(key));
         auto  record    = records.at(face);
 
         record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
@@ -417,7 +423,13 @@ static void SeparateModelWaterSides(const BSPConversionSource& source, const std
         primitive.faces.push_back(record);
     }
 
-    //Taking the faces may remove thin primitives before those of the volumes.
+    const auto IsVolumePrimitive = [](const BSPPrimitive& primitive) {
+        return primitive.waterVolume != BSPNoWaterVolume;
+    };
+    const auto firstVolume = std::find_if(primitives.begin(), primitives.end(), IsVolumePrimitive);
+    primitives.insert(firstVolume, std::make_move_iterator(sidePrimitives.begin()), std::make_move_iterator(sidePrimitives.end()));
+
+    //The thin primitives before those of the volumes changed.
     for (auto& volume : geometry.waterVolumes)
     {
         if (volume.surfacePrimitive != BSPNoWaterPrimitive)

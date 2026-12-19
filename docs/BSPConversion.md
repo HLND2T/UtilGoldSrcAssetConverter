@@ -209,7 +209,7 @@ ConverterVersion 33 retries water bodies whose uniform push fails, with local of
 pinches (see "Water volumes"). ConverterVersion 34 (`UtilGoldSrcAssetConverterAPI_017`) adds
 `BSPConversionOptions::autoExposure`, which it writes into the render manifest's `autoExposure` (see "Render
 manifest"); with the default, which sets no member, the output is as before. ConverterVersion 37 and extras schema 9
-keep of the brush models' thin water what GoldSrc draws of it (see "Water of brush entities").
+keep only the part of the brush models' thin water that GoldSrc draws (see "Water of brush entities").
 
 ### Water of brush entities
 
@@ -218,7 +218,7 @@ GoldSrc's map compilers clip the world's water against the solid around it, but 
 world. GoldSrc's `R_DrawBrushModel` leaves them out: it draws no water face of an entity whose plane distance is at most
 the bottom of the entity's bounds plus a unit, and, unless `gl_watersides` is on, no water face whose plane is not
 horizontal (`PLANE_Z`). A path tracer that showed them would see the transmissive faces before the wall they lie on and
-pass through it: on c2a4 the water of the tower's `func_door` hid the tower's wall (#2520 of HLND2T-DiligentGraphics).
+pass through it: on c2a4 the water of the tower's `func_door` hid the tower's wall (#2520).
 
 The converter sorts the thin water faces of every brush model shown by an entity, those no water volume took, the same
 way, where the model's entities rest:
