@@ -388,6 +388,10 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
             extras["surfaceType"] = "water";
             extras["liquidType"]  = pMiptex ? GetLiquidType(pMiptex->name) : "water";
             extras["turbulent"]   = true;
+
+            if (key.bWaterSide)
+                extras["waterSide"] = true;
+
             break;
 
         case BSPGeometryKind::Surface:

@@ -150,9 +150,13 @@ inline std::vector<std::uint8_t> MakeConverterTestTextureLump(const char* szTrig
     return lump.Bytes();
 }
 
-inline void WriteConverterTestModel(CBSPWriter& models, std::int32_t headNode, std::int32_t clipNode, std::int32_t visibleLeaves, std::uint32_t firstFace, std::uint32_t faceCount)
+//How far the bounds of model 3 reach below its water face: GoldSrc draws no water of a brush entity at the bottom of
+//its bounds (see SeparateBrushWaterSides).
+constexpr float ConverterTestWaterModelDepth = static_cast<float>(TestBSPQuadSize);
+
+inline void WriteConverterTestModel(CBSPWriter& models, std::int32_t headNode, std::int32_t clipNode, std::int32_t visibleLeaves, std::uint32_t firstFace, std::uint32_t faceCount, float minZ = 0)
 {
-    models.Vector(0, 0, 0);
+    models.Vector(0, 0, minZ);
     models.Vector(TestBSPQuadSize, TestBSPQuadSize, 0);
     models.Vector(0, 0, 0);
     models.Int32(headNode);
@@ -172,7 +176,7 @@ inline std::vector<std::uint8_t> MakeConverterTestModelLump(std::uint32_t unused
     WriteConverterTestModel(models, 0, 0, TestBSPVisibleLeaves, 0, TestBSPFaceCount);
     WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 4, 4);
     WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 0, 2);
-    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 2, 2);
+    WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, 2, 2, -ConverterTestWaterModelDepth);
     WriteConverterTestModel(models, TestBSPSubmodelHeadNode, 0, 0, unusedModelFace, 1);
 
     return std::move(models.Bytes());
