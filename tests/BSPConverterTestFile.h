@@ -151,7 +151,7 @@ inline std::vector<std::uint8_t> MakeConverterTestTextureLump(const char* szTrig
 }
 
 //How far the bounds of model 3 reach below its water face: GoldSrc draws no water of a brush entity at the bottom of
-//its bounds (see SeparateBrushWaterSides).
+//its bounds (see SeparateBrushWaterPlanes).
 constexpr float ConverterTestWaterModelDepth = static_cast<float>(TestBSPQuadSize);
 
 inline void WriteConverterTestModel(CBSPWriter& models, std::int32_t headNode, std::int32_t clipNode, std::int32_t visibleLeaves, std::uint32_t firstFace, std::uint32_t faceCount, float minZ = 0)

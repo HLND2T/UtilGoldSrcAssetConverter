@@ -391,6 +391,9 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
             if (key.bWaterSide)
                 extras["waterSide"] = true;
 
+            if (key.waterPlaneDistance)
+                extras["waterPlaneDistance"] = *key.waterPlaneDistance;
+
             break;
 
         case BSPGeometryKind::Surface:
