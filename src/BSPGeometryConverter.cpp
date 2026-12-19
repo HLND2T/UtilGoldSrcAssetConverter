@@ -2,10 +2,8 @@
 #include "BSPGlass.h"
 
 #include <algorithm>
-#include <cmath>
 #include <iterator>
 #include <limits>
-#include <optional>
 
 namespace GoldSrcAssetConverter
 {
@@ -311,73 +309,16 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
     }
 }
 
-//GoldSrc's Mod_LoadSubmodels spreads a submodel's bounds by a unit on every side, and R_DrawBrushModel leaves out the
-//water faces of an entity whose plane distance is at most the bottom of the entity's bounds plus a unit.
-static constexpr double s_SubmodelBoundsSpread   = 1;
-static constexpr double s_BrushWaterBottomMargin = 1;
-
-//The bottom of the bounds R_DrawBrushModel culls an entity showing model by, where the entity rests: a rotated one is
-//bounded by a cube around its origin, as large as the model's radius (the engine's RadiusFromBounds).
-static double GetBrushEntityBottom(const BSPRawModel& model, const BSPEntityInfo& info, std::uint32_t renderFlags)
+//Whether an entity shows brush model model.
+static bool IsBrushModelShown(const BSPConversionSource& source, std::uint32_t model)
 {
-    if (!IsEntityDrawnRotated(info, renderFlags))
-        return info.origin.z + model.mins.z - s_SubmodelBoundsSpread;
-
-    const double mins[] = {model.mins.x - s_SubmodelBoundsSpread, model.mins.y - s_SubmodelBoundsSpread, model.mins.z - s_SubmodelBoundsSpread};
-    const double maxs[] = {model.maxs.x + s_SubmodelBoundsSpread, model.maxs.y + s_SubmodelBoundsSpread, model.maxs.z + s_SubmodelBoundsSpread};
-
-    double squaredRadius = 0;
-
-    for (std::uint32_t axis = 0; axis < BSPAxes; ++axis)
+    for (const auto& info : source.entityInfos)
     {
-        const double corner = std::max(std::abs(mins[axis]), std::abs(maxs[axis]));
-        squaredRadius += corner * corner;
+        if (info.modelKind == BSPEntityModelKind::Inline && info.modelIndex == model)
+            return true;
     }
 
-    return info.origin.z - std::sqrt(squaredRadius);
-}
-
-//The plane distance at or below which R_DrawBrushModel draws no water face of the model wherever its entities rest:
-//the lowest of their bottoms plus the margin. None when no entity shows the model.
-static std::optional<double> FindBrushWaterFloor(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, std::uint32_t model)
-{
-    const auto data = source.reader.ReadModel(model);
-
-    std::optional<double> bottom;
-
-    for (std::uint32_t entity = 0; entity < source.entityInfos.size(); ++entity)
-    {
-        const auto& info = source.entityInfos[entity];
-
-        if (info.modelKind != BSPEntityModelKind::Inline || info.modelIndex != model)
-            continue;
-
-        const auto entityBottom = GetBrushEntityBottom(data, info, renderFlags[entity]);
-        bottom                  = bottom ? std::min(*bottom, entityBottom) : entityBottom;
-    }
-
-    if (!bottom)
-        return std::nullopt;
-
-    return *bottom + s_BrushWaterBottomMargin;
-}
-
-//How R_DrawBrushModel treats a water face of a brush entity.
-enum class BSPBrushWaterFaceKind : std::uint32_t
-{
-    Drawn,
-    Side,  //drawn only with gl_watersides
-    Hidden //never drawn
-};
-
-//How R_DrawBrushModel treats the water faces of group in a brush model whose entities rest where waterFloor is (see
-//FindBrushWaterFloor).
-static BSPBrushWaterFaceKind ClassifyBrushWaterFace(const GoldSrcRender::BSPWaterGroup& group, double waterFloor)
-{
-    if (group.dist <= waterFloor)
-        return BSPBrushWaterFaceKind::Hidden;
-
-    return group.bHorizontal ? BSPBrushWaterFaceKind::Drawn : BSPBrushWaterFaceKind::Side;
+    return false;
 }
 
 //The index among primitives of the surface or the shell (bShell) of water volume id, BSPNoWaterPrimitive without one.
@@ -392,16 +333,17 @@ static int FindWaterVolumePrimitive(const std::vector<BSPPrimitive>& primitives,
     return BSPNoWaterPrimitive;
 }
 
-//Sorts the thin water faces of a brush model by ClassifyBrushWaterFace (see SeparateBrushWaterSides): the hidden ones
-//leave the primitives for omittedWaterFaces, the side ones move to primitives of the side variants of their materials,
-//placed before the volumes' primitives, whose indices are found again. waterGroups is MapWaterGroups'.
-static void SeparateModelWaterSides(const BSPConversionSource& source, const std::vector<std::uint32_t>& waterGroups, double waterFloor, CBSPMaterialRegistry& materials, BSPModelGeometry& geometry)
+//Moves the thin water faces of a brush model (see SeparateBrushWaterPlanes) into primitives of the plane variants of
+//their materials: the material of the face with the distance of its plane in waterPlaneDistance, and bWaterSide when
+//the plane is not horizontal. The new primitives, in file order of their first faces, take the place of the thin ones,
+//before those of the volumes, whose indices are found again. waterGroups is MapWaterGroups'.
+static void SeparateModelWaterPlanes(const BSPConversionSource& source, const std::vector<std::uint32_t>& waterGroups, CBSPMaterialRegistry& materials, BSPModelGeometry& geometry)
 {
     auto& primitives = geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)];
 
-    //The faces that leave the thin water, and the material of each side face among them, by face.
-    std::set<std::uint32_t>                leaving;
-    std::map<std::uint32_t, std::uint32_t> sideMaterials;
+    //The thin water faces, and the material of the plane variant of each, by face.
+    std::set<std::uint32_t>                thinFaces;
+    std::map<std::uint32_t, std::uint32_t> planeMaterials;
 
     for (const auto& primitive : primitives)
     {
@@ -411,36 +353,27 @@ static void SeparateModelWaterSides(const BSPConversionSource& source, const std
         for (const auto& record : primitive.faces)
         {
             const auto& group = source.world.waterGroups[waterGroups[record.sourceSurface]];
-            const auto  kind  = ClassifyBrushWaterFace(group, waterFloor);
 
-            if (kind == BSPBrushWaterFaceKind::Drawn)
-                continue;
+            auto key               = materials.GetKeys()[primitive.material];
+            key.waterPlaneDistance = group.dist;
+            key.bWaterSide         = !group.bHorizontal;
 
-            leaving.insert(record.face);
-
-            if (kind == BSPBrushWaterFaceKind::Hidden)
-                geometry.omittedWaterFaces.push_back(record.face);
-            else
-                sideMaterials.emplace(record.face, primitive.material);
+            thinFaces.insert(record.face);
+            planeMaterials.emplace(record.face, materials.Register(key));
         }
     }
 
-    if (leaving.empty())
+    if (thinFaces.empty())
         return;
 
-    const auto records = TakeWaterFaces(primitives, leaving);
+    const auto records = TakeWaterFaces(primitives, thinFaces);
 
-    //The side faces in file order, each in the primitive of the side variant of its material. The side primitives join
-    //the thin ones, before those of the volumes.
-    std::vector<BSPPrimitive>            sidePrimitives;
-    std::map<std::uint32_t, std::size_t> sidePrimitiveIndices;
+    std::vector<BSPPrimitive>            planePrimitives;
+    std::map<std::uint32_t, std::size_t> planePrimitiveIndices;
 
-    for (const auto& [face, material] : sideMaterials)
+    for (const auto& [face, material] : planeMaterials)
     {
-        auto key       = materials.GetKeys()[material];
-        key.bWaterSide = true;
-
-        auto& primitive = FindPrimitive(sidePrimitives, sidePrimitiveIndices, materials.Register(key));
+        auto& primitive = FindPrimitive(planePrimitives, planePrimitiveIndices, material);
         auto  record    = records.at(face);
 
         record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
@@ -454,7 +387,7 @@ static void SeparateModelWaterSides(const BSPConversionSource& source, const std
         return primitive.waterVolume != BSPNoWaterVolume;
     };
     const auto firstVolume = std::find_if(primitives.begin(), primitives.end(), IsVolumePrimitive);
-    primitives.insert(firstVolume, std::make_move_iterator(sidePrimitives.begin()), std::make_move_iterator(sidePrimitives.end()));
+    primitives.insert(firstVolume, std::make_move_iterator(planePrimitives.begin()), std::make_move_iterator(planePrimitives.end()));
 
     //The thin primitives before those of the volumes changed.
     for (auto& volume : geometry.waterVolumes)
@@ -465,30 +398,16 @@ static void SeparateModelWaterSides(const BSPConversionSource& source, const std
         if (volume.shellPrimitive != BSPNoWaterPrimitive)
             volume.shellPrimitive = FindWaterVolumePrimitive(primitives, volume.id, true);
     }
-
-    std::sort(geometry.omittedWaterFaces.begin(), geometry.omittedWaterFaces.end());
 }
 
-void SeparateBrushWaterSides(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics)
+void SeparateBrushWaterPlanes(const BSPConversionSource& source, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto waterGroups = MapWaterGroups(source.world);
 
     for (std::uint32_t model = BSPWorldModel + 1; model < models.size(); ++model)
     {
-        const auto waterFloor = FindBrushWaterFloor(source, renderFlags, model);
-
-        if (!waterFloor)
-            continue;
-
-        auto& geometry = models[model];
-        SeparateModelWaterSides(source, waterGroups, *waterFloor, materials, geometry);
-
-        if (!geometry.omittedWaterFaces.empty())
-        {
-            const auto message = "model " + std::to_string(model) + ": " + std::to_string(geometry.omittedWaterFaces.size()) +
-                " water faces lie at the bottom of its entities' bounds, where GoldSrc draws no water of a brush entity; they are listed in the model's omittedWaterFaces";
-            diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::UnexportedFace, message);
-        }
+        if (IsBrushModelShown(source, model))
+            SeparateModelWaterPlanes(source, waterGroups, materials, models[model]);
     }
 }
 } // namespace GoldSrcAssetConverter

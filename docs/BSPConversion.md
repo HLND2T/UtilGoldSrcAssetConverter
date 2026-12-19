@@ -211,7 +211,10 @@ pinches (see "Water volumes"). ConverterVersion 34 (`UtilGoldSrcAssetConverterAP
 manifest"); with the default, which sets no member, the output is as before. ConverterVersion 37 and extras schema 9
 keep only the part of the brush models' thin water that GoldSrc draws (see "Water of brush entities"). ConverterVersion
 38 and extras schema 10 (`UtilGoldSrcAssetConverterAPI_019`) export the glass of translucent brush entities as thin
-glass, by a list of glass textures (see "Glass").
+glass, by a list of glass textures (see "Glass"). ConverterVersion 39 and extras schema 11 keep every thin water face of
+the brush models, in materials with the distance of their planes, for a renderer to apply GoldSrc's bottom rule to
+each entity where it is drawn; 37 and 38 left out the faces at the bottom where the entities rest, in
+`omittedWaterFaces` (see "Water of brush entities").
 
 ### Water of brush entities
 
@@ -222,19 +225,23 @@ the bottom of the entity's bounds plus a unit, and, unless `gl_watersides` is on
 horizontal (`PLANE_Z`). A path tracer that showed them would see the transmissive faces before the wall they lie on and
 pass through it: on c2a4 the water of the tower's `func_door` hid the tower's wall (#2520).
 
-The converter sorts the thin water faces of every brush model shown by an entity, those no water volume took, the same
-way, where the model's entities rest:
+The plane distance is in the model's space, but the bottom is that of the entity's bounds where it is drawn: the
+engine spreads the model's bounds by a unit and moves them to the entity's origin, or, for an entity drawn rotated,
+bounds it by a cube of the model's radius around its origin (the engine's `RadiusFromBounds`). Which faces GoldSrc
+leaves out therefore changes as the entity moves (c2a4's tower water `func_door` shows its bottom faces once it has
+descended, #2523), and differs between the entities that show one model. The converter cannot decide it, so it keeps
+every thin water face of a brush model shown by an entity, those no water volume took, and marks them for the renderer:
 
-- The bottom is the entity's origin plus the bottom of the model's bounds, which the engine spreads by a unit; for an
-  entity drawn rotated, the origin minus the model's radius (the engine's `RadiusFromBounds` of the spread bounds). A
-  model several entities show takes the lowest of their bottoms.
-- A face whose plane distance is at most the bottom plus a unit leaves the asset and is listed in the model's
-  `omittedWaterFaces`, with an `UnexportedFace` Info diagnostic.
-- A face whose plane is not horizontal moves into a primitive of a material of its own, the same as its texture's with
-  `waterSide: true` and `_side` appended to its name, which a renderer shows only with `gl_watersides`.
+- Each face moves into a primitive of a material of its own, the same as its texture's with `waterPlaneDistance`, the
+  distance of the face's plane as the file stores it, in GoldSrc units of the model's space. Faces on planes of one
+  distance share it.
+- A face whose plane is not horizontal also gets `waterSide: true` and `_side` appended to its material's name, which a
+  renderer shows only with `gl_watersides`.
 
-GoldSrc takes the bottom where the entity is drawn, so a moved entity may show a face the asset left out; the asset
-keeps what it shows at rest. The world's water and the water volumes stay as they are (see "Water volumes").
+A renderer leaves out, for each entity, the materials whose `waterPlaneDistance` is at most the bottom of that entity's
+bounds plus a unit. A renderer that does not apply the rule
+shows the faces GoldSrc leaves out at the bottom, such as those pressed against the floor of the world. The world's
+water and the water volumes stay as they are (see "Water volumes").
 
 ### Brush entities that hold point lights
 
@@ -378,7 +385,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 | --- | --- |
 | Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
-| Turbulent, of a brush model, at the bottom of its entities' bounds or not horizontal | the model's `omittedWaterFaces`, or a side material of its own (see "Water of brush entities") |
+| Turbulent, of a brush model an entity shows | the model's `Water` mesh, in a material of its own with the distance of its plane, a side material when not horizontal (see "Water of brush entities") |
 | Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water, or buried in the volume's bodies against solid, sky or other water, goes to the volume's `omittedFaces` instead (see "Water volumes") |
 | Sky (miptex name starts with `sky`) | the model's `Sky` mesh, rebuilt as a fan from the face's edges, the plane normal and the texinfo texture coordinates |
 | Fewer than 3 edges, or collinear corners | the model's `degenerateFaces` list (no area) |

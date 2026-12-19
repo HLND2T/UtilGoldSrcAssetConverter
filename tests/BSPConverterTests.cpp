@@ -4056,49 +4056,49 @@ static const json& WaterFaceExtras(const Document& document, std::uint32_t model
     return FaceMaterial(document, ModelMesh(document, model, "water"), TestBSPWaterFace)["extras"]["goldsrc"];
 }
 
-//Whether the model's water face is left out because GoldSrc never draws it: the model has no water mesh, and the face
-//alone is in its omittedWaterFaces.
-static bool IsWaterFaceOmitted(const Document& document, std::uint32_t model)
-{
-    const auto& entry = document.Goldsrc()["models"][model];
+//The plane distance of the fixture's water face, horizontal at z = 0, and of the upright one of StandWaterFaceUp, at
+//x = 0.
+constexpr double s_TestWaterPlaneDistance = 0;
 
-    return ModelMesh(document, model, "water") < 0 && entry.value("omittedWaterFaces", json::array()) == json::array({TestBSPWaterFace});
+//Whether the model's water face is in its water mesh, in a material that carries the distance of the face's plane.
+static bool IsWaterFaceOnItsPlane(const Document& document, std::uint32_t model)
+{
+    const auto& extras = WaterFaceExtras(document, model);
+
+    return !document.Goldsrc()["models"][model].contains("omittedWaterFaces") && extras.value("waterPlaneDistance", json()) == s_TestWaterPlaneDistance;
 }
 
-//GoldSrc's R_DrawBrushModel draws the water of a brush entity only above the bottom of the entity's bounds, and its
-//sides (planes that are not horizontal) only with gl_watersides (#2520). Model 3's horizontal water face lies
-//ConverterTestWaterModelDepth above its bottom; the world draws every water face.
-static void TestBrushWaterSides()
+//GoldSrc's R_DrawBrushModel draws the water of a brush entity only above the bottom of the entity's bounds where it is
+//drawn, and its sides (planes that are not horizontal) only with gl_watersides (#2520). The bottom moves with the
+//entity (#2523), so the asset keeps every water face of a brush model, in a material with the distance of its plane for
+//the renderer to compare. Model 3's horizontal water face lies ConverterTestWaterModelDepth above its bottom; the world
+//draws every water face.
+static void TestBrushWaterPlanes()
 {
-    constexpr char  s_RaisedEntity[]  = "{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n\"origin\" \"0 0 64\"\n}\n";
-    constexpr char  s_RotatedEntity[] = "{\n\"classname\" \"func_rotating\"\n\"model\" \"*3\"\n\"origin\" \"0 0 64\"\n\"angles\" \"0 0 90\"\n}\n";
-    constexpr float s_ModelBottomZ    = 0;
+    constexpr char  s_RaisedEntity[] = "{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n\"origin\" \"0 0 64\"\n}\n";
+    constexpr float s_ModelBottomZ   = 0;
 
     ConversionRun run;
     const auto    drawn = ConvertAndParse(MakeConverterTestBSP(), {}, run);
-    Require(!WaterFaceExtras(drawn, ConverterTestWaterModel).contains("waterSide") && !drawn.Goldsrc()["models"][ConverterTestWaterModel].contains("omittedWaterFaces"),
-            "water above the bottom of the bounds is drawn as before");
+    Require(IsWaterFaceOnItsPlane(drawn, ConverterTestWaterModel) && !WaterFaceExtras(drawn, ConverterTestWaterModel).contains("waterSide"), "water above the bottom of the bounds carries its plane");
+    Require(!WaterFaceExtras(drawn, BSPWorldModel).contains("waterPlaneDistance"), "the world's water carries no plane");
 
+    //At the bottom of the bounds where the entity rests, or with the entity's origin raising the bottom to it, the face
+    //stays: the entity may move, and its plane distance is in the model's space.
     auto atBottom = MakeConverterTestLumps();
     SetModelBoundZ(atBottom, ConverterTestWaterModel, s_ModelMinsZOffset, s_ModelBottomZ);
     const auto bottom = ConvertAndParse(AssembleTestBSP(atBottom), {}, run);
-    Require(IsWaterFaceOmitted(bottom, ConverterTestWaterModel) && HasDiagnosticSaying(run.result, DiagnosticCode::UnexportedFace, "omittedWaterFaces"), "water at the bottom of the bounds is left out and listed");
-    Require(ModelMesh(bottom, BSPWorldModel, "water") >= 0 && !bottom.Goldsrc()["models"][BSPWorldModel].contains("omittedWaterFaces"), "the world keeps its water");
-
-    //The entity's origin raises the bottom to the water face; drawn rotated, the entity is bounded by its model's radius
-    //around it (the length of the spread bounds' farthest corner from the origin), below the face again.
+    Require(IsWaterFaceOnItsPlane(bottom, ConverterTestWaterModel) && !HasDiagnosticSaying(run.result, DiagnosticCode::UnexportedFace, "water"), "water at the bottom of the bounds stays");
     const auto raised = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RaisedEntity)), {}, run);
-    Require(IsWaterFaceOmitted(raised, ConverterTestWaterModel), "the bottom is where the entity rests");
-    const auto rotated = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RotatedEntity)), {}, run);
-    Require(!rotated.Goldsrc()["models"][ConverterTestWaterModel].contains("omittedWaterFaces") && !WaterFaceExtras(rotated, ConverterTestWaterModel).contains("waterSide"),
-            "a rotated entity's water stays: it is bounded by its model's radius");
+    Require(IsWaterFaceOnItsPlane(raised, ConverterTestWaterModel), "the plane distance is in the model's space");
 
     auto upright = MakeConverterTestLumps();
     StandWaterFaceUp(upright);
     const auto  side     = ConvertAndParse(AssembleTestBSP(upright), {}, run);
     const auto& extras   = WaterFaceExtras(side, ConverterTestWaterModel);
     const auto& material = FaceMaterial(side, ModelMesh(side, ConverterTestWaterModel, "water"), TestBSPWaterFace);
-    Require(extras.value("waterSide", false) && extras["surfaceType"] == "water" && material["doubleSided"] == true && material["name"].get<std::string>().find("_side") != std::string::npos,
+    Require(extras.value("waterSide", false) && IsWaterFaceOnItsPlane(side, ConverterTestWaterModel) && extras["surfaceType"] == "water" && material["doubleSided"] == true &&
+                material["name"].get<std::string>().find("_side") != std::string::npos,
             "an upright water face of a brush model takes a side material of its own");
     Require(!WaterFaceExtras(side, BSPWorldModel).contains("waterSide"), "the world's upright water is no side");
 }
@@ -4711,7 +4711,7 @@ int main(int argc, char** argv)
     TestWaterOptions();
     TestWaterVolumeStatistics();
     TestBrushWaterVolumeBlocks();
-    TestBrushWaterSides();
+    TestBrushWaterPlanes();
     TestNumberWaterVolumes();
     TestTakeWaterFaces();
     TestWaterVolumesWithoutBrushEntities();
