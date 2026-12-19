@@ -1401,7 +1401,7 @@ static void TestTextureLights()
         {"+0~LIGHT2AX", {}, false}};
     constexpr double s_RADIntensity         = 2000;
     constexpr double s_RADScale             = 255;
-    constexpr double s_DefaultEmissiveScale = 4;
+    constexpr double s_DefaultEmissiveScale = 8;
     for (const auto& test : cases)
     {
         ConversionRun run;
@@ -1421,7 +1421,7 @@ static void TestTextureLights()
         for (std::size_t channel = 0; channel < std::size(test.color); ++channel)
             Require(std::fabs(test.color[channel] / s_RADScale - material["emissiveFactor"][channel].get<double>()) < s_UnitTolerance, "RAD color is normalized without clamping the intensity");
 
-        Require(std::fabs(s_DefaultEmissiveScale * s_RADIntensity / s_RADScale - extensions["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>()) < s_UnitTolerance, "default emission uses four times the normalized RAD intensity");
+        Require(std::fabs(s_DefaultEmissiveScale * s_RADIntensity / s_RADScale - extensions["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>()) < s_UnitTolerance, "default emission uses eight times the normalized RAD intensity");
         const auto used = document.gltf.value("extensionsUsed", std::vector<std::string>{});
         Require(std::count(used.begin(), used.end(), "KHR_materials_emissive_strength") == 1, "the emission extension is declared once");
 
@@ -1565,17 +1565,17 @@ static void TestAreaLightFitting()
 
 static void TestEmissiveScale()
 {
-    constexpr float  s_DefaultScale        = 4;
+    constexpr float  s_DefaultScale        = 8;
     constexpr double s_NormalizedIntensity = 2000.0 / 255;
     const auto       file                  = MakeBSPWithFloorTexture("+0~LIGHT2A");
     const auto       baseline              = Convert(file, {});
     Require(baseline.result.bSuccess, "the texture light fixture converts");
     const auto  baselineDocument = ParseGLB(baseline.result.data);
     const auto& baselineMaterial = FaceMaterial(baselineDocument, ModelMesh(baselineDocument, 0, "surface"), 0);
-    const float scales[]         = {0, 1, 0.5f, 8};
+    const float scales[]         = {0, 1, 0.5f, 4};
 
     BSPConversionOptions options;
-    Require(options.emissiveScale == s_DefaultScale, "the public default emissive multiplier is four");
+    Require(options.emissiveScale == s_DefaultScale, "the public default emissive multiplier is eight");
 
     for (const auto scale : scales)
     {
@@ -1610,6 +1610,35 @@ static void TestEmissiveScale()
         const auto run        = Convert(file, options);
         Require(run.result.error == ConversionError::InvalidRequest && !run.result.errorMessage.empty() && run.result.data.empty(), "negative, nonfinite and overflowing emission scales are rejected without output");
     }
+
+    //The multiplier is relative to the point light multiplier (ConverterVersion 36); a point light multiplier of 0, which
+    //leaves point lights out, counts as 1.
+    struct RelativeCase
+    {
+        float pointLightScale;
+        float pointLightUnits;
+    };
+    constexpr float    s_PhysicalPointLightScale = 5000;
+    const RelativeCase relatives[]               = {{s_PhysicalPointLightScale, s_PhysicalPointLightScale}, {0, 1}};
+
+    options.emissiveScale = s_DefaultScale;
+
+    for (const auto& relative : relatives)
+    {
+        options.pointLightIntensityScale = relative.pointLightScale;
+        ConversionRun run;
+        const auto    document = ConvertAndParse(file, options, run);
+        const auto&   material = FaceMaterial(document, ModelMesh(document, 0, "surface"), 0);
+        const double  expected = s_DefaultScale * relative.pointLightUnits * s_NormalizedIntensity;
+        const double  actual   = material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>();
+        Require(std::fabs(expected - actual) < s_UnitTolerance * expected, "texture lights follow the point light multiplier, 0 counting as 1");
+    }
+
+    constexpr float s_LargeScale     = 1e20f;
+    options.emissiveScale            = s_LargeScale;
+    options.pointLightIntensityScale = s_LargeScale;
+    const auto overflow              = Convert(file, options);
+    Require(overflow.result.error == ConversionError::InvalidRequest && overflow.result.data.empty(), "an emission multiplier that overflows only with the point light multiplier is rejected");
 }
 
 static std::vector<std::uint8_t> MakeBSPWithLightFields(const std::string& fields, const std::string& classname = "light")
