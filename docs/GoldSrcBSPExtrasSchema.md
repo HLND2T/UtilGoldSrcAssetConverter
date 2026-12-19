@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 11 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 12 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 12 writes `omittedWaterFaces` of `models[]` again, for the brush models shown only by static props, whose
+water carries no `waterPlaneDistance` (see `BSPConversion.md`, "Water of brush entities").
 
 Version 11 keeps every thin water face of a brush model (#2523): `waterPlaneDistance` of their materials (see
 "Material extras") replaces `omittedWaterFaces` of `models[]`, which version 11 no longer writes.
@@ -82,7 +85,7 @@ General rules:
 | `degenerateFaces` | integer[] | faces with no area: fewer than 3 edges, or (ConverterVersion 22) collinear corners; omitted when empty |
 | `unexportedFaces` | integer[] | faces that are neither drawn, water nor sky; omitted when empty |
 | `omittedSkyFaces` | integer[] | sky faces left out by `bPreserveSkyGeometry = false`; omitted when empty |
-| `omittedWaterFaces` | integer[] | versions 9 and 10 only: thin water faces of a brush model at or below the bottom of its entities' bounds where they rest, which GoldSrc does not draw there; omitted when empty |
+| `omittedWaterFaces` | integer[] | thin water faces of a brush model at or below the bottom of its entities' bounds where they rest, which GoldSrc does not draw there: in versions 9 and 10 of any brush model, from version 12 of a model shown only by static props (see `BSPConversion.md`, "Water of brush entities"); omitted when empty |
 | `waterVolumes` | object[] | the water volumes with bodies in the model, in `id` order (see below); omitted when empty |
 
 With `bPreserveSurfaceMetadata`, every face of the model's range is in exactly one of: a face record of one of its
@@ -289,7 +292,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `11` |
+| `schemaVersion` | integer | `12` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -302,7 +305,7 @@ Face record columns:
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture |
 | `waterSide` | boolean | `true` for the thin water faces of a brush model whose plane is not horizontal, which GoldSrc draws only with `gl_watersides` (see `BSPConversion.md`, "Water of brush entities"); absent otherwise |
-| `waterPlaneDistance` | number | the thin water faces of a brush model: the distance of their plane as the file stores it, in GoldSrc units of the model's space; a renderer leaves them out of an entity whose bounds' bottom where it is drawn, plus a unit, is at least this (see `BSPConversion.md`, "Water of brush entities"); absent for other faces |
+| `waterPlaneDistance` | number | the thin water faces of a brush model not shown only by static props: the distance of their plane as the file stores it, in GoldSrc units of the model's space; a renderer leaves them out of an entity whose bounds' bottom where it is drawn, plus a unit, is at least this (see `BSPConversion.md`, "Water of brush entities"); absent for other faces |
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
 | `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities") and for glass: a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
 | `glass` | boolean | `true` for the glass faces of a translucent brush model (see `BSPConversion.md`, "Glass"), a thin glass material of transmission and IOR extensions; absent otherwise |

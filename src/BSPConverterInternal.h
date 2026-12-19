@@ -172,6 +172,10 @@ struct BSPModelGeometry
     //Sky faces left out because BSPConversionOptions::bPreserveSkyGeometry is off.
     std::vector<std::uint32_t> omittedSkyFaces;
 
+    //Water faces of a brush model shown only by static props that GoldSrc never draws where they rest
+    //(SeparateBrushWaterPlanes).
+    std::vector<std::uint32_t> omittedWaterFaces;
+
     //glTF mesh of each kind, -1 for kinds without primitives.
     std::array<int, BSPGeometryKindCount> meshes{-1, -1, -1};
 
@@ -341,12 +345,17 @@ void AddBSPWaterVolumeGeometry(const BSPConversionSource& source, BSPMapWaterVol
 //Sorts the thin water faces of the brush models (BSPGeometryConverter.cpp), those no water volume took, by their
 //planes, for what GoldSrc's R_DrawBrushModel draws of a brush entity's water: it leaves out the water faces whose plane
 //distance, in the model's space, is at most the bottom of the entity's bounds where it is drawn plus 1, and, without
-//gl_watersides, those whose plane is not horizontal (PLANE_Z). The bottom moves with the entity and differs between
-//the entities showing a model, so every face stays in the asset: it moves into a primitive of a material of its own,
-//the same as its own with the distance of its plane in BSPMaterialKey::waterPlaneDistance, and with
-//BSPMaterialKey::bWaterSide when the plane is not horizontal, for a renderer to apply both rules to each entity. A
-//model no entity shows, and the world, which draws every water face its view sees, keep their water.
-void SeparateBrushWaterPlanes(const BSPConversionSource& source, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+//gl_watersides, those whose plane is not horizontal (PLANE_Z). renderFlags is MakeEntityRenderFlags'.
+//
+//A model shown only by static props (BSPRenderFlagStaticProp), which never move and which the package draws itself, is
+//sorted where they rest, the lowest of their bottoms: the faces at or below it leave the asset, listed in the model's
+//omittedWaterFaces, with an UnexportedFace Info diagnostic, and those whose plane is not horizontal move into
+//primitives of materials of their own, with BSPMaterialKey::bWaterSide. For any other model the bottom moves with the
+//entity and differs between the entities showing it, so every face stays in the asset: it moves into a primitive of a
+//material of its own, the same as its own with the distance of its plane in BSPMaterialKey::waterPlaneDistance, and
+//with BSPMaterialKey::bWaterSide when the plane is not horizontal, for a renderer to apply both rules to each entity.
+//A model no entity shows, and the world, which draws every water face its view sees, keep their water.
+void SeparateBrushWaterPlanes(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's
 //GL_Upload8 converts it: palette index 255 of '{' textures is transparent black. False with a reason when the record

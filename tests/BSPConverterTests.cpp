@@ -4103,6 +4103,51 @@ static void TestBrushWaterPlanes()
     Require(!WaterFaceExtras(side, BSPWorldModel).contains("waterSide"), "the world's upright water is no side");
 }
 
+//Whether the model's water face is left out because GoldSrc never draws it where the model's static entities rest: the
+//model has no water mesh, and the face alone is in its omittedWaterFaces.
+static bool IsWaterFaceOmitted(const Document& document, std::uint32_t model)
+{
+    const auto& entry = document.Goldsrc()["models"][model];
+
+    return ModelMesh(document, model, "water") < 0 && entry.value("omittedWaterFaces", json::array()) == json::array({TestBSPWaterFace});
+}
+
+//A brush model shown only by static props (#2523): they never move and the package draws them, so its water is sorted
+//where they rest, as GoldSrc draws it there, and carries no plane. A model a static prop and another entity share is
+//runtime-owned, and its water carries its plane.
+static void TestStaticBrushWater()
+{
+    constexpr char  s_StaticEntity[]       = "{\n\"classname\" \"func_wall\"\n\"model\" \"*3\"\n}\n";
+    constexpr char  s_RaisedStaticEntity[] = "{\n\"classname\" \"func_wall\"\n\"model\" \"*3\"\n\"origin\" \"0 0 64\"\n}\n";
+    constexpr char  s_SharedEntities[]     = "{\n\"classname\" \"func_wall\"\n\"model\" \"*3\"\n}\n{\n\"classname\" \"func_button\"\n\"model\" \"*3\"\n}\n";
+    constexpr float s_ModelBottomZ         = 0;
+
+    ConversionRun run;
+    const auto    drawn  = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_StaticEntity)), {}, run);
+    const auto&   extras = WaterFaceExtras(drawn, ConverterTestWaterModel);
+    Require(!extras.contains("waterPlaneDistance") && !extras.contains("waterSide") && !drawn.Goldsrc()["models"][ConverterTestWaterModel].contains("omittedWaterFaces"),
+            "a static model's water above the bottom of its bounds is drawn as it is, without a plane");
+
+    auto atBottom = MakeLumpsWithWaterModelEntity(s_StaticEntity);
+    SetModelBoundZ(atBottom, ConverterTestWaterModel, s_ModelMinsZOffset, s_ModelBottomZ);
+    const auto bottom = ConvertAndParse(AssembleTestBSP(atBottom), {}, run);
+    Require(IsWaterFaceOmitted(bottom, ConverterTestWaterModel) && HasDiagnosticSaying(run.result, DiagnosticCode::UnexportedFace, "omittedWaterFaces"), "a static model's water at the bottom of its bounds is left out and listed");
+
+    const auto raised = ConvertAndParse(AssembleTestBSP(MakeLumpsWithWaterModelEntity(s_RaisedStaticEntity)), {}, run);
+    Require(IsWaterFaceOmitted(raised, ConverterTestWaterModel), "the bottom is where the static entity rests");
+
+    auto upright = MakeLumpsWithWaterModelEntity(s_StaticEntity);
+    StandWaterFaceUp(upright);
+    const auto  side       = ConvertAndParse(AssembleTestBSP(upright), {}, run);
+    const auto& sideExtras = WaterFaceExtras(side, ConverterTestWaterModel);
+    Require(sideExtras.value("waterSide", false) && !sideExtras.contains("waterPlaneDistance"), "an upright water face of a static model takes a side material without a plane");
+
+    auto sharedAtBottom = MakeLumpsWithWaterModelEntity(s_SharedEntities);
+    SetModelBoundZ(sharedAtBottom, ConverterTestWaterModel, s_ModelMinsZOffset, s_ModelBottomZ);
+    const auto shared = ConvertAndParse(AssembleTestBSP(sharedAtBottom), {}, run);
+    Require(IsWaterFaceOnItsPlane(shared, ConverterTestWaterModel), "a model a static prop shares with another entity keeps its water on its plane");
+}
+
 //Points of the world pool's water and of the air over it, and the pool's depth.
 static const Vec3     s_InPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, -(TestBSPQuadSize / 2.0)};
 static const Vec3     s_OverPool{TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0, TestBSPQuadSize / 2.0};
@@ -4712,6 +4757,7 @@ int main(int argc, char** argv)
     TestWaterVolumeStatistics();
     TestBrushWaterVolumeBlocks();
     TestBrushWaterPlanes();
+    TestStaticBrushWater();
     TestNumberWaterVolumes();
     TestTakeWaterFaces();
     TestWaterVolumesWithoutBrushEntities();

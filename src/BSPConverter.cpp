@@ -1914,6 +1914,9 @@ static nlohmann::json MakeModelTable(const BSPConversionSource& source, const st
         if (!geometry.omittedSkyFaces.empty())
             model["omittedSkyFaces"] = geometry.omittedSkyFaces;
 
+        if (!geometry.omittedWaterFaces.empty())
+            model["omittedWaterFaces"] = geometry.omittedWaterFaces;
+
         if (!geometry.waterVolumes.empty())
             model["waterVolumes"] = MakeWaterVolumeTable(geometry.waterVolumes);
 
@@ -2020,7 +2023,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     AddBSPWaterVolumeGeometry(source, water, materials, models);
 
     //The thin water of the brush models is sorted by its planes, for GoldSrc's rules of a brush entity's water.
-    SeparateBrushWaterPlanes(source, materials, models);
+    SeparateBrushWaterPlanes(source, renderFlags, materials, models, diagnostics);
 
     const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
 
