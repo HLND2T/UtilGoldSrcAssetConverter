@@ -182,6 +182,13 @@ struct BSPConversionOptions
 
     //The map's own auto exposure parameters, written as the render manifest's autoExposure. They leave the asset alone.
     BSPAutoExposureOptions autoExposure;
+
+    //Glass: the faces of a brush model whose texture is on the glass texture list (BSPConversionRequestView::
+    //szGlassTextures) become thin glass (KHR_materials_transmission + KHR_materials_ior), when every entity showing the
+    //model draws it translucent: kRenderTransTexture or kRenderTransAdd with a renderamt above 0. The faces take a
+    //material of their own, which shadows no light; the same texture elsewhere keeps its material (docs/BSPConversion.md,
+    //"Glass").
+    bool bExportGlass{true};
 };
 
 enum class ConversionError : std::uint32_t
@@ -353,13 +360,19 @@ public:
 //Bytes of szResourceName and szSourcePath, without their terminator.
 constexpr std::uint32_t MaxConversionStringLength = 4096;
 
+//Bytes of BSPConversionRequestView::szGlassTextures, without its terminator.
+constexpr std::uint32_t MaxGlassTextureListLength = 65536;
+
 //Everything is borrowed for the call. asset's bindings name the textures the caller knows (each a slot the texture
 //lump holds, at most once), and the converter binds every other miptex slot itself, so that every face keeps its
 //texture name, size and texinfo flags, as the engine loads the map. pOutputSink is required; pTextureResolver and
 //pDiagnosticSink may be null. szResourceName names the asset directory and the output files (see IConversionOutputSink),
 //characters other than letters, digits, '-', '_' and '.' replaced by '_'; null or empty selects the asset's identifier
 //file name, or "map". A name of dots only is InvalidRequest. szSourcePath is only recorded in the metadata and may be
-//null. Both are null-terminated UTF-8 of at most MaxConversionStringLength bytes.
+//null. Both are null-terminated UTF-8 of at most MaxConversionStringLength bytes. szGlassTextures is the glass texture
+//list options.bExportGlass uses, the JSON text of a list in the format of the converter's own data/GlassTextures.json,
+//null-terminated UTF-8 of at most MaxGlassTextureListLength bytes; null uses the list built into the converter, which
+//is that file. A list that is not valid is InvalidRequest, even with options.bExportGlass false.
 struct BSPConversionRequestView
 {
     GoldSrcRender::BSPAssetView asset;
@@ -369,6 +382,7 @@ struct BSPConversionRequestView
     const char*                 szSourcePath{};
     IConversionOutputSink*      pOutputSink{};
     IDiagnosticSink*            pDiagnosticSink{};
+    const char*                 szGlassTextures{};
 };
 
 //Counts of the converted asset. Faces count face entries of models: a face listed by two models counts twice. The
@@ -639,6 +653,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_018"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_019"
 
 #endif

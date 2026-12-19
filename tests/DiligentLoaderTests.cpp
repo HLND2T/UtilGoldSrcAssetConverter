@@ -223,7 +223,7 @@ static void TestTextureLight(const std::filesystem::path& path)
     constexpr float s_RADIntensity         = 2000;
     constexpr float s_RADGreen             = 251;
     constexpr float s_RADBlue              = 129;
-    constexpr float s_DefaultEmissiveScale = 4;
+    constexpr float s_DefaultEmissiveScale = 8;
     bool            bFound{};
 
     for (const auto& material : model.Materials)

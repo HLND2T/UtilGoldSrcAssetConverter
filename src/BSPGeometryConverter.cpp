@@ -1,4 +1,5 @@
 #include "BSPConverterInternal.h"
+#include "BSPGlass.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,16 @@ static std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFac
 }
 
 //Corners of a triangle in an index list.
+//Whether a drawn face of miptex miptex in a model of the glass amount glassAmount (FindBSPGlassModels) is glass: the
+//model is glass and the miptex is on the source's glass texture list.
+static bool IsGlassFace(const BSPConversionSource& source, std::uint32_t glassAmount, std::uint32_t miptex)
+{
+    const auto& miptexes = source.reader.GetMiptexes();
+    const bool  bMiptex  = miptex < miptexes.size() && miptexes[miptex].bPresent;
+
+    return glassAmount && bMiptex && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
+}
+
 static constexpr std::uint32_t s_TriangleCorners = 3;
 
 bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c)
@@ -142,7 +153,7 @@ reported as not exported. Primitives keep the faces in file order, each with its
 point light (BSPPointLightHolders::lightHoldingModels) takes materials of its own, which shadow no light.
 ====================
 */
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<std::uint32_t>& glassAmounts, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto& world   = source.world;
     const auto& reader  = source.reader;
@@ -199,6 +210,12 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 key.scrollWidth    = group.scrollWidth;
                 key.bTexSpecial    = group.bUnlit;
                 key.bLightmapped   = bLightmaps && !group.bUnlit;
+
+                if (IsGlassFace(source, glassAmounts[model], key.miptex))
+                {
+                    key.glassAmount     = glassAmounts[model];
+                    key.bOccludesLights = false;
+                }
 
                 pPrimitive = &FindPrimitive(geometry.primitives[static_cast<std::uint32_t>(key.kind)], primitiveIndices[static_cast<std::uint32_t>(key.kind)], materials.Register(key));
 

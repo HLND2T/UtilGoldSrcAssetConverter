@@ -55,8 +55,9 @@ constexpr int BSPNoWaterPrimitive = -1;
 //What makes faces share a material: their kind, their miptex (NoMiptexIndex without texture lump entry), the binding
 //they show at scene time 0, their animation sequences (see GoldSrcRender::BSPWorldTextureGroup::animation) and
 //whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have, whether they shadow
-//lights (bOccludesLights) and whether they are water sides of a brush model (bWaterSide, see
-//SeparateBrushWaterSides).
+//lights (bOccludesLights), whether they are water sides of a brush model (bWaterSide, see
+//SeparateBrushWaterSides) and the amount of the glass they are (glassAmount, see FindBSPGlassModels; 0 for no glass).
+//Glass faces shadow no light.
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -73,12 +74,13 @@ struct BSPMaterialKey
     std::uint32_t   waterVolume{BSPNoWaterVolume}; //the volume of a water volume's material (NumberWaterVolumes)
     bool            bOccludesLights{true};         //false for the faces of a model holding a point light (BSPPointLightHolders)
     bool            bWaterSide{};                  //water GoldSrc draws only with gl_watersides (SeparateBrushWaterSides)
+    std::uint32_t   glassAmount{};                 //the renderamt of glass faces (FindBSPGlassModels), 0 for others
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume, other.bOccludesLights, other.bWaterSide);
+                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount);
     }
 };
 
@@ -163,6 +165,7 @@ struct BSPConversionSource
     std::vector<std::uint32_t>                 bindingSlots;
     std::vector<BSPEntity>                     entities;
     std::vector<BSPEntityInfo>                 entityInfos;
+    std::set<std::string>                      glassTextures; //the lowercased glass texture names (ParseGlassTextureList)
 };
 
 //extras.goldsrc.renderFlags: a package-owned instance, independent of runtime entity presentation.
@@ -241,8 +244,9 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //surfaces rebuilt from the file (see ExtractBSPFace), each face in exactly one primitive of its model. Triangles
 //without area are left out; a face left without triangles is listed in degenerateFaces instead, and a primitive left
 //without faces is removed. The materials of a model in lightHolders.lightHoldingModels shadow no light
-//(BSPMaterialKey::bOccludesLights).
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+//(BSPMaterialKey::bOccludesLights). The drawn faces of a model of a glassAmounts amount (FindBSPGlassModels) above 0
+//whose texture is a glass texture of the source take glass materials (BSPMaterialKey::glassAmount).
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<std::uint32_t>& glassAmounts, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
 //(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
@@ -371,6 +375,10 @@ public:
 
     bool HasAlpha(std::uint32_t slot) const;
 
+    //The average linear RGB of the image of a miptex slot GetMiptexTexture resolved, its sRGB texels decoded; null for
+    //a slot without image or not resolved yet.
+    const std::array<double, 3>* GetMiptexLinearAverage(std::uint32_t slot) const;
+
     void RetainEmissiveImages(const tinygltf::Model& model);
 
     const BSPDecodedImage* GetDecodedImage(int texture) const
@@ -398,18 +406,19 @@ private:
     int  GetClampSampler();
     bool Resolve(const TextureRequest& request, const BSPRawMiptex* pEmbedded, std::vector<std::uint8_t>& texels, std::uint32_t& width, std::uint32_t& height, std::string& error);
 
-    const BSPConversionSource&     m_Source;
-    CGLTFDocumentBuilder&          m_Document;
-    CConversionDiagnostics&        m_Diagnostics;
-    std::map<std::uint32_t, int>   m_MiptexTextures;
-    std::map<int, BSPDecodedImage> m_DecodedImages;
-    std::map<std::uint32_t, bool>  m_MiptexAlpha;
-    std::map<std::uint32_t, int>   m_DetailTextures;
-    std::uint32_t                  m_TextureCount{};
-    std::uint32_t                  m_MissingCount{};
-    CSHA256                        m_Hash;
-    int                            m_Sampler{-1};
-    int                            m_ClampSampler{-1};
+    const BSPConversionSource&                     m_Source;
+    CGLTFDocumentBuilder&                          m_Document;
+    CConversionDiagnostics&                        m_Diagnostics;
+    std::map<std::uint32_t, int>                   m_MiptexTextures;
+    std::map<int, BSPDecodedImage>                 m_DecodedImages;
+    std::map<std::uint32_t, bool>                  m_MiptexAlpha;
+    std::map<std::uint32_t, std::array<double, 3>> m_MiptexLinearAverages;
+    std::map<std::uint32_t, int>                   m_DetailTextures;
+    std::uint32_t                                  m_TextureCount{};
+    std::uint32_t                                  m_MissingCount{};
+    CSHA256                                        m_Hash;
+    int                                            m_Sampler{-1};
+    int                                            m_ClampSampler{-1};
 };
 
 //extras.goldsrc of the conversion's objects (BSPMetadataWriter.cpp). Strings that are not UTF-8 are stored as

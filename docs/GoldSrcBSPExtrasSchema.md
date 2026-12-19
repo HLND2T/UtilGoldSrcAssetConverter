@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 9 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 10 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 10 added the glass of translucent brush entities (#2514): `glass`, `glassAmount` and `glassTexture` of
+their materials (see "Material extras").
 
 Version 9 added the water a brush entity draws only with `gl_watersides` or never (#2520):
 `omittedWaterFaces` of `models[]` (see "`models[]`") and `waterSide` of the materials of the side faces (see "Material
@@ -283,7 +286,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | `10` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -297,7 +300,10 @@ Face record columns:
 | `turbulent` | boolean | water: GoldSrc warps the texture |
 | `waterSide` | boolean | `true` for the thin water faces of a brush model whose plane is not horizontal, which GoldSrc draws only with `gl_watersides` (see `BSPConversion.md`, "Water of brush entities"); absent otherwise |
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
-| `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities"): a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
+| `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities") and for glass: a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
+| `glass` | boolean | `true` for the glass faces of a translucent brush model (see `BSPConversion.md`, "Glass"), a thin glass material of transmission and IOR extensions; absent otherwise |
+| `glassAmount` | integer | glass: the largest `renderamt` of the entities showing the model, 1 to 255, which tints the glass |
+| `glassTexture` | integer | glass: the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the texture is missing |
 | `lightmapped` | boolean | the faces have a lightmap (`TEXCOORD_1`) |
 | `alphaTest` | boolean | `{` texture: palette index 255 is transparent (`alphaMode: MASK`) |
 | `missingTexture` | boolean | no image was resolved: the base colour is a magenta placeholder |

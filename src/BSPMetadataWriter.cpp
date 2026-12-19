@@ -396,6 +396,13 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
 
         case BSPGeometryKind::Surface:
             extras["surfaceType"] = "regular";
+
+            if (key.glassAmount)
+            {
+                extras["glass"]       = true;
+                extras["glassAmount"] = key.glassAmount;
+            }
+
             break;
     }
 

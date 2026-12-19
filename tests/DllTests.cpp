@@ -218,6 +218,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_015", nullptr), "the request layout without the baseline exposure is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_016", nullptr), "the request layout without the auto exposure is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_017", nullptr), "the absolute emissive multiplier is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_018", nullptr), "the request layout without the glass texture list is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");
@@ -332,6 +333,17 @@ int main(int argc, char** argv)
     const auto invalidAutoExposure       = pConverter->ConvertBSP(request);
     Require(ConversionError::InvalidRequest == invalidAutoExposure.error, "the DLL validates the appended auto exposure option");
     request.options = BSPConversionOptions{};
+
+    //The appended glass texture list reaches the DLL: it changes the cache key, and a list that is not valid is refused.
+    CCollectingOutputSink glassSink(true);
+    request.pOutputSink     = &glassSink;
+    request.szGlassTextures = R"({"textures": ["floor2"]})";
+    const auto glass        = pConverter->ConvertBSP(request);
+    Require(ConversionError::None == glass.error && std::strcmp(summary.szCacheKey, glass.szCacheKey) != 0, "the DLL accepts the glass texture list, which changes the cache key");
+    request.szGlassTextures = R"({"textures": [""]})";
+    const auto invalidGlass = pConverter->ConvertBSP(request);
+    Require(ConversionError::InvalidRequest == invalidGlass.error, "the DLL validates the appended glass texture list");
+    request.szGlassTextures = nullptr;
 
     //Requests without output sink fail with a message.
     request.pOutputSink = nullptr;
