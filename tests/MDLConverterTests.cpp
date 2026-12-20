@@ -174,6 +174,7 @@ struct TestRequest
     IConversionFileReader*           pFileReader{};
     MDLConversionOptions             options;
     const char*                      szSourceModelPath{s_TestSourceModel};
+    const char*                      szGlassTextures{};
     std::uint32_t                    acceptedFiles{s_ConvertedFileCount};
     //The byte count given for the texture model instead of its size.
     std::optional<std::uint32_t> textureModelBytes;
@@ -189,6 +190,7 @@ static MDLConversionRequestView MakeRequestView(const TestRequest& request, ICon
     view.szSourceModelPath = request.szSourceModelPath;
     view.pOutputSink       = pOutputSink;
     view.pDiagnosticSink   = pDiagnosticSink;
+    view.szGlassTextures   = request.szGlassTextures;
 
     if (request.pTextureModel)
     {
@@ -1919,6 +1921,147 @@ static void TestAdditiveMaterials()
     Require(maskedGlow == DecodeBaseColor(cutout.document, cutoutMaterial, width, height), "a mask discards the transparent green replacement texel");
 }
 
+//Glass (docs/MDLConversion.md, "Glass"): the glass texture list of the tests, naming the test model's first texture,
+//whatever the case, the built-in list's glass texture of glassgibs.mdl and the tolerance of the tint.
+constexpr char   s_GlassTexturesList[]      = R"({"textures": ["SKIN_A"]})";
+constexpr char   s_ReorderedGlassTextures[] = R"({"textures": ["skin_a", "Skin_A"]})";
+constexpr char   s_OtherGlassTextures[]     = R"({"textures": ["skin_b"]})";
+constexpr char   s_InvalidGlassTextures[]   = R"({"textures": "skin_a"})";
+constexpr char   s_GlassTextureName[]       = "Skin_A.BMP";
+constexpr char   s_BuiltInGlassTexture[]    = "chome_glass.bmp";
+constexpr char   s_GlassMaterialName[]      = "Skin_A.BMP_glass";
+constexpr char   s_TransmissionExtension[]  = "KHR_materials_transmission";
+constexpr char   s_IorExtension[]           = "KHR_materials_ior";
+constexpr double s_ExpectedGlassIOR         = 1.5;
+constexpr double s_ExpectedTransmission     = 1;
+constexpr double s_TintTolerance            = 1e-6;
+constexpr double s_TestChannelMax           = 255.0;
+
+//The sRGB decoding of a channel in [0, 1].
+static double DecodeSRGB(double value)
+{
+    constexpr double s_LinearSegmentEnd = 0.04045;
+    constexpr double s_LinearSlope      = 12.92;
+    constexpr double s_Offset           = 0.055;
+    constexpr double s_Gamma            = 2.4;
+
+    return value <= s_LinearSegmentEnd ? value / s_LinearSlope : std::pow((value + s_Offset) / (1 + s_Offset), s_Gamma);
+}
+
+//Whether material is glass, tinted by the square root of the average linear color of the texels of its glTF texture
+//glassTexture, which it names without sampling it.
+static bool IsGlassMaterial(const Document& document, const json& material)
+{
+    const auto& goldsrc = material["extras"]["goldsrc"];
+    const auto& pbr     = material["pbrMetallicRoughness"];
+
+    const bool bGlassExtras = goldsrc.value("glass", false) && goldsrc.contains("occludesLights") && !goldsrc["occludesLights"].get<bool>() && goldsrc.contains("glassTexture");
+    const bool bExtensions  = material.contains("extensions") && material["extensions"].contains(s_TransmissionExtension) && material["extensions"].contains(s_IorExtension);
+
+    if (!bGlassExtras || !bExtensions || pbr.contains("baseColorTexture"))
+        return false;
+
+    const bool bThinGlass = material["extensions"][s_TransmissionExtension]["transmissionFactor"] == s_ExpectedTransmission &&
+        material["extensions"][s_IorExtension]["ior"] == s_ExpectedGlassIOR && pbr["roughnessFactor"] == 0 && pbr["metallicFactor"] == 0;
+
+    int        width{}, height{};
+    const auto texels = DecodeTexture(document, goldsrc["glassTexture"].get<int>(), width, height);
+    const auto count  = texels.size() / GoldSrcRender::RGBABytes;
+
+    bool bTint = count != 0;
+
+    for (std::size_t channel = 0; channel < s_TestPaletteChannels; ++channel)
+    {
+        double sum{};
+
+        for (std::size_t i = 0; i < count; ++i)
+            sum += DecodeSRGB(texels[i * GoldSrcRender::RGBABytes + channel] / s_TestChannelMax);
+
+        const double expected = std::sqrt(sum / static_cast<double>(count));
+        bTint                 = bTint && std::fabs(pbr["baseColorFactor"][channel].get<double>() - expected) < s_TintTolerance;
+    }
+
+    return bThinGlass && bTint && pbr["baseColorFactor"][s_AlphaChannel] == 1;
+}
+
+//A texture on the glass texture list, named whatever the case of its letters and with or without ".bmp", becomes thin
+//glass, its material named after it; another texture keeps its material. The built-in list applies without a list, a
+//masked texture is no glass, and bExportGlass false exports none. The list is part of the cache key, whatever the order
+//and case of its names, and one that is not valid is InvalidRequest, even without glass.
+static void TestGlassMaterials()
+{
+    auto file = MakePlainTestMDL();
+    PatchTextureName(file, 0, s_GlassTextureName);
+
+    TestRequest request;
+    request.pModel          = &file.bytes;
+    request.szGlassTextures = s_GlassTexturesList;
+
+    const auto  run     = ConvertModel(request);
+    const auto  package = ReadPackage(run, "mdl_glass_materials.glb");
+    const auto& gltf    = package.document.gltf;
+    const auto& glass   = gltf["materials"][package.Goldsrc()["textures"][0]["material"].get<int>()];
+    const auto& plain   = gltf["materials"][package.Goldsrc()["textures"][1]["material"].get<int>()];
+
+    Require(IsGlassMaterial(package.document, glass) && glass["name"] == s_GlassMaterialName, "a texture on the list becomes glass named after it");
+    Require(glass["extras"]["goldsrc"]["textureIndex"] == 0, "the glass material keeps its texture index");
+    Require(!plain.contains("extensions") && plain["pbrMetallicRoughness"].contains("baseColorTexture"), "a texture off the list keeps its material");
+    Require(UsesExtension(gltf, s_TransmissionExtension) && UsesExtension(gltf, s_IorExtension), "the glass extensions are declared");
+
+    //The built-in list names the glass texture of glassgibs.mdl.
+    auto gibs = MakePlainTestMDL();
+    PatchTextureName(gibs, 0, s_BuiltInGlassTexture);
+
+    const auto builtIn = ReadPackage(ConvertModel(gibs.bytes), "mdl_glass_builtin.glb");
+    Require(IsGlassMaterial(builtIn.document, builtIn.document.gltf["materials"][0]), "the built-in list applies without a list");
+
+    //A masked texture's holes are alpha tested, which glass would lose.
+    auto masked = file;
+    PatchUInt32(masked.bytes, masked.textures + s_TextureFlagsOffset, MDLTextureMasked);
+
+    auto maskedRequest   = request;
+    maskedRequest.pModel = &masked.bytes;
+
+    const auto maskedPackage = ReadPackage(ConvertModel(maskedRequest), "mdl_glass_masked.glb");
+    Require(maskedPackage.document.gltf["materials"][0]["alphaMode"] == "MASK", "a masked texture is no glass");
+
+    //An additive texture on the list is glass too, tinted by and naming its diffuse image, not the additive image the
+    //converter would derive from it, whose colors are scaled to full intensity: its texels, all of palette entry 0, take
+    //an unsaturated color that the scaling changes.
+    constexpr std::array<std::uint8_t, s_TestPaletteChannels> s_UnsaturatedColor{128, 64, 32};
+
+    auto additive = file;
+    PatchUInt32(additive.bytes, additive.textures + s_TextureFlagsOffset, MDLTextureAdditive);
+    std::copy(s_UnsaturatedColor.begin(), s_UnsaturatedColor.end(), additive.bytes.begin() + additive.textureData + TestMDLTextureSize * TestMDLTextureSize);
+
+    auto additiveRequest   = request;
+    additiveRequest.pModel = &additive.bytes;
+
+    const auto additivePackage = ReadPackage(ConvertModel(additiveRequest), "mdl_glass_additive.glb");
+    Require(IsGlassMaterial(additivePackage.document, additivePackage.document.gltf["materials"][0]), "an additive texture on the list is glass of its diffuse image");
+
+    auto noGlass                 = request;
+    noGlass.options.bExportGlass = false;
+
+    const auto noGlassRun = ConvertModel(noGlass);
+    const auto unglazed   = ReadPackage(noGlassRun, "mdl_glass_off.glb");
+    Require(!UsesExtension(unglazed.document.gltf, s_TransmissionExtension), "without glass, no texture becomes glass");
+    Require(std::string(noGlassRun.summary.szCacheKey) != run.summary.szCacheKey, "turning glass off changes the cache key");
+
+    auto reordered            = request;
+    reordered.szGlassTextures = s_ReorderedGlassTextures;
+    Require(std::string(ConvertModel(reordered).summary.szCacheKey) == run.summary.szCacheKey, "the same names give the same cache key");
+
+    auto other            = request;
+    other.szGlassTextures = s_OtherGlassTextures;
+    Require(std::string(ConvertModel(other).summary.szCacheKey) != run.summary.szCacheKey, "another list changes the cache key");
+
+    auto invalid            = noGlass;
+    invalid.szGlassTextures = s_InvalidGlassTextures;
+    Require(ConvertModel(invalid).summary.error == ConversionError::InvalidRequest, "a list that is not valid fails the conversion, even without glass");
+    Require(ComputeModelCacheKey(invalid).summary.error == ConversionError::InvalidRequest, "a list that is not valid fails the cache key");
+}
+
 //The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
 //conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
 //package; a request the conversion rejects before that is rejected with the same error.
@@ -1980,6 +2123,9 @@ static void TestCacheKeyWithoutConversion()
     request.pTextureModel = nullptr;
     request.pMaterialFile = &text;
     Require(IsKeyOfConversion(request, MakeTestMaterialReader()), "a model with its material file and images");
+
+    request.szGlassTextures = s_GlassTexturesList;
+    Require(IsKeyOfConversion(request, MakeTestMaterialReader()), "a model with a glass texture list");
 
     //Rejected before the package is built, with the conversion's error.
     const auto IsRejectedAsConversion = [&noFiles](const TestRequest& rejected) {
@@ -2389,6 +2535,7 @@ int main(int argc, char** argv)
     TestBlendedMaterials();
     TestFullbrightMaterials();
     TestAdditiveMaterials();
+    TestGlassMaterials();
     TestInvalidMaterialFile();
     TestCacheKeyWithoutConversion();
     TestPackedTextures();

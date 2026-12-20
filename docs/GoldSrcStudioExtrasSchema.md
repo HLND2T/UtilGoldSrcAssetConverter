@@ -210,6 +210,9 @@ has no defined result in GoldSrc; a reader keeps it black.
 | `texcoordOffset` | number[2] | present when the base color samples a column of a `Packed_` texture other than the first: `column / count` and 0, added to the scaled coordinates, also its `KHR_texture_transform` |
 | `baseSpecular` | number[2] | the material file's `base_specular`, when it sets one |
 | `parallaxMap`, `specularMap` | object | the material's parallax and specular maps, which glTF has no slot for: `image`, `texcoordScale`, the scale of `TEXCOORD_0` that samples it, and `texcoordOffset`, added after the scale, the offset of its column of a `Packed_` texture, `[0, 0]` otherwise |
+| `glass` | boolean | present and `true` on the material of a glass texture (see "Glass" in [MDLConversion.md](MDLConversion.md)): thin glass, `KHR_materials_transmission` and `KHR_materials_ior`, without maps |
+| `glassTexture` | integer | present on a glass material: the glTF texture of the texture's base color map, which the material does not sample |
+| `occludesLights` | boolean | present and `false` on a glass material: renderers leave it out of shadow rays |
 
 The image of `textures[].image` is embedded even when the material draws another, such as a replacement; with no
 texture referencing it, glTF-Validator reports it as an `UNUSED_OBJECT` info, as it does the parallax and specular

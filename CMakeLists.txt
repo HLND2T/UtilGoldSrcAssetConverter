@@ -155,6 +155,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/CoordinateConverter.cpp
   src/GLTFBinaryWriter.cpp
   src/GLTFDocumentBuilder.cpp
+  src/GlassTextures.cpp
   src/ImageDecoder.cpp
   src/MDLConverter.cpp
   src/MDLMaterialFile.cpp

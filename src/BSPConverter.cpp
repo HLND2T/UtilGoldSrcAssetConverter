@@ -87,8 +87,6 @@ constexpr float s_MinNormalLength = 1e-6f;
 constexpr char s_DefaultResourceName[]    = "map";
 constexpr char s_ExternalImageDirectory[] = "textures/";
 constexpr char s_UnlitExtension[]         = "KHR_materials_unlit";
-constexpr char s_TransmissionExtension[]  = "KHR_materials_transmission";
-constexpr char s_IorExtension[]           = "KHR_materials_ior";
 
 //Initial dielectric defaults of slime and lava; the water* options cover water only. Phase 4 calibrates these.
 constexpr float s_LiquidTransmission  = 1.0f;
@@ -96,15 +94,6 @@ constexpr float s_SlimeIOR            = 1.333f;
 constexpr float s_LavaIOR             = 1.5f;
 constexpr float s_LiquidRoughness     = 0.02f;
 constexpr int   s_NodeNameIndexDigits = 4;
-
-//Glass (see FindBSPGlassModels): clear soda-lime glass, smooth enough for RTXPT's delta transmission, which it takes
-//below a roughness of 0.04.
-constexpr float s_GlassTransmission = 1.0f;
-constexpr float s_GlassIOR          = 1.5f;
-constexpr float s_GlassRoughness    = 0.0f;
-
-//The alpha of the base color of a material that only transmission makes see-through.
-constexpr double s_OpaqueBaseColorAlpha = 1.0;
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -629,7 +618,7 @@ static std::string MakeMaterialName(const BSPConversionSource& source, const BSP
         name += "_side";
 
     if (key.glassAmount)
-        name += "_glass";
+        name += GlassMaterialSuffix;
 
     return name;
 }
@@ -797,9 +786,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         //Glass faces are thin glass of their own (FindBSPGlassModels).
         if (key.glassAmount)
         {
-            transmission = s_GlassTransmission;
-            ior          = s_GlassIOR;
-            roughness    = s_GlassRoughness;
+            transmission = GlassTransmission;
+            ior          = GlassIOR;
+            roughness    = GlassRoughness;
         }
 
         //Transmission is tinted by the base color, and GoldSrc liquid textures are dark (linear 0.02 to 0.1): a
@@ -821,7 +810,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         {
             const auto tint = MakeGlassTint(textures.GetMiptexLinearAverage(slot), key.glassAmount);
             material.pbrMetallicRoughness.baseColorFactor.assign(tint.begin(), tint.end());
-            material.pbrMetallicRoughness.baseColorFactor.push_back(s_OpaqueBaseColorAlpha);
+            material.pbrMetallicRoughness.baseColorFactor.push_back(OpaqueBaseColorAlpha);
         }
         else if (texture < 0)
         {
@@ -853,12 +842,12 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             if (transmission > 0)
             {
                 tinygltf::Value::Object transmissionExt;
-                transmissionExt["transmissionFactor"]        = tinygltf::Value(static_cast<double>(transmission));
-                material.extensions[s_TransmissionExtension] = tinygltf::Value(std::move(transmissionExt));
+                transmissionExt["transmissionFactor"]      = tinygltf::Value(static_cast<double>(transmission));
+                material.extensions[TransmissionExtension] = tinygltf::Value(std::move(transmissionExt));
 
                 tinygltf::Value::Object iorExt;
-                iorExt["ior"]                       = tinygltf::Value(static_cast<double>(ior));
-                material.extensions[s_IorExtension] = tinygltf::Value(std::move(iorExt));
+                iorExt["ior"]                     = tinygltf::Value(static_cast<double>(ior));
+                material.extensions[IorExtension] = tinygltf::Value(std::move(iorExt));
 
                 bDielectric = true;
             }
@@ -903,8 +892,8 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
     if (bDielectric)
     {
-        model.extensionsUsed.push_back(s_TransmissionExtension);
-        model.extensionsUsed.push_back(s_IorExtension);
+        model.extensionsUsed.push_back(TransmissionExtension);
+        model.extensionsUsed.push_back(IorExtension);
     }
 
     if (bWaterVolume)
@@ -1843,14 +1832,11 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance);
 }
 
-//The cache key part of a conversion that exports no glass, which no glass texture list's key (MakeGlassTexturesKey) is.
-constexpr char s_NoGlassKey[] = "0";
-
-//The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or s_NoGlassKey
+//The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or NoGlassKey
 //without.
 static std::string MakeGlassKey(const BSPConversionSource& source)
 {
-    return source.pRequest->options.bExportGlass ? MakeGlassTexturesKey(source.glassTextures) : s_NoGlassKey;
+    return GoldSrcAssetConverter::MakeGlassKey(source.pRequest->options.bExportGlass, source.glassTextures);
 }
 
 //Face counts of the statistics, and diagnostics for the faces that are not exported.

@@ -117,6 +117,25 @@ void CConversionDiagnostics::Report(DiagnosticSeverity severity, DiagnosticCode 
     m_pSink->OnDiagnostic(diagnostic);
 }
 
+std::array<double, RGBChannels> AverageLinearColor(const std::vector<std::uint8_t>& texels)
+{
+    constexpr double s_ChannelMax = 255.0;
+
+    std::array<double, RGBChannels> sum{};
+    const auto                      count = texels.size() / GoldSrcRender::RGBABytes;
+
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        for (std::size_t channel = 0; channel < RGBChannels; ++channel)
+            sum[channel] += SRGBToLinear(texels[i * GoldSrcRender::RGBABytes + channel] / s_ChannelMax);
+    }
+
+    for (auto& channel : sum)
+        channel = count ? channel / static_cast<double>(count) : 0.0;
+
+    return sum;
+}
+
 bool ValidRequestString(const char* szString, std::uint32_t maxLength)
 {
     if (!szString)

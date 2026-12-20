@@ -364,7 +364,8 @@ public:
 //Bytes of szResourceName and szSourcePath, without their terminator.
 constexpr std::uint32_t MaxConversionStringLength = 4096;
 
-//Bytes of BSPConversionRequestView::szGlassTextures, without its terminator.
+//Bytes of the glass texture list of a request (BSPConversionRequestView::szGlassTextures,
+//MDLConversionRequestView::szGlassTextures), without its terminator.
 constexpr std::uint32_t MaxGlassTextureListLength = 65536;
 
 //Everything is borrowed for the call. asset's bindings name the textures the caller knows (each a slot the texture
@@ -456,6 +457,11 @@ struct MDLConversionOptions
 {
     //Uniform scale applied by the Studio_Root node, in glTF units per GoldSrc unit; finite and above 0.
     float scaleFactor{1.0f};
+
+    //Glass: a texture whose name, without its ".bmp", is on the glass texture list (MDLConversionRequestView::
+    //szGlassTextures) and that is not masked becomes thin glass (KHR_materials_transmission + KHR_materials_ior), tinted
+    //by the average color of its image, which shadows no light (docs/MDLConversion.md, "Glass").
+    bool bExportGlass{true};
 };
 
 //Reads the files a studio model's material file names (see MDLConversionRequestView), on the converting thread.
@@ -477,7 +483,9 @@ public:
 //UTF-8 of at most MaxConversionStringLength bytes. pMaterialFile is the model's material file "<model>_external.txt",
 //which the engine reads beside the main file, null without one; its text ends at its first null byte. pFileReader reads
 //the images it names and may be null, leaving them missing. pOutputSink is required by ConvertMDL; pDiagnosticSink
-//may be null.
+//may be null. szGlassTextures is the glass texture list options.bExportGlass uses, as BSPConversionRequestView's: null
+//uses the list built into the converter, and a list that is not valid is InvalidRequest, even with options.bExportGlass
+//false.
 struct MDLConversionRequestView
 {
     const std::uint8_t*    pModelFile{};
@@ -491,6 +499,7 @@ struct MDLConversionRequestView
     const char*            szSourceModelPath{};
     IConversionOutputSink* pOutputSink{};
     IDiagnosticSink*       pDiagnosticSink{};
+    const char*            szGlassTextures{};
 };
 
 //Counts of a converted studio model. sourceVertexCount counts the points of the triangle commands, vertexCount the
@@ -657,6 +666,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_019"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_020"
 
 #endif

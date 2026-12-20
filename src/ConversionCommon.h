@@ -8,12 +8,14 @@
 #    include "IUtilGoldSrcAssetConverter.h"
 
 #    include <algorithm>
+#    include <array>
 #    include <cmath>
 #    include <cstddef>
 #    include <cstdint>
 #    include <cstring>
 #    include <string>
 #    include <string_view>
+#    include <vector>
 
 //What the BSP and studio model conversions share: diagnostics, request strings, summaries and the keys of options.
 namespace GoldSrcAssetConverter
@@ -40,6 +42,12 @@ inline double LinearToSRGB(double value)
 {
     return value <= 0.0031308 ? value * 12.92 : 1.055 * std::pow(value, 1.0 / 2.4) - 0.055;
 }
+
+//Channels of an RGB color.
+constexpr std::size_t RGBChannels = 3;
+
+//The average linear RGB of RGBA8 texels (GoldSrcRender::RGBABytes each) in sRGB, alpha left out; black for no texels.
+std::array<double, RGBChannels> AverageLinearColor(const std::vector<std::uint8_t>& texels);
 
 //Counts the diagnostics of a conversion and forwards each to the request's sink, which may be null.
 class CConversionDiagnostics
