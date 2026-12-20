@@ -47,6 +47,10 @@ materials. The manifest and extras schemas are unchanged.
 `StudioConverterVersion` 8 raises fullbright emission to 4 times the linear texture color. Reconvert existing
 models to pick up the new strength.
 
+`StudioConverterVersion` 9 and `UtilGoldSrcAssetConverterAPI_020` export the textures on the glass texture list as thin
+glass (see "Glass"). The request adds the list (`MDLConversionRequestView::szGlassTextures`) and the options
+`bExportGlass`, and the cache key covers both. The extras schema stays 3: the material extras only add fields.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -168,6 +172,32 @@ A material per texture of the texture header, in texture order, including textur
   for the source texture and `extras.goldsrc.flags` for the effective material.
 
 Primitives use the material of skin family 0; the other families are material variants (see "Skin families").
+
+### Glass
+
+GoldSrc has no glass material: it blends the shards a breaking pane throws, `models/glassgibs.mdl`, over the scene as
+temporary entities of `kRenderTransTexture` at amount 128, which fade out (HLND2T/HLND2T-DiligentGraphics#2546).
+Renderers of the package that draw it as a scene, such as a path tracer, need to know that such a texture is glass to
+let light through it.
+
+The converter reads the glass texture list of map conversions (see "Glass" in [BSPConversion.md](BSPConversion.md)),
+`data/GlassTextures.json` built in, or the request's `szGlassTextures` (the CLI's `--glass-textures <file.json>`); a list
+that is not valid fails the conversion with `InvalidRequest`, even with glass off. A texture whose name, without its
+`.bmp` whatever its case, is on the list, and whose flags after the material file are not `MDLTextureMasked`, as alpha
+testing cuts out the holes of a masked texture, is glass, unless `MDLConversionOptions::bExportGlass` is false (the
+CLI's `--no-glass`). Its material, the texture's name with `_glass` appended, takes the place of the one its flags give:
+
+- `KHR_materials_transmission` 1 and `KHR_materials_ior` 1.5, roughness 0 and metallic 0: smooth thin glass, which
+  RTXPT takes as delta transmission.
+- The base color factor is the square root of the average linear color of its base color image, the texture's own or
+  the material file's replacement: a shard is closed, so light crossing it passes two faces and takes the average color.
+  The amount an entity draws it at is left out, as the package serves every entity of the model. The material shows
+  no texture and no normal map; its extras name the base color texture (`glassTexture`).
+- The extras say `glass: true` and `occludesLights: false`: renderers leave glass out of shadow rays.
+- Flags other than `MDLTextureDoubleFace`, alpha, additive or fullbright among them, are kept in the extras only.
+
+A renderer draws a part's glass whatever render mode the entity has, while it leaves the part's other materials to its
+render mode (see the renderer's documentation).
 
 ### Fullbright and additive textures
 
@@ -340,7 +370,8 @@ const auto summary = pConverter->ConvertMDL(request);
 // summary.szCacheKey
 ```
 
-`GoldSrcAssetConverterCLI` converts an input with the `.mdl` extension as a model:
+`GoldSrcAssetConverterCLI` converts an input with the `.mdl` extension as a model, and takes `--glass-textures` and
+`--no-glass` for it as for a map:
 
 ```text
 GoldSrcAssetConverterCLI "D:/Half-Life/valve/models/scientist.mdl" -o out
@@ -402,6 +433,10 @@ const auto key = pConverter->ComputeMDLCacheKey(request);
   cache key, digests and versions, reads the same files in the same order and reports the diagnostics the conversion
   reports before building the package; requests the conversion rejects early are rejected with the same error, and
   only the conversion needs an output sink.
+- **Glass.** A texture on the list, whatever the case of its name and with its `.bmp`, becomes glass tinted by the
+  square root of the average linear color of its image; the built-in list applies without one; a masked texture and a
+  conversion without glass export none; the list is part of the cache key, whatever the order and case of its names;
+  a list that is not valid fails the conversion and the cache key.
 - **Packed textures.** The whole image offset to each column for the base color, normal, parallax and specular maps,
   coordinates normalized by the whole image, a material file's normal map over a packed texture, a column past the
   last one, and columns that do not divide the image.

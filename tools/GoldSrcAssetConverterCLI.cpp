@@ -16,7 +16,7 @@
 //                           [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
 //                           [--glass-textures <file.json> | --no-glass]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
-//                           [--source-model <models/...mdl>] [--scale <factor>]
+//                           [--source-model <models/...mdl>] [--scale <factor>] [--glass-textures <file.json> | --no-glass]
 //  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
 //                           [--shadow-proxy-chunk-size <units>]
 //  GoldSrcAssetConverterCLI --shadow-proxy adopt <manifest>
@@ -132,7 +132,7 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
                                            "--water-attenuation-distance", "--no-water-volumes", "--baseline-exposure-ev",
                                            "--auto-exposure-key", "--auto-exposure-min-ev", "--auto-exposure-max-ev", "--auto-exposure-brighten-time",
-                                           "--auto-exposure-darken-time", "--glass-textures", "--no-glass"};
+                                           "--auto-exposure-darken-time"};
 
 struct FileCloser
 {
@@ -391,7 +391,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]\n"
               "                                [--glass-textures <file.json> | --no-glass]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
-              "                                [--source-model <models/...mdl>] [--scale <factor>]\n"
+              "                                [--source-model <models/...mdl>] [--scale <factor>] [--glass-textures <file.json> | --no-glass]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy adopt <manifest>\n"
               "  --blueshift, --svengine: the map is a Blue Shift map (entity and plane lumps swapped) or a Sven Co-op map (SvEngine's\n"
@@ -431,7 +431,8 @@ static void PrintUsage(std::ostream& stream)
               "      water volume counts or diagnostics\n"
               "  --glass-textures <file.json>: the glass texture list, in the format of the converter's data/GlassTextures.json,\n"
               "      in place of the list built into the converter\n"
-              "  --no-glass: export no glass: the faces of translucent brush entities keep the materials of their textures\n"
+              "  --no-glass: export no glass: the faces of translucent brush entities, and the textures of a model, keep the\n"
+              "      materials of their textures\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
               "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
               "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
@@ -1451,7 +1452,15 @@ static bool ReadModelFile(IFileSystem* pFileSystem, const std::string& path, con
 }
 
 //Converts the model at modelPath, a game path with the file system and a local path without, into the output directory.
-static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFileSystem, const std::string& modelPath, std::string sourceModelPath, float scaleFactor, const std::filesystem::path& outputDirectory)
+//options and szGlassTextures are the request's (see MDLConversionRequestView).
+static int ConvertModel(
+    IUtilGoldSrcAssetConverter*  pConverter,
+    IFileSystem*                 pFileSystem,
+    const std::string&           modelPath,
+    std::string                  sourceModelPath,
+    const MDLConversionOptions&  options,
+    const char*                  szGlassTextures,
+    const std::filesystem::path& outputDirectory)
 {
     std::vector<std::uint8_t> model;
 
@@ -1524,10 +1533,11 @@ static int ConvertModel(IUtilGoldSrcAssetConverter* pConverter, IFileSystem* pFi
     request.pMaterialFile         = materialFile.empty() ? nullptr : materialFile.data();
     request.materialFileBytes     = static_cast<std::uint32_t>(materialFile.size());
     request.pFileReader           = &fileReader;
-    request.options.scaleFactor   = scaleFactor;
+    request.options               = options;
     request.szSourceModelPath     = sourceModelPath.c_str();
     request.pOutputSink           = &outputSink;
     request.pDiagnosticSink       = &diagnosticSink;
+    request.szGlassTextures       = szGlassTextures;
 
     const auto summary = pConverter->ConvertMDL(request);
 
@@ -1872,7 +1882,7 @@ int main(int argc, char** argv)
 
     if (bModel && bMapOptions)
     {
-        std::cerr << "only -o, --scale, --source-model and the file system options apply to models\n";
+        std::cerr << "only -o, --scale, --source-model, --glass-textures, --no-glass and the file system options apply to models\n";
         return EXIT_FAILURE;
     }
 
@@ -1935,7 +1945,13 @@ int main(int argc, char** argv)
     }
 
     if (bModel)
-        return ConvertModel(pConverter, pFileSystem, input, sourceModelPath, request.options.scaleFactor, outputDirectory);
+    {
+        MDLConversionOptions modelOptions;
+        modelOptions.scaleFactor  = request.options.scaleFactor;
+        modelOptions.bExportGlass = request.options.bExportGlass;
+
+        return ConvertModel(pConverter, pFileSystem, input, sourceModelPath, modelOptions, request.szGlassTextures, outputDirectory);
+    }
 
     const auto mapPath = pFileSystem ? GetGameMapPath(input) : input;
 

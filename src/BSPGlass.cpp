@@ -1,7 +1,6 @@
 #include "BSPGlass.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <utility>
@@ -12,88 +11,6 @@ namespace GoldSrcAssetConverter
 //faces the converter exports as glass.
 constexpr int s_RenderTransTexture = 2;
 constexpr int s_RenderTransAdd     = 5;
-
-//The glass texture list key holding the names.
-constexpr char s_GlassTexturesKey[] = "textures";
-
-//Faces of a closed glass brush that a ray crosses: it enters through one and leaves through another.
-constexpr double s_GlassFacesCrossed = 2;
-
-//Characters of the glass textures key: 16 of the 64 hexadecimal digits of a SHA-256 digest, which tell lists apart
-//well enough.
-constexpr std::size_t s_GlassTexturesKeyLength = 16;
-
-//What separates the length of a name from the name in the text the glass textures key digests.
-constexpr char s_GlassTexturesKeySeparator = ':';
-
-const char* GetBuiltInGlassTextures()
-{
-    return
-#include "BuiltInGlassTextures.inc"
-        ;
-}
-
-static std::string ToLowerASCII(std::string_view text)
-{
-    std::string lower(text);
-
-    for (auto& character : lower)
-        character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-
-    return lower;
-}
-
-bool ParseGlassTextureList(std::string_view text, std::set<std::string>& names, std::string& error)
-{
-    names.clear();
-
-    const auto list = nlohmann::json::parse(text, nullptr, false);
-
-    if (list.is_discarded() || !list.is_object())
-    {
-        error = "the glass texture list is not a JSON object";
-        return false;
-    }
-
-    const auto found = list.find(s_GlassTexturesKey);
-
-    if (found == list.end() || !found->is_array())
-    {
-        error = "the glass texture list has no \"textures\" array";
-        return false;
-    }
-
-    for (const auto& name : *found)
-    {
-        const bool bName = name.is_string() && !name.get_ref<const std::string&>().empty() && name.get_ref<const std::string&>().size() <= GlassTextureNameLength;
-
-        if (!bName)
-        {
-            error = "a glass texture name is not a string of 1 to " + std::to_string(GlassTextureNameLength) + " bytes";
-            return false;
-        }
-
-        names.insert(ToLowerASCII(name.get_ref<const std::string&>()));
-    }
-
-    return true;
-}
-
-bool IsGlassTextureName(const std::set<std::string>& names, const std::string& miptexName)
-{
-    return names.count(ToLowerASCII(miptexName)) != 0;
-}
-
-std::string MakeGlassTexturesKey(const std::set<std::string>& names)
-{
-    //Each name follows its length, so that no other list of names, whatever bytes they hold, joins the same.
-    std::string joined;
-
-    for (const auto& name : names)
-        joined += std::to_string(name.size()) + s_GlassTexturesKeySeparator + name;
-
-    return HashBytes(joined.data(), joined.size()).substr(0, s_GlassTexturesKeyLength);
-}
 
 //The glass amount of an entity: its renderamt, up to MaxRenderAmount, when it draws its model translucent; 0 otherwise.
 static std::uint32_t GetEntityGlassAmount(const BSPEntity& entity)
@@ -342,20 +259,5 @@ std::vector<BSPGlassModel> FindBSPGlassModels(const BSPConversionSource& source,
     }
 
     return glass;
-}
-
-std::array<double, 3> MakeGlassTint(const std::array<double, 3>* pAverage, std::uint32_t amount)
-{
-    std::array<double, 3> tint{1.0, 1.0, 1.0};
-
-    if (pAverage)
-    {
-        const double blend = static_cast<double>(std::min(amount, MaxRenderAmount)) / MaxRenderAmount;
-
-        for (std::size_t channel = 0; channel < tint.size(); ++channel)
-            tint[channel] = std::pow(1.0 - blend + blend * (*pAverage)[channel], 1.0 / s_GlassFacesCrossed);
-    }
-
-    return tint;
 }
 } // namespace GoldSrcAssetConverter

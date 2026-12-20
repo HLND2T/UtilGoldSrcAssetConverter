@@ -272,26 +272,6 @@ int CBSPTextureConverter::AddImage(const std::string& name, const std::vector<st
     return m_Document.AddTexture(image, sampler, name);
 }
 
-//The average linear RGB of RGBA8 texels in sRGB, alpha left out; black for no texels.
-static std::array<double, s_RGBChannels> AverageLinearColor(const std::vector<std::uint8_t>& texels)
-{
-    constexpr double s_ChannelMax = 255.0;
-
-    std::array<double, s_RGBChannels> sum{};
-    const auto                        count = texels.size() / GoldSrcRender::RGBABytes;
-
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        for (std::uint32_t channel = 0; channel < s_RGBChannels; ++channel)
-            sum[channel] += SRGBToLinear(texels[i * GoldSrcRender::RGBABytes + channel] / s_ChannelMax);
-    }
-
-    for (auto& channel : sum)
-        channel = count ? channel / static_cast<double>(count) : 0.0;
-
-    return sum;
-}
-
 int CBSPTextureConverter::GetMiptexTexture(std::uint32_t slot)
 {
     const auto it = m_MiptexTextures.find(slot);
