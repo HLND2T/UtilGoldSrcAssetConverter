@@ -5,6 +5,8 @@
 #        pragma once
 #    endif
 
+#    include "ConversionCommon.h"
+
 #    include <array>
 #    include <cstddef>
 #    include <cstdint>
@@ -40,6 +42,10 @@ std::string MakeGlassTexturesKey(const std::set<std::string>& names);
 //The cache key part of a conversion that exports no glass, which no glass texture list's key (MakeGlassTexturesKey) is.
 constexpr char NoGlassKey[] = "0";
 
+//The cache key part of the glass a conversion exports: the key of the glass texture names (MakeGlassTexturesKey) when
+//bExportGlass is set, else NoGlassKey.
+std::string MakeGlassKey(bool bExportGlass, const std::set<std::string>& names);
+
 //What a glass material's name adds to its texture's.
 constexpr char GlassMaterialSuffix[] = "_glass";
 
@@ -61,7 +67,7 @@ constexpr double OpaqueBaseColorAlpha = 1.0;
 //light crossing a closed piece of glass, through two of its faces, takes white blended toward the average by amount /
 //MaxRenderAmount, as GoldSrc blends a kRenderTransTexture entity over what lies behind it. Without texture (null), the
 //glass is clear.
-std::array<double, 3> MakeGlassTint(const std::array<double, 3>* pAverage, std::uint32_t amount);
+std::array<double, RGBChannels> MakeGlassTint(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount);
 } // namespace GoldSrcAssetConverter
 
 #endif

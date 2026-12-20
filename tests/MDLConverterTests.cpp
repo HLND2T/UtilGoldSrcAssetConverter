@@ -1921,9 +1921,6 @@ static void TestAdditiveMaterials()
     Require(maskedGlow == DecodeBaseColor(cutout.document, cutoutMaterial, width, height), "a mask discards the transparent green replacement texel");
 }
 
-//The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
-//conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
-//package; a request the conversion rejects before that is rejected with the same error.
 //Glass (docs/MDLConversion.md, "Glass"): the glass texture list of the tests, naming the test model's first texture,
 //whatever the case, the built-in list's glass texture of glassgibs.mdl and the tolerance of the tint.
 constexpr char   s_GlassTexturesList[]      = R"({"textures": ["SKIN_A"]})";
@@ -2028,6 +2025,21 @@ static void TestGlassMaterials()
     const auto maskedPackage = ReadPackage(ConvertModel(maskedRequest), "mdl_glass_masked.glb");
     Require(maskedPackage.document.gltf["materials"][0]["alphaMode"] == "MASK", "a masked texture is no glass");
 
+    //An additive texture on the list is glass too, tinted by and naming its diffuse image, not the additive image the
+    //converter would derive from it, whose colors are scaled to full intensity: its texels, all of palette entry 0, take
+    //an unsaturated color that the scaling changes.
+    constexpr std::array<std::uint8_t, s_TestPaletteChannels> s_UnsaturatedColor{128, 64, 32};
+
+    auto additive = file;
+    PatchUInt32(additive.bytes, additive.textures + s_TextureFlagsOffset, MDLTextureAdditive);
+    std::copy(s_UnsaturatedColor.begin(), s_UnsaturatedColor.end(), additive.bytes.begin() + additive.textureData + TestMDLTextureSize * TestMDLTextureSize);
+
+    auto additiveRequest   = request;
+    additiveRequest.pModel = &additive.bytes;
+
+    const auto additivePackage = ReadPackage(ConvertModel(additiveRequest), "mdl_glass_additive.glb");
+    Require(IsGlassMaterial(additivePackage.document, additivePackage.document.gltf["materials"][0]), "an additive texture on the list is glass of its diffuse image");
+
     auto noGlass                 = request;
     noGlass.options.bExportGlass = false;
 
@@ -2050,6 +2062,9 @@ static void TestGlassMaterials()
     Require(ComputeModelCacheKey(invalid).summary.error == ConversionError::InvalidRequest, "a list that is not valid fails the cache key");
 }
 
+//The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
+//conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
+//package; a request the conversion rejects before that is rejected with the same error.
 static void TestCacheKeyWithoutConversion()
 {
     const auto plain    = MakePlainTestMDL();

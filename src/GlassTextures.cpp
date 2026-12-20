@@ -92,9 +92,14 @@ std::string MakeGlassTexturesKey(const std::set<std::string>& names)
     return HashBytes(joined.data(), joined.size()).substr(0, s_GlassTexturesKeyLength);
 }
 
-std::array<double, 3> MakeGlassTint(const std::array<double, 3>* pAverage, std::uint32_t amount)
+std::string MakeGlassKey(bool bExportGlass, const std::set<std::string>& names)
 {
-    std::array<double, 3> tint{1.0, 1.0, 1.0};
+    return bExportGlass ? MakeGlassTexturesKey(names) : NoGlassKey;
+}
+
+std::array<double, RGBChannels> MakeGlassTint(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount)
+{
+    std::array<double, RGBChannels> tint{1.0, 1.0, 1.0};
 
     if (pAverage)
     {

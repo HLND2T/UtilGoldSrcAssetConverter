@@ -1836,7 +1836,7 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
 //without.
 static std::string MakeGlassKey(const BSPConversionSource& source)
 {
-    return source.pRequest->options.bExportGlass ? MakeGlassTexturesKey(source.glassTextures) : NoGlassKey;
+    return GoldSrcAssetConverter::MakeGlassKey(source.pRequest->options.bExportGlass, source.glassTextures);
 }
 
 //Face counts of the statistics, and diagnostics for the faces that are not exported.

@@ -52,6 +52,10 @@ constexpr char        s_TrimmedPathEndCharacters[] = ". ";
 constexpr std::size_t s_ModelExtensionLength       = sizeof(s_ModelExtension) - 1;
 constexpr unsigned    s_FirstPrintableCharacter    = 0x20;
 
+//The extension of studio texture names, which the glass texture list leaves out (see IsStudioGlassTexture).
+constexpr char        s_TextureNameExtension[]     = ".bmp";
+constexpr std::size_t s_TextureNameExtensionLength = sizeof(s_TextureNameExtension) - 1;
+
 //Device names Windows reserves, whatever their case and extension: a file or directory cannot be named so.
 constexpr const char* s_ReservedDeviceNames[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
                                                  "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
@@ -695,7 +699,8 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
         return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap};
     };
 
-    const bool bAdditive      = textureMaterial.flags & GoldSrcRender::MDLTextureAdditive;
+    //Glass does not add its color (see MakeGlassMaterial): its base color map stays the diffuse image it is tinted by.
+    const bool bAdditive      = (textureMaterial.flags & GoldSrcRender::MDLTextureAdditive) && !textureMaterial.glassTint;
     auto       baseColorImage = base;
     if (bAdditive)
     {
@@ -865,8 +870,9 @@ static tinygltf::Material MakeGlassMaterial(std::uint32_t texture, const StudioT
     const auto& tint = *textureMaterial.glassTint;
 
     tinygltf::Material material;
-    material.name                                 = name;
-    material.pbrMetallicRoughness.baseColorFactor = {tint[0], tint[1], tint[2], OpaqueBaseColorAlpha};
+    material.name = name;
+    material.pbrMetallicRoughness.baseColorFactor.assign(tint.begin(), tint.end());
+    material.pbrMetallicRoughness.baseColorFactor.push_back(OpaqueBaseColorAlpha);
     material.pbrMetallicRoughness.metallicFactor  = 0;
     material.pbrMetallicRoughness.roughnessFactor = GlassRoughness;
     material.doubleSided                          = textureMaterial.flags & GoldSrcRender::MDLTextureDoubleFace;
@@ -898,21 +904,21 @@ static tinygltf::Material MakeGlassMaterial(std::uint32_t texture, const StudioT
 //MakeGlassMaterial), else its maps (see MakeTexturedMaterial).
 static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
 {
-    return textureMaterial.glassTint ? MakeGlassMaterial(texture, textureMaterial, name, gltf) : MakeTexturedMaterial(texture, textureMaterial, texcoordSize, name, gltf);
+    if (textureMaterial.glassTint)
+        return MakeGlassMaterial(texture, textureMaterial, name, gltf);
+
+    return MakeTexturedMaterial(texture, textureMaterial, texcoordSize, name, gltf);
 }
 
-//The extension of studio texture names, which the glass texture list leaves out.
-constexpr char s_TextureNameExtension[] = ".bmp";
-
-//Whether texture, drawn with flags, is glass: its name, without the extension s_TextureNameExtension, is on
-//glassTextures (see IsGlassTextureName), and it is not masked, as alpha testing cuts out the holes of a masked texture,
-//which glass, drawn blended, would lose.
-static bool IsStudioGlassTexture(const std::set<std::string>& glassTextures, const GoldSrcRender::MDLTexture& texture, std::uint32_t flags)
+//Whether the texture textureName, drawn with flags, is glass: its name, without the extension s_TextureNameExtension,
+//is on glassTextures (see IsGlassTextureName), and it is not masked, as alpha testing cuts out the holes of a masked
+//texture, which glass, drawn blended, would lose.
+static bool IsStudioGlassTexture(const std::set<std::string>& glassTextures, std::string_view textureName, std::uint32_t flags)
 {
-    std::string_view name = texture.name;
+    std::string_view name = textureName;
 
     if (HasExtensionIgnoringCase(name, s_TextureNameExtension))
-        name.remove_suffix(sizeof(s_TextureNameExtension) - 1);
+        name.remove_suffix(s_TextureNameExtensionLength);
 
     return !(flags & GoldSrcRender::MDLTextureMasked) && IsGlassTextureName(glassTextures, name);
 }
@@ -961,16 +967,16 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
         textureMaterial.bBaseSpecular = file.bBaseSpecular;
         textureMaterial.baseSpecular  = file.baseSpecular;
 
-        AddTextureMaps(sources, document, diagnostics, materials, textureMaterial, record);
-
         auto materialName = sources.name;
 
-        if (IsStudioGlassTexture(glassTextures, texture, textureMaterial.flags))
+        if (IsStudioGlassTexture(glassTextures, texture.name, textureMaterial.flags))
         {
             const auto average        = AverageLinearColor(GetBaseTexels(sources).texels);
             textureMaterial.glassTint = MakeGlassTint(&average, MaxRenderAmount);
             materialName += GlassMaterialSuffix;
         }
+
+        AddTextureMaps(sources, document, diagnostics, materials, textureMaterial, record);
 
         gltf.materials.push_back(MakeMaterial(i, textureMaterial, textureMaterial.baseColor.size, materialName, gltf));
         textureMaterial.material = static_cast<int>(gltf.materials.size()) - 1;
@@ -1614,7 +1620,7 @@ static std::string GetDigestOrNone(const std::string& digest)
 //without.
 static std::string MakeStudioCacheKey(const StudioDigests& digests, const MDLConversionOptions& options, const StudioPackagePaths& paths, const std::vector<StudioMaterialDependency>& dependencies, const std::set<std::string>& glassTextures)
 {
-    const auto glassKey = options.bExportGlass ? MakeGlassTexturesKey(glassTextures) : std::string(NoGlassKey);
+    const auto glassKey = MakeGlassKey(options.bExportGlass, glassTextures);
 
     return "mdl:" + digests.source + ":" + GetDigestOrNone(digests.textureModel) + ":converter" + std::to_string(StudioConverterVersion) + ":schema" + std::to_string(StudioExtrasSchemaVersion) +
         ":scale=" + MakeFloatBitsKey(options.scaleFactor) + ":source=" + HashBytes(paths.sourceModel.data(), paths.sourceModel.size()) + ":material=" + GetDigestOrNone(digests.materialFile) +
@@ -1695,8 +1701,9 @@ struct StudioSources
     MDLModel                    model;
     MDLSkeleton                 skeleton;
     StudioMaterialFileData      materialFile;
-    std::set<std::string>       glassTextures;
-    StudioDigests               digests;
+    //The glass texture names (see IsStudioGlassTexture), none when the options export no glass.
+    std::set<std::string> glassTextures;
+    StudioDigests         digests;
 };
 
 //Checks request and reads its files into sources, up to the cache key, failing result as ConvertMDL fails on the same
@@ -1724,8 +1731,12 @@ static void PrepareStudioSources(const MDLConversionRequestView& request, CConve
     if (!ValidRequestString(request.szGlassTextures, MaxGlassTextureListLength))
         return Fail(result, ConversionError::InvalidRequest, "the glass texture list is longer than " + std::to_string(MaxGlassTextureListLength) + " bytes");
 
+    //An invalid list is rejected even when no glass is exported. Without glass, no texture is on the list.
     if (!ParseGlassTextureList(request.szGlassTextures ? request.szGlassTextures : GetBuiltInGlassTextures(), sources.glassTextures, error))
         return Fail(result, ConversionError::InvalidRequest, error);
+
+    if (!request.options.bExportGlass)
+        sources.glassTextures.clear();
 
     auto& paths = sources.paths;
 
@@ -1853,11 +1864,9 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     auto&                gltf = document.GetModel();
 
     //Without glass, no texture is on the list.
-    const std::set<std::string> noGlassTextures;
-    const auto&                 glassTextures = request.options.bExportGlass ? sources.glassTextures : noGlassTextures;
 
     StudioMaterials materials;
-    AddMaterials(asset, model, materialFile, glassTextures, document, diagnostics, materials);
+    AddMaterials(asset, model, materialFile, sources.glassTextures, document, diagnostics, materials);
 
     StudioGeometryCounts counts;
     auto                 meshes = AddMeshes(model, skeleton, materials, document, diagnostics, statistics, counts);

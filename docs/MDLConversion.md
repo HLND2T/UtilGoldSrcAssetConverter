@@ -192,7 +192,8 @@ CLI's `--no-glass`). Its material, the texture's name with `_glass` appended, ta
 - The base color factor is the square root of the average linear color of its base color image, the texture's own or
   the material file's replacement: a shard is closed, so light crossing it passes two faces and takes the average color.
   The amount an entity draws it at is left out, as the package serves every entity of the model. The material shows
-  no texture and no normal map; its extras name the base color texture (`glassTexture`).
+  no texture and no normal map; its extras name the base color texture (`glassTexture`), the image the tint is taken
+  from: an additive texture keeps it, without the additive image derived from it for other materials.
 - The extras say `glass: true` and `occludesLights: false`: renderers leave glass out of shadow rays.
 - Flags other than `MDLTextureDoubleFace`, alpha, additive or fullbright among them, are kept in the extras only.
 
