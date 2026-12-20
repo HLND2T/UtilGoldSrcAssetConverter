@@ -62,7 +62,9 @@ bool ParseGlassTextureList(std::string_view text, std::set<std::string>& names, 
 
     for (const auto& name : *found)
     {
-        const bool bName = name.is_string() && !name.get_ref<const std::string&>().empty() && name.get_ref<const std::string&>().size() <= GlassTextureNameLength;
+        const bool bString  = name.is_string();
+        const auto nameText = bString ? std::string_view(name.get_ref<const std::string&>()) : std::string_view();
+        const bool bName    = bString && !nameText.empty() && nameText.size() <= GlassTextureNameLength;
 
         if (!bName)
         {
@@ -70,7 +72,7 @@ bool ParseGlassTextureList(std::string_view text, std::set<std::string>& names, 
             return false;
         }
 
-        names.insert(ToLowerASCII(name.get_ref<const std::string&>()));
+        names.insert(ToLowerASCII(nameText));
     }
 
     return true;

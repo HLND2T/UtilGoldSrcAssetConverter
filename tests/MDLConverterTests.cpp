@@ -4,6 +4,7 @@
 //compares every triangle with the model's own, posed as GoldSrc poses it. Every converted file is also written to the
 //output directory given on the command line for the glTF-Validator test.
 #include "GLBTestReader.h"
+#include "GlassTextures.h"
 #include "GoldSrcAssetConverterCore.h"
 #include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMDLTestFile.h"
@@ -1930,14 +1931,13 @@ constexpr char   s_InvalidGlassTextures[]   = R"({"textures": "skin_a"})";
 constexpr char   s_GlassTextureName[]       = "Skin_A.BMP";
 constexpr char   s_BuiltInGlassTexture[]    = "chome_glass.bmp";
 constexpr char   s_GlassMaterialName[]      = "Skin_A.BMP_glass";
-constexpr char   s_TransmissionExtension[]  = "KHR_materials_transmission";
-constexpr char   s_IorExtension[]           = "KHR_materials_ior";
 constexpr double s_ExpectedGlassIOR         = 1.5;
 constexpr double s_ExpectedTransmission     = 1;
 constexpr double s_TintTolerance            = 1e-6;
 constexpr double s_TestChannelMax           = 255.0;
 
-//The sRGB decoding of a channel in [0, 1].
+//The sRGB decoding of a channel in [0, 1], written out again rather than taken from SRGBToLinear, so that the tint is
+//checked against a reference independent of the conversion.
 static double DecodeSRGB(double value)
 {
     constexpr double s_LinearSegmentEnd = 0.04045;
@@ -1956,13 +1956,13 @@ static bool IsGlassMaterial(const Document& document, const json& material)
     const auto& pbr     = material["pbrMetallicRoughness"];
 
     const bool bGlassExtras = goldsrc.value("glass", false) && goldsrc.contains("occludesLights") && !goldsrc["occludesLights"].get<bool>() && goldsrc.contains("glassTexture");
-    const bool bExtensions  = material.contains("extensions") && material["extensions"].contains(s_TransmissionExtension) && material["extensions"].contains(s_IorExtension);
+    const bool bExtensions  = material.contains("extensions") && material["extensions"].contains(TransmissionExtension) && material["extensions"].contains(IorExtension);
 
     if (!bGlassExtras || !bExtensions || pbr.contains("baseColorTexture"))
         return false;
 
-    const bool bThinGlass = material["extensions"][s_TransmissionExtension]["transmissionFactor"] == s_ExpectedTransmission &&
-        material["extensions"][s_IorExtension]["ior"] == s_ExpectedGlassIOR && pbr["roughnessFactor"] == 0 && pbr["metallicFactor"] == 0;
+    const bool bThinGlass = material["extensions"][TransmissionExtension]["transmissionFactor"] == s_ExpectedTransmission &&
+        material["extensions"][IorExtension]["ior"] == s_ExpectedGlassIOR && pbr["roughnessFactor"] == 0 && pbr["metallicFactor"] == 0;
 
     int        width{}, height{};
     const auto texels = DecodeTexture(document, goldsrc["glassTexture"].get<int>(), width, height);
@@ -2006,7 +2006,7 @@ static void TestGlassMaterials()
     Require(IsGlassMaterial(package.document, glass) && glass["name"] == s_GlassMaterialName, "a texture on the list becomes glass named after it");
     Require(glass["extras"]["goldsrc"]["textureIndex"] == 0, "the glass material keeps its texture index");
     Require(!plain.contains("extensions") && plain["pbrMetallicRoughness"].contains("baseColorTexture"), "a texture off the list keeps its material");
-    Require(UsesExtension(gltf, s_TransmissionExtension) && UsesExtension(gltf, s_IorExtension), "the glass extensions are declared");
+    Require(UsesExtension(gltf, TransmissionExtension) && UsesExtension(gltf, IorExtension), "the glass extensions are declared");
 
     //The built-in list names the glass texture of glassgibs.mdl.
     auto gibs = MakePlainTestMDL();
@@ -2045,7 +2045,7 @@ static void TestGlassMaterials()
 
     const auto noGlassRun = ConvertModel(noGlass);
     const auto unglazed   = ReadPackage(noGlassRun, "mdl_glass_off.glb");
-    Require(!UsesExtension(unglazed.document.gltf, s_TransmissionExtension), "without glass, no texture becomes glass");
+    Require(!UsesExtension(unglazed.document.gltf, TransmissionExtension), "without glass, no texture becomes glass");
     Require(std::string(noGlassRun.summary.szCacheKey) != run.summary.szCacheKey, "turning glass off changes the cache key");
 
     auto reordered            = request;
