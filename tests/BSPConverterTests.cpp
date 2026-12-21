@@ -4506,6 +4506,238 @@ static void TestWaterVolumeMaterials()
             "the thickness stays in the mesh's units");
 }
 
+//The name of the converter's built-in water normal map texture, and the glTF wrap mode it repeats with.
+constexpr const char* s_WaterNormalName = "water_normal";
+constexpr int         s_GLTFRepeat      = 10497;
+
+//The glTF textures of document named s_WaterNormalName.
+static std::vector<int> FindWaterNormalTextures(const Document& document)
+{
+    std::vector<int> found;
+    const auto&      textures = document.gltf["textures"];
+
+    for (std::size_t i = 0; i < textures.size(); ++i)
+    {
+        if (textures[i].value("name", std::string{}) == s_WaterNormalName)
+            found.push_back(static_cast<int>(i));
+    }
+
+    return found;
+}
+
+//The normal texture of a material, s_NoTexture without one.
+static int NormalTexture(const json& material)
+{
+    return material.contains("normalTexture") ? material["normalTexture"].value("index", s_NoTexture) : s_NoTexture;
+}
+
+//The primitives of a mesh whose material reads a normal map have tangents, the others none: unit tangents orthogonal to
+//their normals, with a handedness of 1 or -1; along every edge of a triangle U grows with the tangent and V with the
+//bitangent, normal x tangent times the handedness, where they change along it (a face is planar); returns how many
+//primitives have them.
+static std::size_t RequireNormalMapTangents(const Document& document, int mesh)
+{
+    constexpr std::size_t s_Vec2 = 2;
+    constexpr std::size_t s_Vec3 = 3;
+    constexpr std::size_t s_Vec4 = 4;
+    constexpr double      s_Unit = 1e-4;
+    //Edges along which U changes less than this are left out of the direction check.
+    constexpr double s_MinEdgeU = 1e-3;
+
+    std::size_t withTangents = 0;
+
+    for (const auto& primitive : document.gltf["meshes"][mesh]["primitives"])
+    {
+        const auto& attributes = primitive["attributes"];
+        const bool  bNormalMap = NormalTexture(document.gltf["materials"][primitive["material"].get<int>()]) != s_NoTexture;
+        Require(bNormalMap == attributes.contains("TANGENT"), "exactly the primitives whose material reads a normal map have tangents");
+
+        if (!bNormalMap)
+            continue;
+
+        ++withTangents;
+
+        const auto positions = ReadFloats(document, attributes["POSITION"].get<int>(), s_Vec3);
+        const auto normals   = ReadFloats(document, attributes["NORMAL"].get<int>(), s_Vec3);
+        const auto texcoords = ReadFloats(document, attributes["TEXCOORD_0"].get<int>(), s_Vec2);
+        const auto tangents  = ReadFloats(document, attributes["TANGENT"].get<int>(), s_Vec4);
+        const auto indices   = ReadIndices(document, primitive["indices"].get<int>());
+        Require(tangents.size() / s_Vec4 == positions.size() / s_Vec3, "a tangent for every vertex");
+
+        for (std::size_t i = 0; i < positions.size() / s_Vec3; ++i)
+        {
+            const auto* pTangent = &tangents[i * s_Vec4];
+            const auto* pNormal  = &normals[i * s_Vec3];
+            const auto  length   = std::sqrt(pTangent[0] * pTangent[0] + pTangent[1] * pTangent[1] + pTangent[2] * pTangent[2]);
+            const auto  dot      = pTangent[0] * pNormal[0] + pTangent[1] * pNormal[1] + pTangent[2] * pNormal[2];
+            Require(std::fabs(length - 1) < s_Unit && std::fabs(dot) < s_Unit && std::fabs(pTangent[3]) == 1, "tangents are unit, orthogonal to the normal and handed");
+        }
+
+        for (std::size_t i = 0; i < indices.size(); ++i)
+        {
+            const auto  a           = indices[i];
+            const auto  b           = indices[i - i % s_Vec3 + (i + 1) % s_Vec3];
+            const auto  u           = texcoords[b * s_Vec2] - texcoords[a * s_Vec2];
+            const auto  v           = texcoords[b * s_Vec2 + 1] - texcoords[a * s_Vec2 + 1];
+            const auto* pTangent    = &tangents[a * s_Vec4];
+            const auto* pNormal     = &normals[a * s_Vec3];
+            const float edge[]      = {positions[b * s_Vec3] - positions[a * s_Vec3], positions[b * s_Vec3 + 1] - positions[a * s_Vec3 + 1], positions[b * s_Vec3 + 2] - positions[a * s_Vec3 + 2]};
+            const float bitangent[] = {(pNormal[1] * pTangent[2] - pNormal[2] * pTangent[1]) * pTangent[3], (pNormal[2] * pTangent[0] - pNormal[0] * pTangent[2]) * pTangent[3],
+                                       (pNormal[0] * pTangent[1] - pNormal[1] * pTangent[0]) * pTangent[3]};
+
+            const auto alongTangent   = pTangent[0] * edge[0] + pTangent[1] * edge[1] + pTangent[2] * edge[2];
+            const auto alongBitangent = bitangent[0] * edge[0] + bitangent[1] * edge[1] + bitangent[2] * edge[2];
+
+            if (std::fabs(u) >= s_MinEdgeU)
+                Require((alongTangent > 0) == (u > 0), "U grows along the tangent");
+
+            if (std::fabs(v) >= s_MinEdgeU)
+                Require((alongBitangent > 0) == (v > 0), "V grows along the bitangent");
+        }
+    }
+
+    return withTangents;
+}
+
+//The handedness of the tangents of the primitives of a mesh whose material reads a normal map.
+static std::set<float> TangentHandedness(const Document& document, int mesh)
+{
+    constexpr std::size_t s_Vec4 = 4;
+
+    std::set<float> handedness;
+
+    for (const auto& primitive : document.gltf["meshes"][mesh]["primitives"])
+    {
+        if (!primitive["attributes"].contains("TANGENT"))
+            continue;
+
+        const auto tangents = ReadFloats(document, primitive["attributes"]["TANGENT"].get<int>(), s_Vec4);
+        for (std::size_t i = s_Vec4 - 1; i < tangents.size(); i += s_Vec4)
+            handedness.insert(tangents[i]);
+    }
+
+    return handedness;
+}
+
+//#2547: transmissive liquids take the built-in water normal map, once per asset, on their face texture coordinates,
+//scaled by the options' strength, with the scroll velocities of its layers in their extras; the options turn it off,
+//as does a zero transmission, and the cache key follows them.
+static void TestWaterRipples()
+{
+    //The built-in map is a tangent space normal map: on average its normals point straight out of the surface.
+    constexpr int         s_RGBChannels        = 3;
+    constexpr double      s_ByteMax            = 255.0;
+    constexpr double      s_MinAverageNormZ    = 0.9;
+    constexpr float       s_Strength           = 0.5f;
+    constexpr std::size_t s_RippleLayers       = 4;
+    constexpr std::size_t s_VelocityComponents = 2;
+
+    const auto file = MakeConverterTestBSP();
+
+    ConversionRun run;
+    const auto    document = ConvertAndParse(file, {}, run);
+    const auto&   water    = FaceMaterial(document, ModelMesh(document, 0, "water"), TestBSPWaterFace);
+    const auto    normals  = FindWaterNormalTextures(document);
+    Require(normals.size() == 1 && NormalTexture(water) == normals.front(), "transmissive water reads the one built-in water normal map");
+
+    const BSPConversionOptions defaults;
+    Require(water["normalTexture"].value("texCoord", 0) == 0 && water["normalTexture"].value("scale", 1.0) == static_cast<double>(defaults.waterRippleStrength),
+            "the normal map is on the face texture coordinates at the default strength");
+
+    Require(RequireNormalMapTangents(document, ModelMesh(document, 0, "water")) > 0 && RequireNormalMapTangents(document, ModelMesh(document, 0, "surface")) == 0,
+            "the rippling water has tangents, the other faces none");
+
+    //A texture mapping mirrored along t turns the water's tangent space the other way round.
+    constexpr float       s_MirroredAxis    = -1;
+    constexpr std::size_t s_TexInfoTYOffset = 5 * sizeof(float);
+    std::uint32_t         mirroredBits{};
+    std::memcpy(&mirroredBits, &s_MirroredAxis, sizeof(mirroredBits));
+
+    auto lumps = MakeConverterTestLumps();
+    PatchUInt32(lumps[BSPTexInfoLump], static_cast<std::size_t>(TestBSPWaterSlot) * TestBSPTexInfoBytes + s_TexInfoTYOffset, mirroredBits);
+
+    ConversionRun mirroredRun;
+    const auto    mirrored       = ConvertAndParse(AssembleTestBSP(lumps), {}, mirroredRun);
+    const auto    handedness     = TangentHandedness(document, ModelMesh(document, 0, "water"));
+    const auto    mirroredHanded = TangentHandedness(mirrored, ModelMesh(mirrored, 0, "water"));
+    const auto    IsOppositeOf   = [](float a, float b) {
+        return a == -b;
+    };
+    Require(RequireNormalMapTangents(mirrored, ModelMesh(mirrored, 0, "water")) > 0 && handedness.size() == 1 && mirroredHanded.size() == 1 &&
+                IsOppositeOf(*handedness.begin(), *mirroredHanded.begin()),
+            "a mirrored texture mapping flips the tangent space's handedness");
+
+    const auto& texture = document.gltf["textures"][normals.front()];
+    const auto& sampler = document.gltf["samplers"][texture["sampler"].get<int>()];
+    Require(sampler["wrapS"] == s_GLTFRepeat && sampler["wrapT"] == s_GLTFRepeat, "the water normal map repeats");
+
+    std::size_t bytes{};
+    const auto* pPNG = ViewBytes(document, document.gltf["images"][texture["source"].get<int>()]["bufferView"].get<int>(), bytes);
+
+    int  width{}, height{}, channels{};
+    auto pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, s_RGBChannels);
+    Require(pTexels && width > 0 && height > 0, "the water normal map decodes");
+
+    const auto texelCount = static_cast<std::size_t>(width) * height;
+    double     sumZ{};
+    for (std::size_t i = 0; i < texelCount; ++i)
+        sumZ += pTexels[i * s_RGBChannels + 2] / s_ByteMax * 2 - 1;
+    stbi_image_free(pTexels);
+    Require(sumZ / texelCount > s_MinAverageNormZ, "the water normal map is a tangent space normal map");
+
+    const auto& velocities = water["extras"]["goldsrc"]["waterRipple"]["scrollVelocities"];
+    Require(velocities.size() == s_RippleLayers, "the extras give the scroll velocity of every layer");
+    for (const auto& velocity : velocities)
+    {
+        Require(velocity.size() == s_VelocityComponents && std::isfinite(velocity[0].get<double>()) && std::isfinite(velocity[1].get<double>()) && (velocity[0] != 0 || velocity[1] != 0),
+                "every layer scrolls");
+    }
+
+    //A water volume's material ripples too; its shell shares it.
+    ConversionRun poolRun;
+    const auto    pool         = ConvertAndParse(MakeBSPWithWorldPool(), {}, poolRun);
+    const auto&   poolMaterial = pool.gltf["materials"][pool.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front()["material"].get<std::size_t>()];
+    Require(NormalTexture(poolMaterial) != s_NoTexture && NormalTexture(poolMaterial) == FindWaterNormalTextures(pool).front() && poolMaterial["extras"]["goldsrc"].contains("waterRipple"),
+            "a water volume's material ripples");
+    Require(RequireNormalMapTangents(pool, ModelMesh(pool, BSPWorldModel, "water")) > 0, "the volume's surface and shell have tangents");
+
+    BSPConversionOptions stronger;
+    stronger.waterRippleStrength = s_Strength;
+    ConversionRun strongerRun;
+    const auto    strongerDocument = ConvertAndParse(file, stronger, strongerRun);
+    const auto&   strongerWater    = FaceMaterial(strongerDocument, ModelMesh(strongerDocument, 0, "water"), TestBSPWaterFace);
+    Require(strongerWater["normalTexture"].value("scale", 1.0) == static_cast<double>(s_Strength) && strongerRun.result.cacheKey != run.result.cacheKey,
+            "the strength scales the normal map and changes the cache key");
+
+    BSPConversionOptions still;
+    still.bExportWaterRipples = false;
+    ConversionRun stillRun;
+    const auto    stillDocument = ConvertAndParse(file, still, stillRun);
+    const auto&   stillWater    = FaceMaterial(stillDocument, ModelMesh(stillDocument, 0, "water"), TestBSPWaterFace);
+    Require(NormalTexture(stillWater) == s_NoTexture && !stillWater["extras"]["goldsrc"].contains("waterRipple") && FindWaterNormalTextures(stillDocument).empty(),
+            "without ripples, water has neither the normal map nor scroll velocities");
+    Require(RequireNormalMapTangents(stillDocument, ModelMesh(stillDocument, 0, "water")) == 0, "without ripples, water has no tangents");
+    Require(stillRun.result.statistics.textureCount + 1 == run.result.statistics.textureCount && stillRun.result.cacheKey != run.result.cacheKey,
+            "the water normal map counts as a texture, and the ripples are in the cache key");
+
+    BSPConversionOptions opaque;
+    opaque.waterTransmissionFactor = 0;
+    ConversionRun opaqueRun;
+    const auto    opaqueDocument = ConvertAndParse(file, opaque, opaqueRun);
+    const auto&   opaqueWater    = FaceMaterial(opaqueDocument, ModelMesh(opaqueDocument, 0, "water"), TestBSPWaterFace);
+    Require(NormalTexture(opaqueWater) == s_NoTexture && !opaqueWater["extras"]["goldsrc"].contains("waterRipple") && FindWaterNormalTextures(opaqueDocument).empty(),
+            "opaque water does not ripple");
+
+    constexpr float s_InvalidStrengths[] = {0.0f, -0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+    for (const auto value : s_InvalidStrengths)
+    {
+        BSPConversionOptions options;
+        options.waterRippleStrength = value;
+        const auto invalid          = Convert(file, options);
+        Require(ConversionError::InvalidRequest == invalid.result.error && !invalid.result.errorMessage.empty() && invalid.result.data.empty(), "water ripple strengths not above 0 or nonfinite are rejected");
+    }
+}
+
 //The water volume generator runs on the map's water when the options export volumes, and reports each group of
 //bodies that stays thin water and counts them; the output is the same whether it runs or not.
 static void TestWaterVolumeStatistics()
@@ -4832,6 +5064,7 @@ int main(int argc, char** argv)
     TestWaterVolumesWithoutBrushEntities();
     TestWaterVolumeOfWorldPool();
     TestWaterVolumeMaterials();
+    TestWaterRipples();
     TestLiquidMaterials();
     TestGlassMaterial();
     TestGlassCacheKey();

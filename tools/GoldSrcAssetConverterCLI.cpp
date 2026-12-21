@@ -11,6 +11,7 @@
 //                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
 //                           [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]
 //                           [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]
+//                           [--no-water-ripples] [--water-ripple-strength <scale>]
 //                           [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]
 //                           [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]
 //                           [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
@@ -130,7 +131,7 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
                                            "--sky-radiance-scale", "--environment-light-angular-size", "--no-shadow-proxy", "--shadow-proxy-thickness",
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
-                                           "--water-attenuation-distance", "--no-water-volumes", "--baseline-exposure-ev",
+                                           "--water-attenuation-distance", "--no-water-volumes", "--no-water-ripples", "--water-ripple-strength", "--baseline-exposure-ev",
                                            "--auto-exposure-key", "--auto-exposure-min-ev", "--auto-exposure-max-ev", "--auto-exposure-brighten-time",
                                            "--auto-exposure-darken-time"};
 
@@ -386,6 +387,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "                                [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]\n"
               "                                [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]\n"
+              "                                [--no-water-ripples] [--water-ripple-strength <scale>]\n"
               "                                [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]\n"
               "                                [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]\n"
               "                                [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]\n"
@@ -429,6 +431,8 @@ static void PrintUsage(std::ostream& stream)
               "      constants, at least 0\n"
               "  --no-water-volumes: neither find nor export closed water volumes: all water stays thin water faces, with no\n"
               "      water volume counts or diagnostics\n"
+              "  --no-water-ripples: give transmissive liquids neither the built-in water normal map nor its scroll velocities\n"
+              "  --water-ripple-strength <scale>: scale of the water normal map, above 0 (default 1)\n"
               "  --glass-textures <file.json>: the glass texture list, in the format of the converter's data/GlassTextures.json,\n"
               "      in place of the list built into the converter\n"
               "  --no-glass: export no glass: the faces of translucent brush entities, and the textures of a model, keep the\n"
@@ -1847,6 +1851,21 @@ int main(int argc, char** argv)
         }
         else if (argument == "--no-water-volumes")
             request.options.bExportWaterVolumes = false;
+        else if (argument == "--no-water-ripples")
+            request.options.bExportWaterRipples = false;
+        else if (argument == "--water-ripple-strength" && bValue)
+        {
+            float      strength{};
+            const bool bParsed = ParseNonnegativeFloat(argv[++i], strength);
+
+            if (!bParsed || !(strength > 0))
+            {
+                std::cerr << argument << " must be a finite float above 0\n";
+                return EXIT_FAILURE;
+            }
+
+            request.options.waterRippleStrength = strength;
+        }
         else if (argument == "--glass-textures" && bValue)
             glassTexturesPath = std::filesystem::u8path(argv[++i]);
         else if (argument == "--no-glass")

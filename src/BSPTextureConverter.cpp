@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -36,6 +37,14 @@ constexpr std::size_t  s_WADLumpCompression = 13;
 constexpr std::size_t  s_WADLumpNameOffset  = 16;
 constexpr std::size_t  s_WADLumpNameBytes   = 16;
 constexpr std::uint8_t s_WADTypeMiptex      = 0x43;
+
+//The converter's water normal map (data/WaterNormal.png, the water normal map of MetaHookSv's Renderer plugin, see
+//NOTICE): a PNG of a tangent space normal map, built in by CMake.
+static const std::uint8_t s_WaterNormalPNG[] = {
+#include "BuiltInWaterNormal.inc"
+};
+
+constexpr char s_WaterNormalName[] = "water_normal";
 
 static std::uint32_t ReadUInt32(const std::uint8_t* pBytes, std::size_t offset)
 {
@@ -219,6 +228,20 @@ bool CBSPTextureConverter::Resolve(const TextureRequest& request, const BSPRawMi
 
     error = "the resolver has no image and the BSP embeds none";
     return false;
+}
+
+int CBSPTextureConverter::GetWaterNormalTexture()
+{
+    if (m_WaterNormalTexture < 0)
+    {
+        std::vector<std::uint8_t> png(std::begin(s_WaterNormalPNG), std::end(s_WaterNormalPNG));
+        const auto                image = m_Document.AddPNGImage(s_WaterNormalName, std::move(png));
+
+        ++m_TextureCount;
+        m_WaterNormalTexture = m_Document.AddTexture(image, GetRepeatSampler(), s_WaterNormalName);
+    }
+
+    return m_WaterNormalTexture;
 }
 
 int CBSPTextureConverter::GetRepeatSampler()

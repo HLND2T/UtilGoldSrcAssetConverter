@@ -173,6 +173,13 @@ struct BSPConversionOptions
     float waterAttenuationColor[3]{0.65f, 0.85f, 0.90f};
     float waterAttenuationDistance{64.0f};
 
+    //Ripples on transmissive liquids: bExportWaterRipples gives their material the converter's built-in water normal
+    //map (normalTexture, on the faces' texture coordinates) and the scroll velocities of its layers
+    //(extras.goldsrc.waterRipple), which a renderer moves over time (docs/BSPConversion.md, "Water ripples"). A zero
+    //waterTransmissionFactor exports none. waterRippleStrength is the normal map's scale, finite and above 0.
+    bool  bExportWaterRipples{true};
+    float waterRippleStrength{1.0f};
+
     //The display exposure, in EV, that shows the map at a renderer's manual exposure multiplier of 1 and no compensation,
     //written as the render manifest's baselineExposureEV (docs/BSPConversion.md, "Render manifest"); finite and in
     //[MinBaselineExposureEV, MaxBaselineExposureEV]. The renderer adds it to every view's exposure, so that lights in
@@ -666,6 +673,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_020"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_021"
 
 #endif

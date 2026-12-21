@@ -5,6 +5,7 @@
 #include "PNGEncoder.h"
 #include "ShadowProxy.h"
 #include "ShadowProxyHull.h"
+#include "Vector3d.h"
 
 #include <algorithm>
 #include <array>
@@ -94,6 +95,14 @@ constexpr float s_SlimeIOR            = 1.333f;
 constexpr float s_LavaIOR             = 1.5f;
 constexpr float s_LiquidRoughness     = 0.02f;
 constexpr int   s_NodeNameIndexDigits = 4;
+
+//The layers of a transmissive liquid's water normal map, and the components of a velocity in its texture coordinates.
+constexpr std::size_t s_WaterRippleLayers  = 4;
+constexpr std::size_t s_TexcoordComponents = 2;
+
+//The scroll velocities of the layers, in texture coordinates per second (extras.goldsrc.waterRipple.scrollVelocities):
+//those of the water shader of MetaHookSv's Renderer plugin, which averages the four layers.
+constexpr std::array<std::array<double, s_TexcoordComponents>, s_WaterRippleLayers> s_WaterRippleScrollVelocities = {{{0.2, 0.15}, {-0.13, 0.11}, {-0.14, -0.16}, {0.17, 0.15}}};
 
 //Files beside the asset, in <resource>/: the light probe directory <resource>.sh9/ holds the area light descriptor
 //written here and the SH9 files a later bake writes. The render manifest is <resource>.manifest.json beside <resource>/.
@@ -432,6 +441,12 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
         return false;
     }
 
+    if (!std::isfinite(options.waterRippleStrength) || !(options.waterRippleStrength > 0))
+    {
+        error = "the water ripple strength must be finite and above 0";
+        return false;
+    }
+
     for (const auto& table : s_TextureLightTables)
     {
         for (std::size_t i = 0; i < table.lightCount; ++i)
@@ -600,6 +615,97 @@ static void AlignPrimitiveWinding(BSPPrimitive& primitive)
     }
 }
 
+//TANGENT holds the unit tangent, then its handedness (glTF 2.0, "Meshes").
+constexpr std::size_t s_TangentComponents = 4;
+//Triangles whose texture coordinates span less area than this, such as those of a water volume's shell, all at zero,
+//give no tangent.
+constexpr double s_MinTexcoordArea = 1e-12;
+//Tangent sums shorter than this, once the normal is taken out, give no tangent either.
+constexpr double s_MinTangentLength = 1e-6;
+
+static Vector3d ToVector3d(const Vector3& vector)
+{
+    return {vector.x, vector.y, vector.z};
+}
+
+//A unit direction perpendicular to a unit normal: the normal crossed with the axis it is least aligned with.
+static Vector3d MakePerpendicular(const Vector3d& normal)
+{
+    const double ax = std::fabs(normal.x);
+    const double ay = std::fabs(normal.y);
+    const double az = std::fabs(normal.z);
+
+    Vector3d axis{0, 0, 1};
+
+    if (ax <= ay && ax <= az)
+        axis = {1, 0, 0};
+    else if (ay <= az)
+        axis = {0, 1, 0};
+
+    const auto perpendicular = Cross(normal, axis);
+
+    return perpendicular * (1 / Length(perpendicular));
+}
+
+//The tangents of a primitive whose material reads a normal map, which glTF asks the mesh to provide: at each vertex,
+//the direction of increasing U of its triangles (a face is planar, so its triangles agree) made orthogonal to the
+//vertex's unit normal, with the handedness that turns normal x tangent towards increasing V. A vertex whose triangles'
+//texture coordinates span nothing takes MakePerpendicular of its normal.
+static std::vector<std::array<float, s_TangentComponents>> MakePrimitiveTangents(const BSPPrimitive& primitive)
+{
+    constexpr float s_RightHanded = 1.0f;
+    constexpr float s_LeftHanded  = -1.0f;
+
+    const auto            vertexCount = primitive.positions.size();
+    std::vector<Vector3d> uSums(vertexCount);
+    std::vector<Vector3d> vSums(vertexCount);
+
+    for (std::size_t i = 0; i + BSPTriangleCorners <= primitive.indices.size(); i += BSPTriangleCorners)
+    {
+        const auto a = primitive.indices[i];
+        const auto b = primitive.indices[i + 1];
+        const auto c = primitive.indices[i + 2];
+
+        const auto   edgeB = ToVector3d(primitive.positions[b]) - ToVector3d(primitive.positions[a]);
+        const auto   edgeC = ToVector3d(primitive.positions[c]) - ToVector3d(primitive.positions[a]);
+        const double duB   = static_cast<double>(primitive.texcoords[b].x) - primitive.texcoords[a].x;
+        const double dvB   = static_cast<double>(primitive.texcoords[b].y) - primitive.texcoords[a].y;
+        const double duC   = static_cast<double>(primitive.texcoords[c].x) - primitive.texcoords[a].x;
+        const double dvC   = static_cast<double>(primitive.texcoords[c].y) - primitive.texcoords[a].y;
+        const double area  = duB * dvC - duC * dvB;
+
+        if (!(std::fabs(area) > s_MinTexcoordArea))
+            continue;
+
+        const auto uDirection = (edgeB * dvC - edgeC * dvB) * (1 / area);
+        const auto vDirection = (edgeC * duB - edgeB * duC) * (1 / area);
+
+        for (const auto corner : {a, b, c})
+        {
+            uSums[corner] = uSums[corner] + uDirection;
+            vSums[corner] = vSums[corner] + vDirection;
+        }
+    }
+
+    std::vector<std::array<float, s_TangentComponents>> tangents;
+    tangents.reserve(vertexCount);
+
+    for (std::size_t i = 0; i < vertexCount; ++i)
+    {
+        const auto   normal   = ToVector3d(primitive.normals[i]);
+        const auto   inPlane  = uSums[i] - normal * Dot(normal, uSums[i]);
+        const double length   = Length(inPlane);
+        const bool   bSpanned = length > s_MinTangentLength;
+        const auto   tangent  = bSpanned ? inPlane * (1 / length) : MakePerpendicular(normal);
+
+        const float handedness = Dot(Cross(normal, tangent), vSums[i]) < 0 ? s_LeftHanded : s_RightHanded;
+
+        tangents.push_back({static_cast<float>(tangent.x), static_cast<float>(tangent.y), static_cast<float>(tangent.z), handedness});
+    }
+
+    return tangents;
+}
+
 static void SetPlaceholderColor(tinygltf::Material& material, const double (&color)[s_ColorComponents])
 {
     material.pbrMetallicRoughness.baseColorFactor.assign(std::begin(color), std::end(color));
@@ -750,13 +856,28 @@ static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, 
     return tinygltf::Value(std::move(volume));
 }
 
+//extras.goldsrc.waterRipple of a transmissive liquid's material: the scroll velocities of the layers of its normal map.
+static nlohmann::json MakeWaterRippleExtras()
+{
+    auto velocities = nlohmann::json::array();
+
+    for (const auto& velocity : s_WaterRippleScrollVelocities)
+        velocities.push_back({velocity[0], velocity[1]});
+
+    nlohmann::json ripple;
+    ripple["scrollVelocities"] = std::move(velocities);
+
+    return ripple;
+}
+
 static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPWaterVolumeMedium>& media, CBSPTextureConverter& textures, CGLTFDocumentBuilder& document)
 {
-    auto& model = document.GetModel();
-    bool  bSkyMaterial{};
-    bool  bEmissiveMaterial{};
-    bool  bDielectric{};
-    bool  bWaterVolume{};
+    const auto& options = source.pRequest->options;
+    auto&       model   = document.GetModel();
+    bool        bSkyMaterial{};
+    bool        bEmissiveMaterial{};
+    bool        bDielectric{};
+    bool        bWaterVolume{};
 
     std::set<std::string> usedNames;
 
@@ -780,7 +901,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         if (key.kind == BSPGeometryKind::Water)
         {
             szLiquid = GetMaterialLiquidType(source, key, media);
-            GetLiquidDielectric(source.pRequest->options, szLiquid, transmission, ior, roughness);
+            GetLiquidDielectric(options, szLiquid, transmission, ior, roughness);
         }
 
         //Glass faces are thin glass of their own (FindBSPGlassModels).
@@ -797,7 +918,10 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         //tint of its texture at its entities' amount (MakeGlassTint), and its extras name the texture (glassTexture).
         const auto texture        = key.kind == BSPGeometryKind::Sky || slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
         const bool bLiquidTexture = key.kind == BSPGeometryKind::Water && transmission > 0 && texture >= 0;
-        const bool bGlassTexture  = key.glassAmount && texture >= 0;
+        //A transmissive liquid ripples: the built-in water normal map, whose layers a renderer scrolls over time. The
+        //shell of a water volume shares the material, with zero texture coordinates (see MakePrimitiveTangents).
+        const bool bWaterRipples = key.kind == BSPGeometryKind::Water && transmission > 0 && options.bExportWaterRipples;
+        const bool bGlassTexture = key.glassAmount && texture >= 0;
 
         if (key.kind == BSPGeometryKind::Sky)
         {
@@ -828,7 +952,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             }
 
             if (key.kind == BSPGeometryKind::Surface)
-                AddTextureLight(material, source.reader.GetMiptexes()[slot], GetTextureLightScale(source.pRequest->options));
+                AddTextureLight(material, source.reader.GetMiptexes()[slot], GetTextureLightScale(options));
 
             bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
         }
@@ -854,9 +978,16 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
             if (key.waterVolume != BSPNoWaterVolume)
             {
-                material.extensions[VolumeExtension] = MakeVolumeExtension(source.pRequest->options, szLiquid, media[key.waterVolume]);
+                material.extensions[VolumeExtension] = MakeVolumeExtension(options, szLiquid, media[key.waterVolume]);
                 bWaterVolume                         = true;
             }
+        }
+
+        if (bWaterRipples)
+        {
+            material.normalTexture.index    = textures.GetWaterNormalTexture();
+            material.normalTexture.texCoord = 0;
+            material.normalTexture.scale    = options.waterRippleStrength;
         }
 
         //GoldSrc draws water from both sides (EmitWaterPolys reverses the pieces seen from behind). A water volume's
@@ -872,6 +1003,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
         if (bGlassTexture)
             extras["goldsrc"]["glassTexture"] = texture;
+
+        if (bWaterRipples)
+            extras["goldsrc"]["waterRipple"] = MakeWaterRippleExtras();
 
         if (key.waterVolume != BSPNoWaterVolume)
         {
@@ -996,6 +1130,13 @@ static void AddMeshes(const BSPConversionSource& source, std::vector<BSPModelGeo
 
                 if (!primitive.lightmapTexcoords.empty())
                     gltfPrimitive.attributes["TEXCOORD_1"] = document.AddVec2Accessor(primitive.lightmapTexcoords);
+
+                //A normal map needs a tangent space, which the faces' texture axes give (water ripples).
+                if (gltf.materials[primitive.material].normalTexture.index >= 0)
+                {
+                    const auto tangents                 = MakePrimitiveTangents(primitive);
+                    gltfPrimitive.attributes["TANGENT"] = document.AddAccessor(tangents.data(), tangents.size(), sizeof(tangents[0]), TINYGLTF_COMPONENT_TYPE_FLOAT, TINYGLTF_TYPE_VEC4, TINYGLTF_TARGET_ARRAY_BUFFER);
+                }
 
                 gltfPrimitive.indices = document.AddIndexAccessor(primitive.indices, vertexCount);
 
@@ -1829,7 +1970,9 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";waterRoughness=" + MakeFloatBitsKey(options.waterRoughness) +
         ";waterVolumes=" + (options.bExportWaterVolumes ? "1" : "0") +
         ";waterAttenuationColor=" + MakeFloatBitsKey(options.waterAttenuationColor[0]) + "," + MakeFloatBitsKey(options.waterAttenuationColor[1]) + "," + MakeFloatBitsKey(options.waterAttenuationColor[2]) +
-        ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance);
+        ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance) +
+        ";waterRipples=" + (options.bExportWaterRipples ? "1" : "0") +
+        ";waterRippleStrength=" + MakeFloatBitsKey(options.waterRippleStrength);
 }
 
 //The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or NoGlassKey

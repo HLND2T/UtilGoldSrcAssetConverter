@@ -412,6 +412,10 @@ public:
     //textures clamp to the edges of their image.
     BSPSkyboxImages GetSkyboxImages(const std::string& skyName);
 
+    //glTF texture of the converter's built-in water normal map (data/WaterNormal.png), added on the first call; it
+    //repeats over the faces' texture coordinates.
+    int GetWaterNormalTexture();
+
     bool HasAlpha(std::uint32_t slot) const;
 
     //The average linear RGB of the image of a miptex slot GetMiptexTexture resolved, its sRGB texels decoded; null for
@@ -458,6 +462,7 @@ private:
     CSHA256                                        m_Hash;
     int                                            m_Sampler{-1};
     int                                            m_ClampSampler{-1};
+    int                                            m_WaterNormalTexture{-1};
 };
 
 //extras.goldsrc of the conversion's objects (BSPMetadataWriter.cpp). Strings that are not UTF-8 are stored as
