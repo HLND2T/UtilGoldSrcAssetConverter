@@ -24,6 +24,15 @@ mapping/compilers/hl_lights.rad ("lights.rad for hl.wad", by Hezus) from the
 Sven Co-op SDK, compiled into the converter as data.
 
 ------------------------------------------------------------------------------
+Water normal map (data/WaterNormal.png)
+------------------------------------------------------------------------------
+
+The water normal map is water_normalmap.dds of the Renderer plugin of MetaHookSv
+(https://github.com/MetaHookSv/Renderer, assets/svencoop/renderer/texture),
+MIT License, Copyright (c) 2021 hzqst, decoded to a PNG and compiled into the
+converter as data.
+
+------------------------------------------------------------------------------
 Dependencies fetched by the build (or given as source trees)
 ------------------------------------------------------------------------------
 

@@ -12,6 +12,7 @@
 #    include "BSPWaterVolumeBuilder.h"
 #    include "ConversionCommon.h"
 #    include "GLTFDocumentBuilder.h"
+#    include "ImageDecoder.h"
 #    include "SHA256.h"
 
 #    include <nlohmann/json.hpp>
@@ -193,8 +194,13 @@ struct BSPConversionSource
     std::vector<std::uint32_t>                 bindingSlots;
     std::vector<BSPEntity>                     entities;
     std::vector<BSPEntityInfo>                 entityInfos;
-    std::set<std::string>                      glassTextures; //the lowercased glass texture names (ParseGlassTextureList)
+    std::set<std::string>                      glassTextures;  //the lowercased glass texture names (ParseGlassTextureList)
+    DecodedImage                               waterNormalMap; //the request's or the built-in water normal map (DecodeWaterNormalMap)
 };
+
+//Decodes the water normal map of a request (BSPConversionRequestView::pWaterNormalMap), or without one the map built
+//into the converter (data/WaterNormal.png); false with the reason for a request's map that is not valid.
+bool DecodeWaterNormalMap(const BSPConversionRequestView& request, DecodedImage& image, std::string& error);
 
 //extras.goldsrc.renderFlags: a package-owned instance, independent of runtime entity presentation.
 constexpr std::uint32_t BSPRenderFlagStaticProp = 0x1;
@@ -412,6 +418,10 @@ public:
     //textures clamp to the edges of their image.
     BSPSkyboxImages GetSkyboxImages(const std::string& skyName);
 
+    //glTF texture of the water normal map (BSPConversionSource::waterNormalMap), added on the first call as an RGB PNG
+    //whose texels go into the hash; it repeats over the faces' texture coordinates.
+    int GetWaterNormalTexture();
+
     bool HasAlpha(std::uint32_t slot) const;
 
     //The average linear RGB of the image of a miptex slot GetMiptexTexture resolved, its sRGB texels decoded; null for
@@ -458,6 +468,7 @@ private:
     CSHA256                                        m_Hash;
     int                                            m_Sampler{-1};
     int                                            m_ClampSampler{-1};
+    int                                            m_WaterNormalTexture{-1};
 };
 
 //extras.goldsrc of the conversion's objects (BSPMetadataWriter.cpp). Strings that are not UTF-8 are stored as

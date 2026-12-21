@@ -173,6 +173,14 @@ struct BSPConversionOptions
     float waterAttenuationColor[3]{0.65f, 0.85f, 0.90f};
     float waterAttenuationDistance{64.0f};
 
+    //Ripples on transmissive liquids: bExportWaterRipples gives their material the converter's built-in water normal
+    //map (normalTexture, on the faces' texture coordinates) and the scroll velocities of its layers
+    //(extras.goldsrc.waterRipple), which a renderer moves over time (docs/BSPConversion.md, "Water ripples"); the
+    //request's pWaterNormalMap replaces the built-in map. A zero waterTransmissionFactor exports none.
+    //waterRippleStrength is the normal map's scale, finite and above 0.
+    bool  bExportWaterRipples{true};
+    float waterRippleStrength{1.0f};
+
     //The display exposure, in EV, that shows the map at a renderer's manual exposure multiplier of 1 and no compensation,
     //written as the render manifest's baselineExposureEV (docs/BSPConversion.md, "Render manifest"); finite and in
     //[MinBaselineExposureEV, MaxBaselineExposureEV]. The renderer adds it to every view's exposure, so that lights in
@@ -368,6 +376,9 @@ constexpr std::uint32_t MaxConversionStringLength = 4096;
 //MDLConversionRequestView::szGlassTextures), without its terminator.
 constexpr std::uint32_t MaxGlassTextureListLength = 65536;
 
+//Bytes of the image file of the water normal map of a request (BSPConversionRequestView::pWaterNormalMap).
+constexpr std::uint32_t MaxWaterNormalMapBytes = 16 * 1024 * 1024;
+
 //Everything is borrowed for the call. asset's bindings name the textures the caller knows (each a slot the texture
 //lump holds, at most once), and the converter binds every other miptex slot itself, so that every face keeps its
 //texture name, size and texinfo flags, as the engine loads the map. pOutputSink is required; pTextureResolver and
@@ -377,7 +388,12 @@ constexpr std::uint32_t MaxGlassTextureListLength = 65536;
 //null. Both are null-terminated UTF-8 of at most MaxConversionStringLength bytes. szGlassTextures is the glass texture
 //list options.bExportGlass uses, the JSON text of a list in the format of the converter's own data/GlassTextures.json,
 //null-terminated UTF-8 of at most MaxGlassTextureListLength bytes; null uses the list built into the converter, which
-//is that file. A list that is not valid is InvalidRequest, even with options.bExportGlass false.
+//is that file. A list that is not valid is InvalidRequest, even with options.bExportGlass false. pWaterNormalMap is the
+//image file of the water normal map options.bExportWaterRipples uses, waterNormalMapBytes long: a tangent space normal
+//map as a PNG, TGA, BMP or JPEG file of at most MaxWaterNormalMapBytes bytes and GoldSrcRender::MaxTextureDimension
+//texels a side, which the asset holds as an RGB PNG; null with 0 bytes uses the map built into the converter, which is
+//its data/WaterNormal.png. An image that does not decode, or a null pointer with bytes or bytes without pointer, is
+//InvalidRequest, even with options.bExportWaterRipples false. Its texels are part of the texture hash.
 struct BSPConversionRequestView
 {
     GoldSrcRender::BSPAssetView asset;
@@ -388,6 +404,8 @@ struct BSPConversionRequestView
     IConversionOutputSink*      pOutputSink{};
     IDiagnosticSink*            pDiagnosticSink{};
     const char*                 szGlassTextures{};
+    const std::uint8_t*         pWaterNormalMap{};
+    std::uint32_t               waterNormalMapBytes{};
 };
 
 //Counts of the converted asset. Faces count face entries of models: a face listed by two models counts twice. The
@@ -666,6 +684,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_020"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_021"
 
 #endif

@@ -224,7 +224,9 @@ each entity where it is drawn; 37 and 38 left out the faces at the bottom where 
 `omittedWaterFaces` (see "Water of brush entities"). ConverterVersion 40 and extras schema 12 sort the water of a model
 shown only by static props where they rest again, as 38 did, since they never move and the package draws them itself.
 ConverterVersion 41 and extras schema 13 never rotate the classes whose spawn clears their angles, and leave out the
-yaw of `func_breakable` and breakable `func_pushable` (see "Entity transforms").
+yaw of `func_breakable` and breakable `func_pushable` (see "Entity transforms"). ConverterVersion 43 and extras schema 14
+(`UtilGoldSrcAssetConverterAPI_021`) give transmissive liquids the built-in water normal map and the scroll velocities
+of its layers (see "Water ripples").
 
 ### Water of brush entities
 
@@ -600,6 +602,26 @@ transmission, IOR or volume extensions and keeps the texture as the base color. 
 "Water volumes"): they are validated (color components in (0, 1], white meaning no absorption; distance finite and
 above 0) and part of the cache key, which `area-lights.json` records; the attenuation goes to the volumes' materials
 and changes no thin water.
+### Water ripples
+
+GoldSrc waves its water faces (`EmitWaterPolys`); the package keeps the faces flat and lets the renderer ripple them per
+pixel instead. Each transmissive liquid's material, a water volume's too, reads the converter's built-in water normal
+map as its `normalTexture`, on the faces' texture coordinates (`TEXCOORD_0`, the miptex's texels divided by its size)
+with a repeating sampler, scaled by `waterRippleStrength` (default 1). The material extras' `waterRipple` gives the
+scroll velocities of its four layers in texture coordinates per second, those of the water shader of MetaHookSv's
+Renderer plugin: (0.2, 0.15), (-0.13, 0.11), (-0.14, -0.16) and (0.17, 0.15). A renderer that understands them samples
+the normal map once per layer at the texture coordinates plus the velocity times the scene time and averages the
+samples; one that does not shows the normal map still. Their primitives carry `TANGENT`, which glTF asks of a mesh
+whose material reads a normal map: the direction of increasing U of the face made orthogonal to its normal, with the
+handedness that points the bitangent towards increasing V. The shell of a water volume shares the material, with zero
+texture coordinates; its tangents are perpendicular to its normals, along the axis the normal is least aligned with. The map is `data/WaterNormal.png`, MetaHookSv's `water_normalmap.dds` (MIT, see `NOTICE`) decoded
+to an RGB PNG, built into the converter by CMake. A request's `pWaterNormalMap` (`--water-normal-map <image>`), a PNG,
+TGA, BMP or JPEG file of at most `MaxWaterNormalMapBytes` bytes, replaces it; one that does not decode is
+`InvalidRequest`, even without ripples. Either is one texture of the asset, `water_normal`, re-encoded as an RGB PNG
+whichever liquids use it; it counts in `textureCount` and its texels go into the texture hash, and with it the cache
+key. `bExportWaterRipples` false (`--no-water-ripples`) or a zero
+`waterTransmissionFactor` writes neither; both options are part of the cache key.
+
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
 the frame shown at time 0.

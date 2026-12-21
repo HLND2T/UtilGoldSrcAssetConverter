@@ -37,6 +37,14 @@ constexpr std::size_t  s_WADLumpNameOffset  = 16;
 constexpr std::size_t  s_WADLumpNameBytes   = 16;
 constexpr std::uint8_t s_WADTypeMiptex      = 0x43;
 
+//The converter's water normal map (data/WaterNormal.png, the water normal map of MetaHookSv's Renderer plugin, see
+//NOTICE): a PNG of a tangent space normal map, built in by CMake, which a request's map replaces.
+static const std::uint8_t s_WaterNormalPNG[] = {
+#include "BuiltInWaterNormal.inc"
+};
+
+constexpr char s_WaterNormalName[] = "water_normal";
+
 static std::uint32_t ReadUInt32(const std::uint8_t* pBytes, std::size_t offset)
 {
     return GoldSrcRender::ReadUInt32(pBytes, offset);
@@ -219,6 +227,44 @@ bool CBSPTextureConverter::Resolve(const TextureRequest& request, const BSPRawMi
 
     error = "the resolver has no image and the BSP embeds none";
     return false;
+}
+
+bool DecodeWaterNormalMap(const BSPConversionRequestView& request, DecodedImage& image, std::string& error)
+{
+    const bool bRequestMap = request.pWaterNormalMap || request.waterNormalMapBytes;
+
+    if (!bRequestMap)
+    {
+        if (!DecodeImage(s_WaterNormalPNG, sizeof(s_WaterNormalPNG), image))
+            throw std::runtime_error("the built-in water normal map does not decode");
+
+        return true;
+    }
+
+    if (!request.pWaterNormalMap || !request.waterNormalMapBytes || request.waterNormalMapBytes > MaxWaterNormalMapBytes)
+    {
+        error = "the water normal map must be a file of 1 to " + std::to_string(MaxWaterNormalMapBytes) + " bytes";
+        return false;
+    }
+
+    if (!DecodeImage(request.pWaterNormalMap, request.waterNormalMapBytes, image))
+    {
+        error = "the water normal map is not a PNG, TGA, BMP or JPEG image of at most " + std::to_string(GoldSrcRender::MaxTextureDimension) + " texels a side";
+        return false;
+    }
+
+    return true;
+}
+
+int CBSPTextureConverter::GetWaterNormalTexture()
+{
+    if (m_WaterNormalTexture < 0)
+    {
+        const auto& map      = m_Source.waterNormalMap;
+        m_WaterNormalTexture = AddImage(s_WaterNormalName, map.texels, map.width, map.height, false, GetRepeatSampler());
+    }
+
+    return m_WaterNormalTexture;
 }
 
 int CBSPTextureConverter::GetRepeatSampler()
