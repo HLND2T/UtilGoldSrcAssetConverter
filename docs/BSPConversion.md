@@ -615,8 +615,11 @@ samples; one that does not shows the normal map still. Their primitives carry `T
 whose material reads a normal map: the direction of increasing U of the face made orthogonal to its normal, with the
 handedness that points the bitangent towards increasing V. The shell of a water volume shares the material, with zero
 texture coordinates; its tangents are perpendicular to its normals, along the axis the normal is least aligned with. The map is `data/WaterNormal.png`, MetaHookSv's `water_normalmap.dds` (MIT, see `NOTICE`) decoded
-to an RGB PNG, built into the converter by CMake; it is one texture of the asset, `water_normal`, whichever liquids use
-it, and counts in `textureCount`. `bExportWaterRipples` false (`--no-water-ripples`) or a zero
+to an RGB PNG, built into the converter by CMake. A request's `pWaterNormalMap` (`--water-normal-map <image>`), a PNG,
+TGA, BMP or JPEG file of at most `MaxWaterNormalMapBytes` bytes, replaces it; one that does not decode is
+`InvalidRequest`, even without ripples. Either is one texture of the asset, `water_normal`, re-encoded as an RGB PNG
+whichever liquids use it; it counts in `textureCount` and its texels go into the texture hash, and with it the cache
+key. `bExportWaterRipples` false (`--no-water-ripples`) or a zero
 `waterTransmissionFactor` writes neither; both options are part of the cache key.
 
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences

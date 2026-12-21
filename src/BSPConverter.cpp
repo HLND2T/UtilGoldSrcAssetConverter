@@ -2104,6 +2104,9 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     if (!ParseGlassTextureList(request.szGlassTextures ? request.szGlassTextures : GetBuiltInGlassTextures(), source.glassTextures, error))
         return Fail(result, ConversionError::InvalidRequest, error);
 
+    if (!DecodeWaterNormalMap(request, source.waterNormalMap, error))
+        return Fail(result, ConversionError::InvalidRequest, error);
+
     std::vector<std::uint32_t> miptexSlots;
 
     if (!ScanBSPMiptexSlots(request.asset.pFile, request.asset.fileBytes, miptexSlots))
@@ -2240,7 +2243,8 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     CSHA256 sourceHash;
     sourceHash.Update(request.asset.pFile, request.asset.fileBytes);
 
-    //The lightmaps derive from the BSP itself; the texture digest covers the resolved images only.
+    //The lightmaps derive from the BSP itself; the texture digest covers the resolved images and the water normal map
+    //only.
     const auto sourceDigest  = sourceHash.FinishHex();
     const auto textureDigest = textures.FinishHash();
     const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ";glass=" + MakeGlassKey(source) + ":layout=" + GetSourceFormat(request.asset.layout);

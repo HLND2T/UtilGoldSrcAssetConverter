@@ -7,6 +7,7 @@
 #include "BSPConverterInternal.h"
 #include "BSPWaterTreeSplitter.h"
 #include "ConversionCommon.h"
+#include "PNGEncoder.h"
 #include "ShadowProxy.h"
 #include "GLBTestReader.h"
 #include "TinyGLTF.h"
@@ -110,6 +111,15 @@ struct ConversionRequest
     std::string          sourcePath;
     TestOutputSink       outputSink;
     const char*          szGlassTextures{};
+    const std::uint8_t*  pWaterNormalMap{};
+    std::uint32_t        waterNormalMapBytes{};
+};
+
+//The image file of a request's water normal map (BSPConversionRequestView::pWaterNormalMap); none by default.
+struct TestWaterNormalMap
+{
+    const std::uint8_t* pFile{};
+    std::uint32_t       bytes{};
 };
 
 struct TestDiagnostic
@@ -217,14 +227,16 @@ static ConversionResult ConvertRequest(const ConversionRequest& request)
     CTestDiagnosticSink  diagnosticSink(result.warnings);
 
     BSPConversionRequestView view;
-    view.asset            = request.asset;
-    view.options          = request.options;
-    view.pTextureResolver = request.textureResolver ? &resolver : nullptr;
-    view.szResourceName   = request.resourceName.c_str();
-    view.szSourcePath     = request.sourcePath.c_str();
-    view.pOutputSink      = &outputSink;
-    view.pDiagnosticSink  = &diagnosticSink;
-    view.szGlassTextures  = request.szGlassTextures;
+    view.asset               = request.asset;
+    view.options             = request.options;
+    view.pTextureResolver    = request.textureResolver ? &resolver : nullptr;
+    view.szResourceName      = request.resourceName.c_str();
+    view.szSourcePath        = request.sourcePath.c_str();
+    view.pOutputSink         = &outputSink;
+    view.pDiagnosticSink     = &diagnosticSink;
+    view.szGlassTextures     = request.szGlassTextures;
+    view.pWaterNormalMap     = request.pWaterNormalMap;
+    view.waterNormalMapBytes = request.waterNormalMapBytes;
 
     const auto summary = ConvertBSP(view);
 
@@ -259,20 +271,22 @@ static const std::vector<std::uint8_t>& TestWAD()
 
 constexpr std::uint8_t s_ResolvedTexel = 128;
 
-static ConversionRun Convert(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr)
+static ConversionRun Convert(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr, TestWaterNormalMap waterNormalMap = {})
 {
     static const std::vector<std::uint8_t> rgba(TestBSPTextureSize * TestBSPTextureSize * GoldSrcRender::RGBABytes, s_ResolvedTexel);
 
     ConversionRun run;
 
     ConversionRequest request;
-    request.asset.szIdentifier = "maps/converter_test.bsp";
-    request.asset.pFile        = file.data();
-    request.asset.fileBytes    = static_cast<std::uint32_t>(file.size());
-    request.asset.layout       = layout;
-    request.options            = options;
-    request.sourcePath         = "maps/converter_test.bsp";
-    request.szGlassTextures    = szGlassTextures;
+    request.asset.szIdentifier  = "maps/converter_test.bsp";
+    request.asset.pFile         = file.data();
+    request.asset.fileBytes     = static_cast<std::uint32_t>(file.size());
+    request.asset.layout        = layout;
+    request.options             = options;
+    request.sourcePath          = "maps/converter_test.bsp";
+    request.szGlassTextures     = szGlassTextures;
+    request.pWaterNormalMap     = waterNormalMap.pFile;
+    request.waterNormalMapBytes = waterNormalMap.bytes;
 
     request.textureResolver = [&run](const TextureRequest& textureRequest, ResolvedTexture& texture) {
         run.requested.push_back(textureRequest.szName);
@@ -424,9 +438,9 @@ static void RequireValidDocument(const Document& document)
     }
 }
 
-static Document ConvertAndParse(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, ConversionRun& run, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr)
+static Document ConvertAndParse(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, ConversionRun& run, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr, TestWaterNormalMap waterNormalMap = {})
 {
-    run = Convert(file, options, layout, szGlassTextures);
+    run = Convert(file, options, layout, szGlassTextures, waterNormalMap);
     Require(run.result.bSuccess && run.result.error == ConversionError::None, "the test BSP converts");
 
     auto document = ParseGLB(run.result.data);
@@ -4738,6 +4752,71 @@ static void TestWaterRipples()
     }
 }
 
+//#2547: a request's water normal map replaces the built-in one, as an RGB PNG of its texels in the texture hash and the
+//cache key; one that does not decode, or a pointer and byte count that do not go together, is refused, even without
+//ripples.
+static void TestWaterNormalMapOverride()
+{
+    constexpr std::uint32_t s_MapSize     = 2;
+    constexpr std::uint32_t s_RGBChannels = 3;
+    //Four tangent space normals: up, and tilted towards +x, +y and -x.
+    constexpr std::uint8_t s_Texels[] = {128, 128, 255, 200, 128, 230, 128, 200, 230, 56, 128, 230};
+
+    std::vector<std::uint8_t> png;
+    Require(EncodePNG(s_Texels, s_MapSize, s_MapSize, s_RGBChannels, png), "the test water normal map encodes");
+
+    const auto         file = MakeConverterTestBSP();
+    TestWaterNormalMap custom;
+    custom.pFile = png.data();
+    custom.bytes = static_cast<std::uint32_t>(png.size());
+
+    ConversionRun builtInRun;
+    ConvertAndParse(file, {}, builtInRun);
+
+    ConversionRun customRun;
+    const auto    document = ConvertAndParse(file, {}, customRun, BSPLayout::GoldSrc, nullptr, custom);
+    const auto    normals  = FindWaterNormalTextures(document);
+    Require(normals.size() == 1, "the request's map is the one water normal map");
+
+    const auto& image = document.gltf["images"][document.gltf["textures"][normals.front()]["source"].get<int>()];
+
+    std::size_t bytes{};
+    const auto* pPNG = ViewBytes(document, image["bufferView"].get<int>(), bytes);
+
+    int  width{}, height{}, channels{};
+    auto pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, s_RGBChannels);
+    Require(pTexels && width == static_cast<int>(s_MapSize) && height == static_cast<int>(s_MapSize) && channels == static_cast<int>(s_RGBChannels) &&
+                std::equal(std::begin(s_Texels), std::end(s_Texels), pTexels),
+            "the asset holds the request's map as an RGB PNG of its texels");
+    stbi_image_free(pTexels);
+    Require(customRun.result.textureHash != builtInRun.result.textureHash && customRun.result.cacheKey != builtInRun.result.cacheKey, "the request's map changes the texture hash and the cache key");
+
+    //The size is checked before the bytes are read.
+    constexpr std::uint8_t s_NotAnImage[] = {'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e'};
+    TestWaterNormalMap     garbage;
+    garbage.pFile = s_NotAnImage;
+    garbage.bytes = sizeof(s_NotAnImage);
+    TestWaterNormalMap withoutBytes;
+    withoutBytes.pFile = png.data();
+    TestWaterNormalMap withoutFile;
+    withoutFile.bytes = custom.bytes;
+    TestWaterNormalMap tooLong;
+    tooLong.pFile = png.data();
+    tooLong.bytes = MaxWaterNormalMapBytes + 1;
+
+    BSPConversionOptions still;
+    still.bExportWaterRipples = false;
+
+    for (const auto& options : {BSPConversionOptions{}, still})
+    {
+        for (const auto& map : {garbage, withoutBytes, withoutFile, tooLong})
+        {
+            const auto run = Convert(file, options, BSPLayout::GoldSrc, nullptr, map);
+            Require(ConversionError::InvalidRequest == run.result.error && !run.result.errorMessage.empty() && run.result.data.empty(), "a water normal map that is not valid is refused");
+        }
+    }
+}
+
 //The water volume generator runs on the map's water when the options export volumes, and reports each group of
 //bodies that stays thin water and counts them; the output is the same whether it runs or not.
 static void TestWaterVolumeStatistics()
@@ -5065,6 +5144,7 @@ int main(int argc, char** argv)
     TestWaterVolumeOfWorldPool();
     TestWaterVolumeMaterials();
     TestWaterRipples();
+    TestWaterNormalMapOverride();
     TestLiquidMaterials();
     TestGlassMaterial();
     TestGlassCacheKey();

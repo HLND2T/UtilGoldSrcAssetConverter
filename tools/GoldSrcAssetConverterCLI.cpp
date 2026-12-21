@@ -11,7 +11,7 @@
 //                           [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]
 //                           [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]
 //                           [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]
-//                           [--no-water-ripples] [--water-ripple-strength <scale>]
+//                           [--no-water-ripples | --water-normal-map <image>] [--water-ripple-strength <scale>]
 //                           [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]
 //                           [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]
 //                           [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
@@ -131,7 +131,7 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--sky-box-geometry", "--area-lights-per-group", "--emissive-scale", "--point-light-intensity-scale", "--environment-light-intensity-scale",
                                            "--sky-radiance-scale", "--environment-light-angular-size", "--no-shadow-proxy", "--shadow-proxy-thickness",
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
-                                           "--water-attenuation-distance", "--no-water-volumes", "--no-water-ripples", "--water-ripple-strength", "--baseline-exposure-ev",
+                                           "--water-attenuation-distance", "--no-water-volumes", "--no-water-ripples", "--water-normal-map", "--water-ripple-strength", "--baseline-exposure-ev",
                                            "--auto-exposure-key", "--auto-exposure-min-ev", "--auto-exposure-max-ev", "--auto-exposure-brighten-time",
                                            "--auto-exposure-darken-time"};
 
@@ -387,7 +387,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--no-shadow-proxy] [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
               "                                [--water-transmission <0..1>] [--water-ior <ior>] [--water-roughness <0..1>]\n"
               "                                [--water-attenuation-color <r,g,b>] [--water-attenuation-distance <units>] [--no-water-volumes]\n"
-              "                                [--no-water-ripples] [--water-ripple-strength <scale>]\n"
+              "                                [--no-water-ripples | --water-normal-map <image>] [--water-ripple-strength <scale>]\n"
               "                                [--baseline-exposure-ev <EV>] [--auto-exposure-key <key>]\n"
               "                                [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]\n"
               "                                [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]\n"
@@ -432,6 +432,8 @@ static void PrintUsage(std::ostream& stream)
               "  --no-water-volumes: neither find nor export closed water volumes: all water stays thin water faces, with no\n"
               "      water volume counts or diagnostics\n"
               "  --no-water-ripples: give transmissive liquids neither the built-in water normal map nor its scroll velocities\n"
+              "  --water-normal-map <image>: the water normal map, a tangent space normal map as a PNG, TGA, BMP or JPEG file, in\n"
+              "      place of the map built into the converter\n"
               "  --water-ripple-strength <scale>: scale of the water normal map, above 0 (default 1)\n"
               "  --glass-textures <file.json>: the glass texture list, in the format of the converter's data/GlassTextures.json,\n"
               "      in place of the list built into the converter\n"
@@ -1585,6 +1587,7 @@ int main(int argc, char** argv)
     float                              shadowProxyChunkSize{};
     bool                               bAutoExposureMinEV{}, bAutoExposureMaxEV{};
     std::filesystem::path              glassTexturesPath;
+    std::filesystem::path              waterNormalMapPath;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -1853,6 +1856,8 @@ int main(int argc, char** argv)
             request.options.bExportWaterVolumes = false;
         else if (argument == "--no-water-ripples")
             request.options.bExportWaterRipples = false;
+        else if (argument == "--water-normal-map" && bValue)
+            waterNormalMapPath = std::filesystem::u8path(argv[++i]);
         else if (argument == "--water-ripple-strength" && bValue)
         {
             float      strength{};
@@ -1942,6 +1947,33 @@ int main(int argc, char** argv)
 
         glassTextures.push_back(0);
         request.szGlassTextures = reinterpret_cast<const char*>(glassTextures.data());
+    }
+
+    if (!request.options.bExportWaterRipples && !waterNormalMapPath.empty())
+    {
+        std::cerr << "--water-normal-map and --no-water-ripples exclude each other\n";
+        return EXIT_FAILURE;
+    }
+
+    //The converter decodes the image and refuses one that does not.
+    std::vector<std::uint8_t> waterNormalMap;
+
+    if (!waterNormalMapPath.empty())
+    {
+        if (!ReadLocalFile(waterNormalMapPath, waterNormalMap))
+        {
+            std::cerr << "cannot read " << waterNormalMapPath.u8string() << '\n';
+            return EXIT_FAILURE;
+        }
+
+        if (waterNormalMap.empty() || waterNormalMap.size() > MaxWaterNormalMapBytes)
+        {
+            std::cerr << waterNormalMapPath.u8string() << " is empty or longer than " << MaxWaterNormalMapBytes << " bytes\n";
+            return EXIT_FAILURE;
+        }
+
+        request.pWaterNormalMap     = waterNormalMap.data();
+        request.waterNormalMapBytes = static_cast<std::uint32_t>(waterNormalMap.size());
     }
 
     request.options.autoExposure.bLimits = bAutoExposureMinEV;
