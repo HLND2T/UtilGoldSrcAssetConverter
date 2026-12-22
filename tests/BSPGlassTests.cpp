@@ -1,9 +1,13 @@
-//Tests of the glass faces that lie against solid world (HLND2T/HLND2T-DiligentGraphics#2514).
+//Tests of the glass faces that lie against solid world (HLND2T/HLND2T-DiligentGraphics#2514) and of glass volumes
+//(HLND2T/HLND2T-DiligentGraphics#2624).
 #include "BSPGlass.h"
+#include "BSPGlassVolume.h"
 #include "BSPWaterVolume.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -136,10 +140,279 @@ static void TestSolidShift()
     Require(IsShift(GetGlassSolidShift({}, {s_PaneRight, s_WallY, s_PaneTop}), none), "nothing moves without buried faces");
 }
 
+//The glass boxes of the volume tests: their corner at the origin and the one opposite, as thick as a pane in y.
+constexpr float         s_BoxWidth     = 96.0f;
+constexpr float         s_BoxThickness = 4.0f;
+constexpr float         s_BoxHeight    = 64.0f;
+constexpr std::uint32_t s_BoxFaces     = 6;
+constexpr std::uint32_t s_BoxTriangles = 12;
+constexpr std::uint32_t s_GlassAmount  = 64;
+
+//Appends a convex face to primitive as the converter does: vertices of its own, a fan and a record.
+static void AddFace(BSPPrimitive& primitive, const Vector3& normal, const std::vector<Vector3>& polygon)
+{
+    const auto first = static_cast<std::uint32_t>(primitive.positions.size());
+
+    BSPFaceRecord record;
+    record.face       = static_cast<std::uint32_t>(primitive.faces.size());
+    record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
+
+    for (const auto& corner : polygon)
+    {
+        primitive.positions.push_back(corner);
+        primitive.normals.push_back(normal);
+        primitive.texcoords.push_back({corner.x, corner.z});
+    }
+
+    for (std::uint32_t corner = 1; corner + 1 < polygon.size(); ++corner)
+        primitive.indices.insert(primitive.indices.end(), {first, first + corner, first + corner + 1});
+
+    record.indexCount = static_cast<std::uint32_t>(primitive.indices.size()) - record.firstIndex;
+    primitive.faces.push_back(record);
+}
+
+//A box of glass from left on along x; its front, at y = 0, is a face each side of splitX when splitX lies in it, which
+//leaves a T junction with the box's top and bottom.
+static void AddBox(BSPPrimitive& primitive, float left, float splitX)
+{
+    const float right = left + s_BoxWidth;
+    const float back  = s_BoxThickness;
+    const float top   = s_BoxHeight;
+
+    if (splitX > left && splitX < right)
+    {
+        AddFace(primitive, {0, -1, 0}, {{left, 0, 0}, {splitX, 0, 0}, {splitX, 0, top}, {left, 0, top}});
+        AddFace(primitive, {0, -1, 0}, {{splitX, 0, 0}, {right, 0, 0}, {right, 0, top}, {splitX, 0, top}});
+    }
+    else
+    {
+        AddFace(primitive, {0, -1, 0}, {{left, 0, 0}, {right, 0, 0}, {right, 0, top}, {left, 0, top}});
+    }
+
+    AddFace(primitive, {0, 1, 0}, {{right, back, 0}, {left, back, 0}, {left, back, top}, {right, back, top}});
+    AddFace(primitive, {-1, 0, 0}, {{left, back, 0}, {left, 0, 0}, {left, 0, top}, {left, back, top}});
+    AddFace(primitive, {1, 0, 0}, {{right, 0, 0}, {right, back, 0}, {right, back, top}, {right, 0, top}});
+    AddFace(primitive, {0, 0, 1}, {{left, 0, top}, {right, 0, top}, {right, back, top}, {left, back, top}});
+    AddFace(primitive, {0, 0, -1}, {{left, back, 0}, {right, back, 0}, {right, 0, 0}, {left, 0, 0}});
+}
+
+static BSPPrimitive MakeBox()
+{
+    BSPPrimitive box;
+    AddBox(box, 0, 0);
+
+    return box;
+}
+
+//The box without its last face.
+static BSPPrimitive MakeOpenBox()
+{
+    auto box = MakeBox();
+    box.indices.resize(box.faces.back().firstIndex);
+    box.faces.pop_back();
+
+    return box;
+}
+
+static bool HasThickness(const BSPPrimitive& primitive, float expected)
+{
+    constexpr float s_ThicknessTolerance = 1e-5f;
+
+    return std::fabs(MeasureGlassThickness(primitive) - expected) <= s_ThicknessTolerance;
+}
+
+//Only glass whose every edge two triangles share in opposite directions is closed, once its T junctions are split.
+static void TestClosedGlass()
+{
+    constexpr float s_SplitX      = 32.0f;
+    constexpr float s_SecondLeft  = 200.0f;
+    constexpr float s_WallSplitX  = 40.0f;
+    const auto      IsClosedGlass = [](BSPPrimitive primitive) {
+        return CloseGlassPrimitive(primitive);
+    };
+
+    auto       box    = MakeBox();
+    const auto before = box;
+    Require(CloseGlassPrimitive(box) && box.indices == before.indices && box.positions.size() == before.positions.size(), "a box is closed as it is");
+    Require(HasThickness(box, s_BoxThickness), "a box is as thick as its least width");
+
+    BSPPrimitive split;
+    AddBox(split, 0, s_SplitX);
+    Require(CloseGlassPrimitive(split), "a box with a split front is closed");
+    Require(HasThickness(split, s_BoxThickness), "the splits keep its thickness");
+
+    //The top and the bottom each take a vertex on one edge, which makes one more triangle of theirs.
+    constexpr std::uint32_t s_FrontPieceTriangles = 2;
+    constexpr std::uint32_t s_JunctionTriangles   = 2;
+    constexpr std::uint32_t s_Corners             = 3;
+    Require(split.indices.size() == s_Corners * (s_BoxTriangles + s_FrontPieceTriangles + s_JunctionTriangles), "each T junction splits one triangle");
+    Require(split.faces.size() == s_BoxFaces + 1 && split.texcoords.size() == split.positions.size() && split.normals.size() == split.positions.size(), "the faces keep their records and attributes");
+
+    std::uint32_t nextIndex = 0;
+
+    for (const auto& record : split.faces)
+    {
+        Require(record.firstIndex == nextIndex, "the records follow the triangles");
+        nextIndex += record.indexCount;
+
+        for (auto i = record.firstIndex; i < nextIndex; ++i)
+        {
+            const auto& position = split.positions[split.indices[i]];
+            const auto& texcoord = split.texcoords[split.indices[i]];
+            Require(texcoord.x == position.x && texcoord.y == position.z, "the new vertices interpolate the texture coordinates");
+        }
+    }
+
+    Require(nextIndex == split.indices.size(), "the records cover the triangles");
+
+    BSPPrimitive two;
+    AddBox(two, 0, s_WallSplitX);
+    AddBox(two, s_SecondLeft, 0);
+    Require(CloseGlassPrimitive(two) && HasThickness(two, s_BoxThickness), "two boxes apart are closed");
+
+    auto       open     = MakeOpenBox();
+    const auto openCopy = open;
+    Require(!CloseGlassPrimitive(open) && open.indices == openCopy.indices && open.positions.size() == openCopy.positions.size(), "a box without a face is open and left as it was");
+
+    BSPPrimitive sheet;
+    AddFace(sheet, {0, -1, 0}, {{0, 0, 0}, {s_BoxWidth, 0, 0}, {s_BoxWidth, 0, s_BoxHeight}});
+    Require(!IsClosedGlass(sheet), "a sheet is open");
+
+    BSPPrimitive doubled;
+    AddBox(doubled, 0, 0);
+    AddBox(doubled, 0, 0);
+    Require(!IsClosedGlass(doubled), "an edge of four triangles closes nothing");
+    Require(!IsClosedGlass({}), "nothing is no closed glass");
+}
+
+//Glass without inside is no volume: a flat box, and one whose faces look into it.
+static void TestGlassThickness()
+{
+    auto inward = MakeBox();
+
+    for (auto& normal : inward.normals)
+        normal = {-normal.x, -normal.y, -normal.z};
+
+    Require(MeasureGlassThickness(inward) == 0, "glass whose faces look into it has no thickness");
+
+    auto flat = MakeBox();
+
+    for (auto& position : flat.positions)
+        position.y = 0;
+
+    Require(MeasureGlassThickness(flat) == 0, "flat glass has no thickness");
+    Require(MeasureGlassThickness({}) == 0, "nothing has no thickness");
+}
+
+class CGlassDiagnosticSink : public IDiagnosticSink
+{
+public:
+    void OnDiagnostic(const DiagnosticView& diagnostic) noexcept override
+    {
+        if (diagnostic.code == DiagnosticCode::GlassVolumeDegraded)
+            ++m_Degraded;
+    }
+
+    std::uint32_t m_Degraded{};
+};
+
+//The thicknesses AddBSPGlassVolumes gives the glass of models 1 on, each of one primitive and shown by an entity at its
+//origin, and how many it reports as staying thin. angles turn the first entity.
+struct GlassVolumeRun
+{
+    std::vector<float> thicknesses;
+    std::uint32_t      degraded{};
+};
+
+static GlassVolumeRun RunGlassVolumes(const std::vector<BSPPrimitive>& primitives, const std::vector<Vector3>& origins, const Vector3& angles, bool bExport)
+{
+    BSPConversionRequestView request;
+    request.options.bExportGlassVolumes = bExport;
+
+    BSPConversionSource source;
+    source.pRequest = &request;
+
+    BSPMaterialKey thin;
+    thin.glassAmount = s_GlassAmount;
+
+    CBSPMaterialRegistry          materials;
+    std::vector<BSPModelGeometry> models(primitives.size() + 1);
+    std::vector<BSPGlassModel>    glass(models.size());
+
+    for (std::uint32_t model = 1; model < models.size(); ++model)
+    {
+        auto primitive     = primitives[model - 1];
+        primitive.material = materials.Register(thin);
+
+        models[model].model = model;
+        models[model].primitives[static_cast<std::uint32_t>(BSPGeometryKind::Surface)].push_back(primitive);
+        glass[model].amount = s_GlassAmount;
+
+        BSPEntityInfo info;
+        info.classname  = "func_breakable";
+        info.modelKind  = BSPEntityModelKind::Inline;
+        info.modelIndex = model;
+        info.origin     = origins[model - 1];
+
+        if (model == 1)
+            info.angles = angles;
+
+        source.entityInfos.push_back(info);
+    }
+
+    CGlassDiagnosticSink   sink;
+    CConversionDiagnostics diagnostics(&sink);
+    AddBSPGlassVolumes(source, glass, materials, models, diagnostics);
+
+    GlassVolumeRun run;
+    run.degraded = sink.m_Degraded;
+
+    for (std::uint32_t model = 1; model < models.size(); ++model)
+    {
+        const auto& primitive = models[model].primitives[static_cast<std::uint32_t>(BSPGeometryKind::Surface)].front();
+        run.thicknesses.push_back(materials.GetKeys()[primitive.material].glassThickness);
+    }
+
+    return run;
+}
+
+//Closed glass that stands apart becomes a volume; open glass, and glass that meets another entity's, stays thin and is
+//reported.
+static void TestGlassVolumes()
+{
+    constexpr float          s_Apart = 1.0f;
+    const Vector3            upright{};
+    const Vector3            turned{0, 90, 0};
+    const Vector3            origin{};
+    const Vector3            touching{s_BoxWidth, 0, 0};
+    const Vector3            apart{s_BoxWidth + s_Apart, 0, 0};
+    const auto               box = MakeBox();
+    const std::vector<float> bothVolumes{s_BoxThickness, s_BoxThickness};
+    const std::vector<float> bothThin{0, 0};
+
+    const auto separate = RunGlassVolumes({box, box}, {origin, apart}, upright, true);
+    Require(separate.thicknesses == bothVolumes && separate.degraded == 0, "closed panes apart are volumes");
+
+    const auto meeting = RunGlassVolumes({box, box}, {origin, touching}, upright, true);
+    Require(meeting.thicknesses == bothThin && meeting.degraded == 2, "panes that touch stay thin");
+
+    const auto swinging = RunGlassVolumes({box, box}, {origin, apart}, turned, true);
+    Require(swinging.thicknesses == bothThin, "a turned pane takes the room of every turn");
+
+    const auto open = RunGlassVolumes({MakeOpenBox(), box}, {origin, apart}, upright, true);
+    Require(open.thicknesses == std::vector<float>{0, s_BoxThickness} && open.degraded == 1, "an open pane stays thin and is reported");
+
+    const auto off = RunGlassVolumes({box, box}, {origin, apart}, upright, false);
+    Require(off.thicknesses == bothThin && off.degraded == 0, "without the option all glass stays thin");
+}
+
 int main()
 {
     TestBuriedFaces();
     TestSolidShift();
+    TestClosedGlass();
+    TestGlassThickness();
+    TestGlassVolumes();
 
     std::cout << "UtilGoldSrcAssetConverter glass tests passed\n";
 

@@ -62,7 +62,7 @@ constexpr int BSPNoWaterPrimitive = -1;
 //whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have, whether they shadow
 //lights (bOccludesLights), the plane of the thin water of a brush model (waterPlaneDistance), whether that plane is
 //not horizontal (bWaterSide, both see SeparateBrushWaterPlanes) and the amount of the glass they are (glassAmount, see
-//FindBSPGlassModels; 0 for no glass).
+//FindBSPGlassModels; 0 for no glass), with its thickness when it is a volume (glassThickness, see AddBSPGlassVolumes).
 //Glass faces shadow no light.
 struct BSPMaterialKey
 {
@@ -81,6 +81,7 @@ struct BSPMaterialKey
     bool            bOccludesLights{true};         //false for the faces of a model holding a point light (BSPPointLightHolders)
     bool            bWaterSide{};                  //water GoldSrc draws only with gl_watersides (SeparateBrushWaterPlanes)
     std::uint32_t   glassAmount{};                 //the renderamt of glass faces (FindBSPGlassModels), 0 for others
+    float           glassThickness{};              //the thickness of a glass volume (AddBSPGlassVolumes), 0 for others
 
     //The plane distance of thin water faces of a brush model, as the file stores it (SeparateBrushWaterPlanes); none
     //for other faces.
@@ -88,9 +89,9 @@ struct BSPMaterialKey
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, waterPlaneDistance) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, waterPlaneDistance) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.waterPlaneDistance);
+                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.waterPlaneDistance);
     }
 };
 

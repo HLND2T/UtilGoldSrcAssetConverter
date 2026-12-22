@@ -319,8 +319,8 @@ Face record columns:
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
 | `waterRipple` | object | transmissive liquids (a transmission extension), unless the options turn ripples off: `{scrollVelocities: [[u, v], ...]}`, the velocity of each layer of the material's `normalTexture` (the built-in water normal map) in its texture coordinates per second; a renderer samples the normal map once per layer, each offset by its velocity times the scene time, and averages them (see `BSPConversion.md`, "Water ripples"); absent otherwise |
 | `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities") and for glass: a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
-| `glass` | boolean | `true` for the glass faces of a translucent brush model (see `BSPConversion.md`, "Glass"), a thin glass material of transmission and IOR extensions; absent otherwise |
-| `glassAmount` | integer | glass: the largest `renderamt` of the entities showing the model, 1 to 255, which tints the glass |
+| `glass` | boolean | `true` for the glass faces of a translucent brush model (see `BSPConversion.md`, "Glass"), a glass material of transmission and IOR extensions, thin or, with `KHR_materials_volume`, a volume (since ConverterVersion 44); absent otherwise |
+| `glassAmount` | integer | glass: the largest `renderamt` of the entities showing the model, 1 to 255, which tints the glass: thin glass at each face, a volume by both together |
 | `glassTexture` | integer | glass: the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the texture is missing |
 | `lightmapped` | boolean | the faces have a lightmap (`TEXCOORD_1`) |
 | `alphaTest` | boolean | `{` texture: palette index 255 is transparent (`alphaMode: MASK`) |

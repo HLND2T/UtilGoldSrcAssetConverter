@@ -197,6 +197,11 @@ struct BSPConversionOptions
     //material of their own, which shadows no light; the same texture elsewhere keeps its material (docs/BSPConversion.md,
     //"Glass").
     bool bExportGlass{true};
+
+    //Glass volumes: the glass of a brush model that closes a solid piece of glass, and meets no glass of another entity,
+    //takes KHR_materials_volume with its thickness, so that path tracers bend light through it; the rest stays thin
+    //glass (GlassVolumeDegraded). Without bExportGlass there are none.
+    bool bExportGlassVolumes{true};
 };
 
 enum class ConversionError : std::uint32_t
@@ -278,7 +283,10 @@ enum class DiagnosticCode : std::uint32_t
     //A glass brush model (BSPConversionOptions::bExportGlass) whose glass faces lie against solid world, as the back of a
     //pane of glass in front of a poster: they are moved off it, so that what lies on the solid stays visible through the
     //glass. A warning when the map's hull 0 cannot be read to check the glass, and nothing is moved.
-    GlassMovedOffSolid
+    GlassMovedOffSolid,
+    //Glass of a brush model that stays thin although BSPConversionOptions::bExportGlassVolumes is on, with the reason: its
+    //faces of one texture do not close it, it has no thickness, or it meets the glass of another entity.
+    GlassVolumeDegraded
 };
 
 //szMessage is borrowed for the duration of the sink call.
@@ -684,6 +692,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_021"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_022"
 
 #endif

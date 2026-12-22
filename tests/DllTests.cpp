@@ -220,6 +220,7 @@ int main(int argc, char** argv)
     Require(!factory("UtilGoldSrcAssetConverterAPI_017", nullptr), "the absolute emissive multiplier is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_018", nullptr), "the request layout without the glass texture list is refused");
     Require(!factory("UtilGoldSrcAssetConverterAPI_020", nullptr), "the request layout without water ripple options is refused");
+    Require(!factory("UtilGoldSrcAssetConverterAPI_021", nullptr), "the request layout without the glass volume option is refused");
 
     auto* pConverter = static_cast<IUtilGoldSrcAssetConverter*>(factory(UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION, nullptr));
     Require(pConverter, "the converter interface is published");

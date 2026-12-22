@@ -1,5 +1,6 @@
 #include "BSPConverterInternal.h"
 #include "BSPGlass.h"
+#include "BSPGlassVolume.h"
 #include "CoordinateConverter.h"
 #include "HalfLifeTextureLights.h"
 #include "PNGEncoder.h"
@@ -711,6 +712,9 @@ static void SetPlaceholderColor(tinygltf::Material& material, const double (&col
     material.pbrMetallicRoughness.baseColorFactor.assign(std::begin(color), std::end(color));
 }
 
+//What the name of a glass volume's material adds to that of thin glass.
+constexpr char s_GlassVolumeSuffix[] = "_volume";
+
 static std::string MakeMaterialName(const BSPConversionSource& source, const BSPMaterialKey& key)
 {
     auto name = GetMiptexName(source, key.miptex);
@@ -725,6 +729,9 @@ static std::string MakeMaterialName(const BSPConversionSource& source, const BSP
 
     if (key.glassAmount)
         name += GlassMaterialSuffix;
+
+    if (key.glassThickness > 0)
+        name += s_GlassVolumeSuffix;
 
     return name;
 }
@@ -856,6 +863,16 @@ static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, 
     return tinygltf::Value(std::move(volume));
 }
 
+//KHR_materials_volume of a glass volume's material: its thickness in the mesh's units. Glass absorbs nothing along the
+//way, which the extension's defaults say; its base color tints the light.
+static tinygltf::Value MakeGlassVolumeExtension(float thickness)
+{
+    tinygltf::Value::Object volume;
+    volume["thicknessFactor"] = tinygltf::Value(static_cast<double>(thickness));
+
+    return tinygltf::Value(std::move(volume));
+}
+
 //extras.goldsrc.waterRipple of a transmissive liquid's material: the scroll velocities of the layers of its normal map.
 static nlohmann::json MakeWaterRippleExtras()
 {
@@ -877,7 +894,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
     bool        bSkyMaterial{};
     bool        bEmissiveMaterial{};
     bool        bDielectric{};
-    bool        bWaterVolume{};
+    bool        bVolume{};
 
     std::set<std::string> usedNames;
 
@@ -904,7 +921,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             GetLiquidDielectric(options, szLiquid, transmission, ior, roughness);
         }
 
-        //Glass faces are thin glass of their own (FindBSPGlassModels).
+        //Glass faces are glass of their own (FindBSPGlassModels), thin or a volume (AddBSPGlassVolumes).
         if (key.glassAmount)
         {
             transmission = GlassTransmission;
@@ -915,7 +932,8 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         //Transmission is tinted by the base color, and GoldSrc liquid textures are dark (linear 0.02 to 0.1): a
         //transmissive liquid keeps the default white base color, and the material extras name its texture
         //(liquidTexture), which stays in the asset. A missing texture still shows the placeholder. Glass takes the
-        //tint of its texture at its entities' amount (MakeGlassTint), and its extras name the texture (glassTexture).
+        //tint of its texture at its entities' amount (MakeGlassTint), which a volume
+        //takes for both its faces together (MakeGlassTransmittance), and its extras name the texture (glassTexture).
         const auto texture        = key.kind == BSPGeometryKind::Sky || slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
         const bool bLiquidTexture = key.kind == BSPGeometryKind::Water && transmission > 0 && texture >= 0;
         //A transmissive liquid ripples: the built-in water normal map, whose layers a renderer scrolls over time. The
@@ -932,7 +950,8 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         }
         else if (key.glassAmount)
         {
-            const auto tint = MakeGlassTint(textures.GetMiptexLinearAverage(slot), key.glassAmount);
+            const auto* pAverage = textures.GetMiptexLinearAverage(slot);
+            const auto  tint     = key.glassThickness > 0 ? MakeGlassTransmittance(pAverage, key.glassAmount) : MakeGlassTint(pAverage, key.glassAmount);
             material.pbrMetallicRoughness.baseColorFactor.assign(tint.begin(), tint.end());
             material.pbrMetallicRoughness.baseColorFactor.push_back(OpaqueBaseColorAlpha);
         }
@@ -979,7 +998,12 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             if (key.waterVolume != BSPNoWaterVolume)
             {
                 material.extensions[VolumeExtension] = MakeVolumeExtension(options, szLiquid, media[key.waterVolume]);
-                bWaterVolume                         = true;
+                bVolume                              = true;
+            }
+            else if (key.glassThickness > 0)
+            {
+                material.extensions[VolumeExtension] = MakeGlassVolumeExtension(key.glassThickness);
+                bVolume                              = true;
             }
         }
 
@@ -1030,7 +1054,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         model.extensionsUsed.push_back(IorExtension);
     }
 
-    if (bWaterVolume)
+    if (bVolume)
         model.extensionsUsed.push_back(VolumeExtension);
 }
 
@@ -1972,7 +1996,8 @@ static std::string MakeOptionsKey(const BSPConversionOptions& options)
         ";waterAttenuationColor=" + MakeFloatBitsKey(options.waterAttenuationColor[0]) + "," + MakeFloatBitsKey(options.waterAttenuationColor[1]) + "," + MakeFloatBitsKey(options.waterAttenuationColor[2]) +
         ";waterAttenuationDistance=" + MakeFloatBitsKey(options.waterAttenuationDistance) +
         ";waterRipples=" + (options.bExportWaterRipples ? "1" : "0") +
-        ";waterRippleStrength=" + MakeFloatBitsKey(options.waterRippleStrength);
+        ";waterRippleStrength=" + MakeFloatBitsKey(options.waterRippleStrength) +
+        ";glassVolumes=" + (options.bExportGlassVolumes ? "1" : "0");
 }
 
 //The cache key part of the glass the options export: the glass texture list's (MakeGlassTexturesKey), or NoGlassKey
@@ -2157,6 +2182,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
     BuildBSPModelGeometry(source, atlas, lightHolders, glass, materials, models);
+    AddBSPGlassVolumes(source, glass, materials, models, diagnostics);
 
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);
