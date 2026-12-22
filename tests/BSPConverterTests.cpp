@@ -3328,6 +3328,40 @@ static void TestStaticProps()
     }
 }
 
+//The keys of entvars fields count whatever their case, as the game matches them (EntvarsKeyvalue), and those the engine
+//matches itself, classname and angle, only as they are.
+static void TestEntvarsKeyCase()
+{
+    constexpr std::uint32_t s_Entity = 1;
+
+    const auto ConvertEntity = [&](const std::string& fields) {
+        const auto    text = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"func_wall\"\n" + fields + "}\n";
+        ConversionRun run;
+        const auto    document = ConvertAndParse(AssembleTestBSP(MakeConverterTestLumps(text.c_str())), {}, run);
+
+        return json(document.gltf["nodes"][FindEntityNode(document, s_Entity)]);
+    };
+
+    const std::string model  = "\"Model\" \"*1\"\n";
+    const auto        placed = ConvertEntity(model + "\"Origin\" \"100 200 300\"\n");
+    Require(placed["extras"]["goldsrc"]["renderFlags"] == BSPRenderFlagStaticProp, "a model key of another case shows the brush model");
+    Require(placed["translation"] == json::array({100, 200, 300}), "an origin key of another case places the entity");
+
+    for (const auto* szField : {"\"TargetName\" \"lamp\"\n", "\"GlobalName\" \"persistent\"\n", "\"RenderMode\" \"2\"\n", "\"RenderFX\" \"1\"\n", "\"Effects\" \"128\"\n", "\"Frame\" \"1\"\n", "\"SpawnFlags\" \"1\"\n"})
+        Require(ConvertEntity(model + szField)["extras"]["goldsrc"]["renderFlags"] == 0, "a field of another case keeps the brush runtime-owned");
+
+    const auto render = ConvertEntity(model + "\"RenderMode\" \"2\"\n\"RenderAmt\" \"64\"\n\"RenderColor\" \"1 2 3\"\n")["extras"]["goldsrc"]["render"];
+    Require(render["rendermode"] == 2 && render["renderamt"] == 64 && render["rendercolor"] == json::array({1, 2, 3}), "render keys of another case are written under the names of their fields");
+
+    BSPEntity entity;
+    entity.keyValues = {{"classname", "func_door"}, {"ClassName", "func_wall"}, {"Angles", "10 20 30"}, {"Angle", "90"}};
+
+    std::vector<std::string> invalidValues;
+    const auto               info = InterpretBSPEntity(entity, 1, invalidValues);
+    Require(info.classname == "func_door", "the engine matches classname with case");
+    Require(info.bHasAngles && info.angles.x == 10 && info.angles.y == 20 && info.angles.z == 30, "angles counts whatever its case, angle only as it is");
+}
+
 //The entity node of a map of the worldspawn and one brush entity of class classname showing model 1 with fields.
 static json ConvertBrushEntityNode(const std::string& classname, const std::string& fields)
 {
@@ -5258,6 +5292,7 @@ int main(int argc, char** argv)
     TestEntityNodes();
     TestEntityKeyValues();
     TestStaticProps();
+    TestEntvarsKeyCase();
     TestSpawnClearedEntityAngles();
     TestPointLightEntities();
     TestPointLightStyles();

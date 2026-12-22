@@ -86,11 +86,11 @@ static nlohmann::json MakeRenderProperties(const BSPEntity& entity)
 
     for (const auto* szKey : integerKeys)
     {
-        if (const auto* pValue = entity.FindValue(szKey))
+        if (const auto* pValue = entity.FindEntvarsValue(szKey))
             render[szKey] = std::atoi(pValue->c_str());
     }
 
-    if (const auto* pValue = entity.FindValue("rendercolor"))
+    if (const auto* pValue = entity.FindEntvarsValue("rendercolor"))
     {
         nlohmann::json color   = nlohmann::json::array();
         const char*    pText   = pValue->c_str();
@@ -112,7 +112,7 @@ static nlohmann::json MakeRenderProperties(const BSPEntity& entity)
 //A conservative zero test: malformed, overflowing and non-finite values must not opt into static ownership.
 static bool IsZeroRenderProperty(const BSPEntity& entity, const char* szKey)
 {
-    const auto* pValue = entity.FindValue(szKey);
+    const auto* pValue = entity.FindEntvarsValue(szKey);
     if (!pValue)
         return true;
 
@@ -136,7 +136,7 @@ static bool IsStaticProp(const BSPEntity& entity, const BSPEntityInfo& info)
 
     for (const auto* szKey : {"targetname", "globalname"})
     {
-        const auto* pValue = entity.FindValue(szKey);
+        const auto* pValue = entity.FindEntvarsValue(szKey);
         if (pValue && !pValue->empty())
             return false;
     }
@@ -303,7 +303,7 @@ nlohmann::json MakeLightExtras(const BSPConversionSource& source, std::uint32_t 
         }
     }
 
-    if (const auto* pValue = entity.FindValue("targetname"); pValue && !pValue->empty())
+    if (const auto* pValue = entity.FindEntvarsValue("targetname"); pValue && !pValue->empty())
     {
         bool bLatin1{};
         extras["targetname"] = MakeJSONString(*pValue, bLatin1);

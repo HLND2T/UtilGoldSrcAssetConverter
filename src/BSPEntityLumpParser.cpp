@@ -353,7 +353,7 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
     info.bWorldspawn = info.classname == "worldspawn";
     info.angleUsage  = GetAngleUsage(entity, info.classname);
 
-    if (const auto* pModel = entity.FindValue("model"))
+    if (const auto* pModel = entity.FindEntvarsValue("model"))
     {
         info.model = *pModel;
 
@@ -372,21 +372,22 @@ BSPEntityInfo InterpretBSPEntity(const BSPEntity& entity, std::uint32_t modelCou
             info.modelKind = BSPEntityModelKind::Invalid;
     }
 
-    //The pairs are applied in order, as the game DLL receives them.
+    //The pairs are applied in order, as the game DLL receives them. It matches the entvars fields origin and angles
+    //whatever their case (BSPEntity::FindEntvarsValue); the engine matches "angle" with case.
     const bool bLightClass = IsLightClass(info.classname);
 
     for (const auto& pair : entity.keyValues)
     {
         const auto key = TrimKey(pair.key);
 
-        if (key == "origin")
+        if (EqualsIgnoringASCIICase(key, "origin"))
         {
             if (!ParseBSPEntityVector(pair.value, info.origin))
                 invalidValues.push_back(key);
 
             info.bHasOrigin = true;
         }
-        else if (key == "angles")
+        else if (EqualsIgnoringASCIICase(key, "angles"))
         {
             if (!ParseBSPEntityVector(pair.value, info.angles))
                 invalidValues.push_back(key);
