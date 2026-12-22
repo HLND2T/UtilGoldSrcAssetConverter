@@ -14,6 +14,7 @@
 #    include "GLTFDocumentBuilder.h"
 #    include "ImageDecoder.h"
 #    include "SHA256.h"
+#    include "Vector3d.h"
 
 #    include <nlohmann/json.hpp>
 
@@ -146,6 +147,15 @@ struct BSPPrimitive
     std::uint32_t              waterVolume{BSPNoWaterVolume};
     bool                       bWaterVolumeShell{};
 };
+
+inline Vector3d ToVector3d(const Vector3& vector)
+{
+    return {vector.x, vector.y, vector.z};
+}
+
+//glTF fronts are counterclockwise about the BSP face normal; the renderer's index order may face the other way.
+//Only swaps triangle corners, keeping vertex attributes and face index ranges intact for surfaces, sky and water.
+void AlignPrimitiveWinding(BSPPrimitive& primitive);
 
 //The part of a water volume in a model: the volume (NumberWaterVolumes), its liquid (BSPWaterBody::contents), the
 //material it is drawn with, its surface and shell primitives among the model's water primitives (BSPNoWaterPrimitive

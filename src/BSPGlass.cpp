@@ -38,11 +38,6 @@ bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex)
     return bMiptex && miptexes[miptex].name[0] != BSPMaskedTexturePrefix && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
 }
 
-static Vector3d ToVector3d(const Vector3& vector)
-{
-    return {vector.x, vector.y, vector.z};
-}
-
 bool IsGlassFaceBuried(const BSPPointHull& hull, const std::vector<Vector3>& polygon, const Vector3& normal, const std::vector<Vector3d>& origins)
 {
     if (polygon.empty() || origins.empty())

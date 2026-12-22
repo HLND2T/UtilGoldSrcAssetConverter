@@ -5001,13 +5001,15 @@ static void TestGlassMaterial()
     Require(IsGlassMaterial(Floor2Material(maskedDocument, ConverterTestSharedModel)), "the other listed texture of the same model is glass");
 }
 
-//Appends the faces of a closed box of glass to the test lumps, [0, s_GlassBoxSide]^2 in x and y and s_GlassBoxThickness
-//high over the floor, with the texture of the floor2 face, and gives them to the unused model.
+//The closed box of glass of the volume test (AddGlassBox): [0, s_GlassBoxSide]^2 in x and y, and s_GlassBoxThickness high
+//over the floor.
 constexpr float         s_GlassBoxSide      = static_cast<float>(TestBSPQuadSize);
 constexpr float         s_GlassBoxBottom    = 16.0f;
 constexpr float         s_GlassBoxThickness = 4.0f;
 constexpr std::uint32_t s_GlassBoxFaces     = 6;
 
+//Appends the faces of the glass box to the test lumps, with the texture of the floor2 face, and gives them to the unused
+//model.
 static void AddGlassBox(BSPTestLumps& lumps)
 {
     constexpr std::uint32_t s_BoxVertices          = 8;
@@ -5090,10 +5092,11 @@ static void AddGlassBox(BSPTestLumps& lumps)
 //The material of the first face of the glass box.
 static const json& GlassBoxMaterial(const Document& document)
 {
-    const auto faces = MeshFaces(document, ModelMesh(document, ConverterTestUnusedModel, "surface"));
+    const auto& mesh  = ModelMesh(document, ConverterTestUnusedModel, "surface");
+    const auto  faces = MeshFaces(document, mesh);
     Require(faces.size() == s_GlassBoxFaces, "the glass box keeps its faces");
 
-    return FaceMaterial(document, ModelMesh(document, ConverterTestUnusedModel, "surface"), faces.begin()->first);
+    return FaceMaterial(document, mesh, faces.begin()->first);
 }
 
 //A closed box of glass takes KHR_materials_volume with its thickness, and the tint of both its faces together as its base

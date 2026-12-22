@@ -591,10 +591,8 @@ static std::uint32_t NormalizePrimitiveNormals(BSPPrimitive& primitive)
     return replaced;
 }
 
-//glTF fronts are counterclockwise about the BSP face normal; the renderer's index order may face the other way.
-//Only swap triangle corners, keeping vertex attributes and face index ranges intact for surfaces, sky and water.
 //Double precision avoids float cancellation on the nearly collinear edges of compiled BSP polygons.
-static void AlignPrimitiveWinding(BSPPrimitive& primitive)
+void AlignPrimitiveWinding(BSPPrimitive& primitive)
 {
     constexpr std::size_t s_TriangleVertices = 3;
 
@@ -623,11 +621,6 @@ constexpr std::size_t s_TangentComponents = 4;
 constexpr double s_MinTexcoordArea = 1e-12;
 //Tangent sums shorter than this, once the normal is taken out, give no tangent either.
 constexpr double s_MinTangentLength = 1e-6;
-
-static Vector3d ToVector3d(const Vector3& vector)
-{
-    return {vector.x, vector.y, vector.z};
-}
 
 //A unit direction perpendicular to a unit normal: the normal crossed with the axis it is least aligned with.
 static Vector3d MakePerpendicular(const Vector3d& normal)
@@ -932,8 +925,8 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         //Transmission is tinted by the base color, and GoldSrc liquid textures are dark (linear 0.02 to 0.1): a
         //transmissive liquid keeps the default white base color, and the material extras name its texture
         //(liquidTexture), which stays in the asset. A missing texture still shows the placeholder. Glass takes the
-        //tint of its texture at its entities' amount (MakeGlassTint), which a volume
-        //takes for both its faces together (MakeGlassTransmittance), and its extras name the texture (glassTexture).
+        //tint of its texture at its entities' amount (MakeGlassTint), which a volume takes for both its faces together
+        //(MakeGlassTransmittance), and its extras name the texture (glassTexture).
         const auto texture        = key.kind == BSPGeometryKind::Sky || slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
         const bool bLiquidTexture = key.kind == BSPGeometryKind::Water && transmission > 0 && texture >= 0;
         //A transmissive liquid ripples: the built-in water normal map, whose layers a renderer scrolls over time. The

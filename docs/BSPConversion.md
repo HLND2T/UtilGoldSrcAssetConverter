@@ -539,7 +539,9 @@ The faces of one glass material of a model are a volume when, after the move off
 - every edge is shared by exactly two of their triangles, which run along it in opposite directions. The compile tools
   leave T junctions where they split a face or where faces of different sizes meet; a triangle with vertices of others on
   its edge (within 0.01 units) is split there first, its face record covering the parts;
+- the splits leave no triangle flat or turned over;
 - the faces face out of the glass, which is not flat;
+- the boxes of its pieces, faces joined by edges, are at least 0.125 units apart;
 - no other entity shows glass closer than 0.125 units, by the boxes of the glass as the entities rest, or for a rotated
   entity the cube around its origin that holds the glass however it turns. Where two pieces touch, a ray meets two
   faces at one distance and may miss one of them, and with it that it left or entered the glass.
