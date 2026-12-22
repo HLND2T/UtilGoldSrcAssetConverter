@@ -68,6 +68,10 @@ constexpr double OpaqueBaseColorAlpha = 1.0;
 //MaxRenderAmount, as GoldSrc blends a kRenderTransTexture entity over what lies behind it. Without texture (null), the
 //glass is clear.
 std::array<double, RGBChannels> MakeGlassTint(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount);
+
+//The tint light takes through both faces of a closed piece of glass, the square of MakeGlassTint's: the base color factor
+//of a glass volume (KHR_materials_volume), whose square root RTXPT and Cycles take at each face.
+std::array<double, RGBChannels> MakeGlassTransmittance(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount);
 } // namespace GoldSrcAssetConverter
 
 #endif

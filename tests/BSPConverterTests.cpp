@@ -5001,6 +5001,149 @@ static void TestGlassMaterial()
     Require(IsGlassMaterial(Floor2Material(maskedDocument, ConverterTestSharedModel)), "the other listed texture of the same model is glass");
 }
 
+//The closed box of glass of the volume test (AddGlassBox): [0, s_GlassBoxSide]^2 in x and y, and s_GlassBoxThickness high
+//over the floor.
+constexpr float         s_GlassBoxSide      = static_cast<float>(TestBSPQuadSize);
+constexpr float         s_GlassBoxBottom    = 16.0f;
+constexpr float         s_GlassBoxThickness = 4.0f;
+constexpr std::uint32_t s_GlassBoxFaces     = 6;
+
+//Appends the faces of the glass box to the test lumps, with the texture of the floor2 face, and gives them to the unused
+//model.
+static void AddGlassBox(BSPTestLumps& lumps)
+{
+    constexpr std::uint32_t s_BoxVertices          = 8;
+    constexpr std::uint32_t s_SquareCorners        = 4;
+    constexpr std::uint32_t s_FaceFirstEdgeOffset  = TestBSPFaceSideOffset + sizeof(std::int16_t);
+    constexpr std::uint32_t s_FaceLightOffset      = TestBSPFaceBytes - sizeof(std::int32_t);
+    constexpr std::uint32_t s_ModelFirstFaceOffset = GoldSrcRender::BSPModelBytes - 2 * sizeof(std::int32_t);
+    constexpr std::uint32_t s_NoLight              = 0xffffffffu;
+    constexpr float         s_Top                  = s_GlassBoxBottom + s_GlassBoxThickness;
+
+    //The corners by the bits x, y and z of their numbers, and of each side its normal, the distance and type of its plane
+    //and its corners, clockwise seen from outside as the compile tools write them. Every plane faces out.
+    struct BoxSide
+    {
+        Vector3                                    normal;
+        float                                      distance;
+        std::int32_t                               type;
+        std::array<std::uint32_t, s_SquareCorners> corners;
+    };
+
+    constexpr std::int32_t s_AxialX = 0;
+    constexpr std::int32_t s_AxialY = 1;
+    constexpr std::int32_t s_AxialZ = 2;
+
+    const BoxSide sides[s_GlassBoxFaces] = {
+        {{-1, 0, 0}, 0, s_AxialX, {0, 2, 6, 4}},
+        {{1, 0, 0}, s_GlassBoxSide, s_AxialX, {1, 5, 7, 3}},
+        {{0, -1, 0}, 0, s_AxialY, {0, 4, 5, 1}},
+        {{0, 1, 0}, s_GlassBoxSide, s_AxialY, {2, 3, 7, 6}},
+        {{0, 0, -1}, -s_GlassBoxBottom, s_AxialZ, {0, 1, 3, 2}},
+        {{0, 0, 1}, s_Top, s_AxialZ, {4, 6, 7, 5}},
+    };
+
+    const auto firstVertex = static_cast<std::uint32_t>(lumps[BSPVertexLump].size() / BSPVertexBytes);
+    auto       edge        = static_cast<std::int32_t>(lumps[BSPEdgeLump].size() / BSPEdgeBytes);
+    auto       surfEdge    = static_cast<std::uint32_t>(lumps[BSPSurfEdgeLump].size() / BSPSurfEdgeBytes);
+    auto       plane       = static_cast<std::uint32_t>(lumps[BSPPlaneLump].size() / BSPPlaneBytes);
+    const auto firstFace   = static_cast<std::uint32_t>(lumps[BSPFaceLump].size() / TestBSPFaceBytes);
+
+    CBSPWriter vertices;
+
+    for (std::uint32_t corner = 0; corner < s_BoxVertices; ++corner)
+        vertices.Vector(corner & 1 ? s_GlassBoxSide : 0, corner & 2 ? s_GlassBoxSide : 0, corner & 4 ? s_Top : s_GlassBoxBottom);
+
+    CBSPWriter planes, edges, surfEdges;
+
+    for (const auto& side : sides)
+    {
+        planes.Vector(side.normal);
+        planes.Float(side.distance);
+        planes.Int32(side.type);
+
+        const auto                floor2 = lumps[BSPFaceLump].begin() + TestBSPFloor2Face * TestBSPFaceBytes;
+        std::vector<std::uint8_t> face(floor2, floor2 + TestBSPFaceBytes);
+        PatchUInt16(face, 0, static_cast<std::uint16_t>(plane));
+        PatchUInt16(face, TestBSPFaceSideOffset, 0);
+        PatchUInt32(face, s_FaceFirstEdgeOffset, surfEdge);
+        PatchUInt32(face, s_FaceLightOffset, s_NoLight);
+        lumps[BSPFaceLump].insert(lumps[BSPFaceLump].end(), face.begin(), face.end());
+
+        for (std::uint32_t corner = 0; corner < s_SquareCorners; ++corner)
+        {
+            edges.UInt16(static_cast<std::uint16_t>(firstVertex + side.corners[corner]));
+            edges.UInt16(static_cast<std::uint16_t>(firstVertex + side.corners[(corner + 1) % s_SquareCorners]));
+            surfEdges.Int32(edge++);
+        }
+
+        ++plane;
+        surfEdge += s_SquareCorners;
+    }
+
+    for (auto [lump, pWriter] : {std::pair{BSPPlaneLump, &planes}, std::pair{BSPVertexLump, &vertices}, std::pair{BSPEdgeLump, &edges}, std::pair{BSPSurfEdgeLump, &surfEdges}})
+        lumps[lump].insert(lumps[lump].end(), pWriter->Bytes().begin(), pWriter->Bytes().end());
+
+    const auto modelFaces = ConverterTestUnusedModel * GoldSrcRender::BSPModelBytes + s_ModelFirstFaceOffset;
+    PatchUInt32(lumps[BSPModelLump], modelFaces, firstFace);
+    PatchUInt32(lumps[BSPModelLump], modelFaces + sizeof(std::int32_t), s_GlassBoxFaces);
+}
+
+//The material of the first face of the glass box.
+static const json& GlassBoxMaterial(const Document& document)
+{
+    const auto& mesh  = ModelMesh(document, ConverterTestUnusedModel, "surface");
+    const auto  faces = MeshFaces(document, mesh);
+    Require(faces.size() == s_GlassBoxFaces, "the glass box keeps its faces");
+
+    return FaceMaterial(document, mesh, faces.begin()->first);
+}
+
+//A closed box of glass takes KHR_materials_volume with its thickness, and the tint of both its faces together as its base
+//color, which thin glass takes the square root of; without the option, or a face, it stays thin.
+static void TestGlassVolumeMaterial()
+{
+    constexpr double s_ChannelMax = 255;
+    const auto       entity       = std::string("{\n\"classname\" \"func_breakable\"\n\"model\" \"*4\"\n") + s_TransAddGlassFields + "}\n";
+    const auto       text         = "{\n\"classname\" \"worldspawn\"\n}\n" + entity;
+
+    auto lumps = MakeConverterTestLumps(text.c_str());
+    AddGlassBox(lumps);
+    const auto file = AssembleTestBSP(lumps);
+
+    ConversionRun run;
+    const auto    document = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, s_Floor2GlassList);
+    const auto&   volume   = GlassBoxMaterial(document);
+    const auto    used     = document.gltf["extensionsUsed"];
+    Require(volume["name"] == "floor2_glass_volume", "the glass volume has a material of its own");
+    Require(IsGlassMaterial(volume) && volume["extras"]["goldsrc"]["occludesLights"] == false && !volume.value("doubleSided", false), "a glass volume is glass, of one side");
+    Require(std::fabs(ExtensionProperty(volume, s_VolumeExtension, "thicknessFactor") - s_GlassBoxThickness) < s_UnitTolerance, "the volume has the thickness of the box");
+    Require(volume["extensions"][s_VolumeExtension].size() == 1, "glass absorbs nothing");
+    Require(std::find(used.begin(), used.end(), s_VolumeExtension) != used.end(), "the volume extension is declared");
+    Require(!HasDiagnostic(run.result, DiagnosticCode::GlassVolumeDegraded), "no glass stays thin");
+
+    const double blend    = s_GlassTestAmount / s_ChannelMax;
+    const double expected = 1 - blend + blend * SRGBToLinear(s_ResolvedTexel / s_ChannelMax);
+    const auto   tint     = volume["pbrMetallicRoughness"]["baseColorFactor"][0].get<double>();
+    Require(std::fabs(tint - expected) < s_UnitTolerance, "the volume's base color is the tint of both faces together");
+
+    BSPConversionOptions thinOptions;
+    thinOptions.bExportGlassVolumes = false;
+    ConversionRun thinRun;
+    const auto    thinDocument = ConvertAndParse(file, thinOptions, thinRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    const auto&   thin         = GlassBoxMaterial(thinDocument);
+    const auto    thinTint     = thin["pbrMetallicRoughness"]["baseColorFactor"][0].get<double>();
+    Require(IsGlassMaterial(thin) && !thin["extensions"].contains(s_VolumeExtension), "without the option the box is thin glass");
+    Require(std::fabs(thinTint * thinTint - tint) < s_UnitTolerance, "thin glass tints at each face by the square root");
+    Require(run.result.cacheKey != thinRun.result.cacheKey, "the glass volume option keys the cache");
+
+    //The shared model's one floor2 face closes nothing.
+    ConversionRun openRun;
+    const auto    openDocument = ConvertAndParse(MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields)), {}, openRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    Require(!Floor2Material(openDocument, ConverterTestSharedModel)["extensions"].contains(s_VolumeExtension) && HasDiagnostic(openRun.result, DiagnosticCode::GlassVolumeDegraded),
+            "a sheet of glass stays thin and is reported");
+}
+
 //The glass texture list and the glass option key the cache: the same names alike, whatever their case, order or
 //duplicates, and no other list alike, even one whose names join into the same lines.
 static void TestGlassCacheKey()
@@ -5147,6 +5290,7 @@ int main(int argc, char** argv)
     TestWaterNormalMapOverride();
     TestLiquidMaterials();
     TestGlassMaterial();
+    TestGlassVolumeMaterial();
     TestGlassCacheKey();
     TestGlassAmounts();
     TestInvalidGlassLists();

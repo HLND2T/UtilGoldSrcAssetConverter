@@ -226,7 +226,9 @@ shown only by static props where they rest again, as 38 did, since they never mo
 ConverterVersion 41 and extras schema 13 never rotate the classes whose spawn clears their angles, and leave out the
 yaw of `func_breakable` and breakable `func_pushable` (see "Entity transforms"). ConverterVersion 43 and extras schema 14
 (`UtilGoldSrcAssetConverterAPI_021`) give transmissive liquids the built-in water normal map and the scroll velocities
-of its layers (see "Water ripples").
+of its layers (see "Water ripples"). ConverterVersion 44 (`UtilGoldSrcAssetConverterAPI_022`) exports the closed glass
+of brush entities as glass volumes, with `BSPConversionOptions::bExportGlassVolumes` and the `GlassVolumeDegraded`
+diagnostic (see "Glass volumes").
 
 ### Water of brush entities
 
@@ -497,7 +499,7 @@ and at most 255. Its drawn faces whose texture is on the list take a material of
 `_glass` appended to its name:
 
 - `KHR_materials_transmission` 1 and `KHR_materials_ior` 1.5, roughness 0 and metallic 0: smooth thin glass, which
-  RTXPT takes as delta transmission. No `KHR_materials_volume`: glass absorbs nothing.
+  RTXPT takes as delta transmission. Closed glass is a volume besides (see "Glass volumes").
 - The base color, which tints the light transmission lets through, is white blended toward the texture's average
   linear color by amount / 255, as GoldSrc blends a `kRenderTransTexture` entity over what lies behind it, then
   square-rooted: light crossing a closed glass brush passes two of its faces. The material shows no texture; its
@@ -524,6 +526,40 @@ The check samples points: a face over an opening in the solid smaller than the f
 standing within the probe distance of a wall it does not touch, still counts as lying against solid world and moves.
 The move is too small to see, so that costs nothing visible. A list texture starting with `{`, masked with holes that
 alpha testing cuts out, is never glass: blended glass would lose the holes.
+
+### Glass volumes
+
+Thin glass is an infinitely thin sheet to glTF: light passes it without bending, on a closed brush too. Since
+ConverterVersion 44 (HLND2T/HLND2T-DiligentGraphics#2624) glass that closes a solid piece takes `KHR_materials_volume`,
+so that a path tracer bends the light at both its faces. `BSPConversionOptions::bExportGlassVolumes` false (the CLI's
+`--no-glass-volumes`) keeps all glass thin; the option is part of the cache key.
+
+The faces of one glass material of a model are a volume when, after the move off the solid world:
+
+- every edge is shared by exactly two of their triangles, which run along it in opposite directions. The compile tools
+  leave T junctions where they split a face or where faces of different sizes meet; a triangle with vertices of others on
+  its edge (within 0.01 units) is split there first, its face record covering the parts;
+- the splits leave no triangle flat or turned over;
+- the faces face out of the glass, which is not flat;
+- the boxes of its pieces, faces joined by edges, are at least 0.125 units apart;
+- no other entity shows glass closer than 0.125 units, by the boxes of the glass as the entities rest, or for a rotated
+  entity the cube around its origin that holds the glass however it turns. Where two pieces touch, a ray meets two
+  faces at one distance and may miss one of them, and with it that it left or entered the glass.
+
+Other glass stays thin, unchanged, and is a `GlassVolumeDegraded` Info diagnostic with the reason: a sheet, a brush with
+faces of another texture or without one (such as `NULL`), or panes side by side. Entities that touch glass only once they
+move are not found.
+
+The volume's material is that of thin glass, `_volume` appended to its name, except that:
+
+- its `KHR_materials_volume` has the `thicknessFactor` of the glass in GoldSrc units, as the mesh: the least width of its
+  pieces along the normals of their faces, rounded to 1/64 unit. It has no attenuation, whose default absorbs nothing;
+- its base color is the tint of both faces together, not its square root: RTXPT and Cycles take the square root at each
+  face of a volume themselves. A renderer that tints at each face by the base color, as for thin glass, takes the square
+  root first.
+
+Panes of the same texture, amount and thickness share the material. The thin material stays in the asset unused when all
+its faces went to volumes. de_piranesi's three panes are volumes 3.875 units thick.
 
 ### Adjacent LTC area light descriptors
 

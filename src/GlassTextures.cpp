@@ -99,17 +99,27 @@ std::string MakeGlassKey(bool bExportGlass, const std::set<std::string>& names)
     return bExportGlass ? MakeGlassTexturesKey(names) : NoGlassKey;
 }
 
-std::array<double, RGBChannels> MakeGlassTint(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount)
+std::array<double, RGBChannels> MakeGlassTransmittance(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount)
 {
-    std::array<double, RGBChannels> tint{1.0, 1.0, 1.0};
+    std::array<double, RGBChannels> transmittance{1.0, 1.0, 1.0};
 
     if (pAverage)
     {
         const double blend = static_cast<double>(std::min(amount, MaxRenderAmount)) / MaxRenderAmount;
 
-        for (std::size_t channel = 0; channel < tint.size(); ++channel)
-            tint[channel] = std::pow(1.0 - blend + blend * (*pAverage)[channel], 1.0 / s_GlassFacesCrossed);
+        for (std::size_t channel = 0; channel < transmittance.size(); ++channel)
+            transmittance[channel] = 1.0 - blend + blend * (*pAverage)[channel];
     }
+
+    return transmittance;
+}
+
+std::array<double, RGBChannels> MakeGlassTint(const std::array<double, RGBChannels>* pAverage, std::uint32_t amount)
+{
+    auto tint = MakeGlassTransmittance(pAverage, amount);
+
+    for (auto& channel : tint)
+        channel = std::pow(channel, 1.0 / s_GlassFacesCrossed);
 
     return tint;
 }

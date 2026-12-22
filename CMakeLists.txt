@@ -129,6 +129,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPEntityLumpParser.cpp
   src/BSPFileReader.cpp
   src/BSPGlass.cpp
+  src/BSPGlassVolume.cpp
   src/BSPGeometryConverter.cpp
   src/BSPLightEnclosureConverter.cpp
   src/BSPLightEnclosures.cpp
