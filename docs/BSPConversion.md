@@ -228,7 +228,9 @@ yaw of `func_breakable` and breakable `func_pushable` (see "Entity transforms").
 (`UtilGoldSrcAssetConverterAPI_021`) give transmissive liquids the built-in water normal map and the scroll velocities
 of its layers (see "Water ripples"). ConverterVersion 44 (`UtilGoldSrcAssetConverterAPI_022`) exports the closed glass
 of brush entities as glass volumes, with `BSPConversionOptions::bExportGlassVolumes` and the `GlassVolumeDegraded`
-diagnostic (see "Glass volumes").
+diagnostic (see "Glass volumes"). ConverterVersion 45 reads the keys of the entvars fields whatever their case
+(`model`, `origin`, `angles`, `targetname`, `globalname`, `spawnflags`, `effects`, `frame` and the render keys), as the
+game's `EntvarsKeyvalue` does; `classname`, `angle` and the keys of the lights still compare with case.
 
 ### Water of brush entities
 
