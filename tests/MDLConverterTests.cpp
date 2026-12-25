@@ -1293,6 +1293,30 @@ static void TestTextureModel()
 }
 
 //Diagnostics of what is converted without being exact.
+//An outline shell, the second mesh of a model with one submodel, leaves only its record.
+static void TestOutlineShells()
+{
+    constexpr float BodyExtent  = 10;
+    constexpr float ShellExtent = 10.1f;
+
+    TestMDLGeometry geometry;
+    geometry.bodyParts    = {{{{TestMDLCube(BodyExtent, false), 0}, {TestMDLCube(ShellExtent, true), 1}, {TestMDLCube(BodyExtent / 2, false), 0}}}};
+    geometry.textures     = {{"body.bmp", 0, false}, {"outline.bmp", 0, true}};
+    geometry.skinFamilies = {{0, 1}};
+
+    const auto  file     = MakeTestMDLGeometry(geometry);
+    const auto  package  = ReadPackage(ConvertModel(file), "mdl_outline_shell.glb");
+    const auto& gltf     = package.document.gltf;
+    const auto& submodel = package.Goldsrc()["bodyParts"][0]["submodels"][0];
+    const auto& records  = submodel["primitives"];
+
+    Require(records.size() == 3 && gltf["meshes"][submodel["mesh"].get<int>()]["primitives"].size() == 2, "a shell has no primitive");
+    Require(records[1]["primitive"] == -1 && records[1]["outlineShell"] == true && records[1]["skinRef"] == 1, "a shell keeps its record");
+    Require(records[2]["primitive"] == 1 && !records[0].contains("outlineShell") && !records[2].contains("outlineShell"), "the other meshes keep their primitives");
+    Require(gltf["materials"].size() == 2, "the material of a shell is kept");
+    Require(MatchesSourceModel(package.document, ReadSourceModel(file)), "the package matches the source model without its shell");
+}
+
 static void TestDiagnostics()
 {
     //A mesh whose skin reference names no texture: kept, without material, and reported.
@@ -2893,6 +2917,7 @@ int main(int argc, char** argv)
     TestMaterialImageEdges();
     TestTextureModel();
     TestDiagnostics();
+    TestOutlineShells();
     TestInvalidRequests();
     TestEmptySkinTable();
     TestDeterminism();

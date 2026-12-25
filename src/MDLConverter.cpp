@@ -1374,7 +1374,8 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
             std::size_t first = 0;
             for (auto& primitive : primitives)
             {
-                const auto count  = model.meshes[submodel.firstMesh + primitive.sourceMesh].indexCount;
+                const auto& mesh  = model.meshes[submodel.firstMesh + primitive.sourceMesh];
+                const auto  count = mesh.indexCount;
                 primitive.indices = MakeGLTFPrimitiveIndices(frames, first, count);
                 first += count;
 
@@ -1382,6 +1383,9 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
                 record["sourceMesh"] = primitive.sourceMesh;
                 record["skinRef"]    = primitive.skinRef;
                 record["primitive"]  = -1;
+
+                if (mesh.bOutlineShell)
+                    record["outlineShell"] = true;
 
                 if (!primitive.indices.empty())
                 {

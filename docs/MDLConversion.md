@@ -55,6 +55,9 @@ glass (see "Glass"). The request adds the list (`MDLConversionRequestView::szGla
 "DDS images"). The extras and manifest schemas stay 3 and 1: `ddsImage` and `externalImages` are new fields. A reader
 must accept images with a `uri`, which only the DDS images have.
 
+`StudioConverterVersion` 11 leaves out outline shells (see "Outline shells"). The extras schema stays 3: `outlineShell`
+is a new field.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -145,6 +148,23 @@ for any pose.
 - **Normal bones.** Rigid skinning moves a normal with its position's bone. Normals of points whose normal bone differs
   from their position bone move with the wrong bone in a generic glTF viewer; `_GOLDSRC_BONES` lets a GoldSrc-aware
   renderer use the right one.
+
+### Outline shells
+
+Some models draw their own outline with a copy of a mesh, pushed out and turned inside out: back face culling hides its
+near side, and its far side shows around the mesh. A path tracer cannot draw such a shell: light rays from the mesh hit
+the front of its faces, and the mesh stays black. A renderer that draws outlines itself would draw two.
+
+`GoldSrcRender::BuildMDLModel` recognizes them and leaves out their triangles. A shell
+
+- draws a texture of a single color in every skin family, without `MDLTextureAlpha`, `MDLTextureAdditive` or
+  `MDLTextureMasked` in its file;
+- encloses a negative volume in the bind pose: its faces point inwards;
+- lies outside of other meshes that face the opposite way, within 2% of the diagonal of the model's bounds, with at
+  least 95% of its area. This tells it from the inside of a sky, a cabin or a mouth.
+
+The mesh keeps its record, with `primitive` -1 and `outlineShell` true, so the other meshes keep their indices. The
+material of its texture is still exported.
 
 ## Materials
 
