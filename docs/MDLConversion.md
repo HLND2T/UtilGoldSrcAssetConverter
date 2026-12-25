@@ -58,6 +58,9 @@ must accept images with a `uri`, which only the DDS images have.
 `StudioConverterVersion` 11 leaves out outline shells (see "Outline shells"). The extras schema stays 3: `outlineShell`
 is a new field. Packages made by an earlier version keep their shells: convert the models again.
 
+`StudioConverterVersion` 12 exports additive textures named after glass as clear thin glass, and leaves the glass of
+additive textures on the glass texture list untinted (see "Glass"). The schema versions stay: no field changes.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -213,14 +216,23 @@ The converter reads the glass texture list of map conversions (see "Glass" in [B
 that is not valid fails the conversion with `InvalidRequest`, even with glass off. A texture whose name, without its
 `.bmp` whatever its case, is on the list, and whose flags after the material file are not `MDLTextureMasked`, as alpha
 testing cuts out the holes of a masked texture, is glass, unless `MDLConversionOptions::bExportGlass` is false (the
-CLI's `--no-glass`). Its material, the texture's name with `_glass` appended, takes the place of the one its flags give:
+CLI's `--no-glass`).
+
+So is an additive texture (`MDLTextureAdditive`) with `glass` in its name, whatever its case, or with `Lens` or `_lens`,
+in this case, that is neither masked nor `MDLTextureFullbright`, such as `battery_glass.bmp` or `Grunt_Goggle_Lens.bmp`,
+whatever the list says (HLND2T/HLND2T-DiligentGraphics#2778). GoldSrc models draw a pane of glass that way: the texture holds the reflections,
+painted on black, and adds them to what lies behind. Renderers that let light through the glass reflect the scene in it
+instead. A fullbright additive texture glows by itself, as the light of a lamp does, and stays emissive.
+
+The glass material, the texture's name with `_glass` appended, takes the place of the one its flags give:
 
 - `KHR_materials_transmission` 1 and `KHR_materials_ior` 1.5, roughness 0 and metallic 0: smooth thin glass, which
   RTXPT takes as delta transmission.
 - The base color factor is the square root of the average linear color of its base color image, the texture's own or
   the material file's replacement: a shard is closed, so light crossing it passes two faces and takes the average color.
-  The amount an entity draws it at is left out, as the package serves every entity of the model. The material shows
-  no texture and no normal map; its extras name the base color texture (`glassTexture`), the image the tint is taken
+  The amount an entity draws it at is left out, as the package serves every entity of the model. An additive texture is
+  black where it covers nothing, so its color is no tint: its glass is clear, with a factor of 1. The material shows
+  no texture and no normal map; its extras name the base color texture (`glassTexture`), the image a tint is taken
   from: an additive texture keeps it, without the additive image derived from it for other materials.
 - The extras say `glass: true` and `occludesLights: false`: renderers leave glass out of shadow rays.
 - Flags other than `MDLTextureDoubleFace`, alpha, additive or fullbright among them, are kept in the extras only.

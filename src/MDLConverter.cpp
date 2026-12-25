@@ -953,9 +953,20 @@ static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextur
     return MakeTexturedMaterial(texture, textureMaterial, texcoordSize, name, gltf);
 }
 
+//Whether the texture textureName, drawn with flags, shows the reflections of glass: GoldSrc models paint them on a black
+//texture named after the glass and add them to what lies behind. A fullbright one glows by itself, as the light of a
+//lamp or a display does.
+static bool IsGlassReflectionTexture(std::string_view textureName, std::uint32_t flags)
+{
+    const bool bAdditive   = flags & GoldSrcRender::MDLTextureAdditive;
+    const bool bFullbright = flags & GoldSrcRender::MDLTextureFullbright;
+
+    return bAdditive && !bFullbright && IsNamedAfterGlass(textureName);
+}
+
 //Whether the texture textureName, drawn with flags, is glass: its name, without the extension s_TextureNameExtension,
-//is on glassTextures (see IsGlassTextureName), and it is not masked, as alpha testing cuts out the holes of a masked
-//texture, which glass, drawn blended, would lose.
+//is on glassTextures (see IsGlassTextureName) or it shows the reflections of glass (see IsGlassReflectionTexture), and
+//it is not masked, as alpha testing cuts out the holes of a masked texture, which glass, drawn blended, would lose.
 static bool IsStudioGlassTexture(const std::set<std::string>& glassTextures, std::string_view textureName, std::uint32_t flags)
 {
     std::string_view name = textureName;
@@ -963,15 +974,30 @@ static bool IsStudioGlassTexture(const std::set<std::string>& glassTextures, std
     if (HasExtensionIgnoringCase(name, s_TextureNameExtension))
         name.remove_suffix(s_TextureNameExtensionLength);
 
-    return !(flags & GoldSrcRender::MDLTextureMasked) && IsGlassTextureName(glassTextures, name);
+    const bool bMasked = flags & GoldSrcRender::MDLTextureMasked;
+    const bool bGlass  = IsGlassTextureName(glassTextures, name) || IsGlassReflectionTexture(name, flags);
+
+    return bGlass && !bMasked;
+}
+
+//The base color factor of the glass of a texture drawn with flags, whose base color image has texels: tinted by their
+//average color, as light crossing a closed piece of glass takes that color (see MakeGlassTint). An additive texture is
+//black where nothing covers what lies behind, so its color is no tint: its glass is clear.
+static std::array<double, RGBChannels> MakeStudioGlassTint(const std::vector<std::uint8_t>& texels, std::uint32_t flags)
+{
+    if (flags & GoldSrcRender::MDLTextureAdditive)
+        return MakeGlassTint(nullptr, MaxRenderAmount);
+
+    const auto average = AverageLinearColor(texels);
+
+    return MakeGlassTint(&average, MaxRenderAmount);
 }
 
 //A material per texture (see AddTextureMaps and MakeMaterial), drawn at texture coordinates normalized by the size of
 //its base color map. The texture's own image is embedded as PNG whatever draws it, with the flags of its file, as the
-//engine uploads it before the material file changes them. A texture on glassTextures (see IsStudioGlassTexture) is
-//glass, its material's name the texture's with GlassMaterialSuffix appended, which lets light through tinted by the
-//average color of its base color image, as light crossing a closed piece of it takes that color (see MakeGlassTint).
-static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLModel& model, const StudioMaterialFileData& materialFile, const std::set<std::string>& glassTextures, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials)
+//engine uploads it before the material file changes them. A glass texture (see IsStudioGlassTexture) becomes glass, its
+//material's name the texture's with GlassMaterialSuffix appended, unless bExportGlass is false.
+static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLModel& model, const StudioMaterialFileData& materialFile, bool bExportGlass, const std::set<std::string>& glassTextures, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials)
 {
     auto& gltf = document.GetModel();
 
@@ -1012,10 +1038,9 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
 
         auto materialName = sources.name;
 
-        if (IsStudioGlassTexture(glassTextures, texture.name, textureMaterial.flags))
+        if (bExportGlass && IsStudioGlassTexture(glassTextures, texture.name, textureMaterial.flags))
         {
-            const auto average        = AverageLinearColor(GetBaseTexels(sources).texels);
-            textureMaterial.glassTint = MakeGlassTint(&average, MaxRenderAmount);
+            textureMaterial.glassTint = MakeStudioGlassTint(GetBaseTexels(sources).texels, textureMaterial.flags);
             materialName += GlassMaterialSuffix;
         }
 
@@ -1936,7 +1961,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     //Without glass, no texture is on the list.
 
     StudioMaterials materials;
-    AddMaterials(asset, model, materialFile, sources.glassTextures, document, diagnostics, materials);
+    AddMaterials(asset, model, materialFile, request.options.bExportGlass, sources.glassTextures, document, diagnostics, materials);
 
     StudioGeometryCounts counts;
     auto                 meshes = AddMeshes(model, skeleton, materials, document, diagnostics, statistics, counts);
