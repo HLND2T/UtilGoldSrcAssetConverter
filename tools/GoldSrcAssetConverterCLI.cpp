@@ -33,7 +33,8 @@
 //c1a0/c1a0.shadow.report.json, and c1a0.manifest.json.
 //
 //An input with the .mdl extension is a studio model. Its game path names its outputs: models/scientist.mdl gives
-//models/scientist/scientist.glb and models/scientist.manifest.json in the output directory. With -basedir the input is
+//models/scientist/scientist.glb, models/scientist/textures/ for the DDS images its material file names, and
+//models/scientist.manifest.json in the output directory. With -basedir the input is
 //that game path; otherwise it is a local file whose game path starts at its last "models" directory, or is given with
 //--source-model. A model without textures takes them from <model>T.mdl beside it, as the engine does, and its material
 //file <model>_external.txt beside it is converted with the images it names, read through the game's search paths, or
@@ -49,13 +50,8 @@
 //Every file is written beside its final path, then renamed over it, so a reader never sees a partly written file; the
 //manifest, written last, is replaced only once the asset it names is in place.
 #include "IUtilGoldSrcAssetConverter.h"
+#include "ImageDecoder.h"
 #include "filesystem.h"
-
-//Sky images are TGA or BMP files, as the engine reads them.
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_TGA
-#define STBI_ONLY_BMP
-#include "stb_image.h"
 
 #include <algorithm>
 #include <cctype>
@@ -91,9 +87,6 @@ static const char s_FileSystemModuleName[] = "filesystem_stdio.so";
 //The game the engine always mounts after the one it runs (its default game directory).
 static const char s_DefaultGame[] = "valve";
 
-//Channels of the RGBA8 images given to the converter.
-constexpr int s_RGBAChannels = 4;
-
 //BSP30 header: the version, then a table of lumps, each an offset and a length. Blue Shift swaps the entity lump with the
 //plane lump.
 constexpr std::size_t   s_BSPLumpTableOffset    = 4;
@@ -113,6 +106,7 @@ static const char     s_TextureModelSuffix[]     = "T";
 static const char     s_MaterialFileSuffix[]     = "_external.txt";
 static const char     s_ModelDirectory[]         = "models";
 static const char     s_TemporaryFileExtension[] = ".tmp";
+static const char     s_ManifestFileExtension[]  = ".json";
 static const char     s_WADExtension[]           = ".wad";
 
 //The files of a conversion the shadow proxy rules decide on (docs/ShadowProxy.md, "Files"): the proxy and its report in
@@ -857,24 +851,17 @@ private:
             {
                 std::vector<std::uint8_t> file;
 
-                if (!ReadGameFile(m_pFileSystem, std::string("gfx/env/") + szName + "." + szExtension, file) || file.empty() || file.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                if (!ReadGameFile(m_pFileSystem, std::string("gfx/env/") + szName + "." + szExtension, file) || file.empty())
                     continue;
 
-                int  width{};
-                int  height{};
-                int  channels{};
-                auto pTexels = std::unique_ptr<stbi_uc, decltype(&stbi_image_free)>(stbi_load_from_memory(file.data(), static_cast<int>(file.size()), &width, &height, &channels, s_RGBAChannels), &stbi_image_free);
-
-                if (!pTexels)
+                if (!DecodeImage(file.data(), file.size(), m_Image))
                     continue;
-
-                m_Texels.assign(pTexels.get(), pTexels.get() + static_cast<std::size_t>(width) * height * s_RGBAChannels);
 
                 texture.format    = ResolvedTextureFormat::RGBA8;
-                texture.width     = static_cast<std::uint32_t>(width);
-                texture.height    = static_cast<std::uint32_t>(height);
-                texture.pData     = m_Texels.data();
-                texture.dataBytes = m_Texels.size();
+                texture.width     = m_Image.width;
+                texture.height    = m_Image.height;
+                texture.pData     = m_Image.texels.data();
+                texture.dataBytes = m_Image.texels.size();
 
                 return true;
             }
@@ -889,7 +876,7 @@ private:
     IUtilGoldSrcAssetConverter*                   m_pConverter{};
     const std::vector<std::vector<std::uint8_t>>& m_Wads;
     IFileSystem*                                  m_pFileSystem{};
-    std::vector<std::uint8_t>                     m_Texels;
+    DecodedImage                                  m_Image;
 };
 
 //Check each directory before creating anything below it. Do not publish two spellings of the same game path,
@@ -934,57 +921,86 @@ static bool PrepareStudioPath(const std::filesystem::path& directory, const std:
     return false;
 }
 
-//Keep the previous GLB until the manifest has been replaced. On a failed restore leave the backup in place.
+//Keep the previous files of a package, the GLB and its external images, until the manifest has been replaced. On a
+//failed restore leave the backup in place.
 class CStudioPublication
 {
 public:
-    bool PrepareAsset(const std::filesystem::path& path)
+    //Called before the file at path is written. The manifest, which is replaced last and at once, needs no backup.
+    bool PrepareFile(const std::filesystem::path& path)
     {
-        m_Asset  = path;
-        m_Backup = path;
-        m_Backup += ".bak";
-        if (std::filesystem::exists(std::filesystem::symlink_status(m_Backup)))
-            return false;
-        if (!std::filesystem::exists(path))
+        if (IsManifest(path))
             return true;
-        m_bBackup = std::filesystem::copy_file(path, m_Backup);
-        return m_bBackup;
+
+        PublishedFile file;
+        file.path   = path;
+        file.backup = path;
+        file.backup += ".bak";
+        if (std::filesystem::exists(std::filesystem::symlink_status(file.backup)))
+            return false;
+
+        file.bBackup = std::filesystem::exists(path);
+        if (file.bBackup && !std::filesystem::copy_file(path, file.backup))
+            return false;
+
+        m_Files.push_back(std::move(file));
+        return true;
     }
 
-    void FilePublished()
+    void FilePublished(const std::filesystem::path& path)
     {
-        if (m_bAssetWritten)
+        if (IsManifest(path))
             m_bManifestWritten = true;
         else
-            m_bAssetWritten = true;
+            m_Files.back().bWritten = true;
     }
 
     ~CStudioPublication()
     {
-        std::error_code error;
-        if (m_bAssetWritten && !m_bManifestWritten)
+        for (const auto& file : m_Files)
         {
-            if (m_bBackup)
-                std::filesystem::rename(m_Backup, m_Asset, error);
-            else
-                std::filesystem::remove(m_Asset, error);
-            if (error)
-                std::cerr << "could not restore the previous studio package, error " << error.value() << '\n';
-        }
-        else if (m_bBackup)
-        {
-            std::filesystem::remove(m_Backup, error);
-            if (error)
-                std::cerr << "could not remove studio backup, error " << error.value() << '\n';
+            if (file.bWritten && !m_bManifestWritten)
+                Restore(file);
+            else if (file.bBackup)
+                RemoveBackup(file);
         }
     }
 
 private:
-    std::filesystem::path m_Asset;
-    std::filesystem::path m_Backup;
-    bool                  m_bBackup{};
-    bool                  m_bAssetWritten{};
-    bool                  m_bManifestWritten{};
+    struct PublishedFile
+    {
+        std::filesystem::path path;
+        std::filesystem::path backup;
+        bool                  bBackup{};
+        bool                  bWritten{};
+    };
+
+    static bool IsManifest(const std::filesystem::path& path)
+    {
+        return path.extension() == s_ManifestFileExtension;
+    }
+
+    static void Restore(const PublishedFile& file)
+    {
+        std::error_code error;
+        if (file.bBackup)
+            std::filesystem::rename(file.backup, file.path, error);
+        else
+            std::filesystem::remove(file.path, error);
+        if (error)
+            std::cerr << "could not restore the previous studio package, error " << error.value() << '\n';
+    }
+
+    static void RemoveBackup(const PublishedFile& file)
+    {
+        std::error_code error;
+        std::filesystem::remove(file.backup, error);
+        if (error)
+            std::cerr << "could not remove studio backup, error " << error.value() << '\n';
+    }
+
+    std::vector<PublishedFile> m_Files;
+    bool                       m_bManifestWritten{};
 };
 
 //Writes every file under the output directory, beside its path and then renamed over it, and remembers the asset's path, the first file written, and the
@@ -1009,7 +1025,7 @@ public:
             {
                 if (!PrepareStudioPath(m_Directory, relative))
                     return false;
-                if (m_AssetPath.empty() && !m_pStudio->PrepareAsset(path))
+                if (!m_pStudio->PrepareFile(path))
                     return false;
             }
             else
@@ -1039,7 +1055,7 @@ public:
             }
 
             if (m_pStudio)
-                m_pStudio->FilePublished();
+                m_pStudio->FilePublished(path);
 
             return true;
         }

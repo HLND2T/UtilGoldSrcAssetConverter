@@ -12,9 +12,9 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
   glTF-Validator and DiligentTools loader tests; `tests/GLBTestReader.h` reads back the GLBs the tests write.
 - `thirdparty/ValveSDK`: the Valve SDK interface files, under their original terms. Keep them identical to the
   HLND2T-DiligentGraphics copies.
-- No submodules. GoldSrcRenderCore, tinygltf, stb and nlohmann/json come from source trees given in
-  `GSRENDERCORE_SOURCE_PATH`, `TINYGLTF_SOURCE_PATH`, `STB_SOURCE_PATH` and `NLOHMANN_JSON_SOURCE_PATH` (or a parent
-  project's `GoldSrcRenderCore` target and `NLOHMANN_JSON_INCLUDE_DIRS`), else CMake fetches the versions pinned in
+- No submodules. GoldSrcRenderCore, tinygltf, FreeImage and nlohmann/json come from source trees given in
+  `GSRENDERCORE_SOURCE_PATH`, `TINYGLTF_SOURCE_PATH`, `FREEIMAGE_SOURCE_PATH` and `NLOHMANN_JSON_SOURCE_PATH` (or a
+  parent project's `GoldSrcRenderCore` and `FreeImage::FreeImage` targets and `NLOHMANN_JSON_INCLUDE_DIRS`), else CMake fetches the versions pinned in
   `CMakeLists.txt`. Core changes are merged in its own repository first, then `UTILGOLDSRCASSETCONVERTER_CORE_COMMIT`
   is updated here.
 
@@ -28,7 +28,8 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
   cache keys; a change of `extras.goldsrc` raises `ExtrasSchemaVersion` and updates the schema document. Studio output
   has its own `StudioConverterVersion`, `StudioExtrasSchemaVersion` and `StudioManifestSchemaVersion`: a change of one
   kind of output leaves the other's versions and cache keys alone.
-- tinygltf and stb stay pinned to the DiligentTools versions; updating them changes output bytes.
+- tinygltf stays pinned to the DiligentTools version and FreeImage to the one HLND2T-DiligentGraphics ships; updating
+  them changes output bytes.
 
 ## Code style
 

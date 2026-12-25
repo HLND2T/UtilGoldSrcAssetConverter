@@ -999,7 +999,7 @@ skipped), and a missing one is reported and skipped. Textures are searched in th
 
 ## Building and testing
 
-The project builds standalone: CMake fetches GoldSrcRenderCore, tinygltf, stb and nlohmann/json at pinned versions
+The project builds standalone: CMake fetches GoldSrcRenderCore, tinygltf, FreeImage and nlohmann/json at pinned versions
 unless their source trees are given, and the Valve SDK interface files are in `thirdparty/ValveSDK` (see the README). A
 parent build may instead add it with `add_subdirectory` and pass its own dependency locations and GoldSrcRenderCore
 target; HLND2T-DiligentGraphics does so and installs the DLL and the tool next to the game executable. `UTILGOLDSRCASSETCONVERTER_BUILD_CLI=OFF` leaves the tool out. The converter itself is

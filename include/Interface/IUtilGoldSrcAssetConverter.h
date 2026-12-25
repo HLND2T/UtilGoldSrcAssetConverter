@@ -361,8 +361,8 @@ public:
 //<resource>/<resource>.sh9/area-lights.json, the shadow proxy <resource>/<resource>.shadow.glb and its report
 //<resource>/<resource>.shadow.report.json when it is exported, and last the render manifest <resource>.manifest.json,
 //which names the others relative to the root. Assets written to one root need distinct resource names. A studio model, whose source
-//model path <directory>/<name>.mdl places it: the render asset <directory>/<name>/<name>.glb, then the package's
-//manifest <directory>/<name>.manifest.json (docs/MDLConversion.md). szRelativePath and pData are borrowed for the call.
+//model path <directory>/<name>.mdl places it: the render asset <directory>/<name>/<name>.glb, then its DDS images
+//under <directory>/<name>/textures/, and last the package's manifest <directory>/<name>.manifest.json (docs/MDLConversion.md). szRelativePath and pData are borrowed for the call.
 class IConversionOutputSink : public IBaseInterface
 {
 public:

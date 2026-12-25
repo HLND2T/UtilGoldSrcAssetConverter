@@ -8,15 +8,12 @@
 #include "BSPWaterTreeSplitter.h"
 #include "ConversionCommon.h"
 #include "PNGEncoder.h"
+#include "PNGTestReader.h"
 #include "ShadowProxy.h"
 #include "GLBTestReader.h"
 #include "TinyGLTF.h"
 
 #include <nlohmann/json.hpp>
-
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
 
 #include <algorithm>
 #include <cmath>
@@ -433,8 +430,7 @@ static void RequireValidDocument(const Document& document)
         std::size_t bytes{};
         const auto* pPNG = ViewBytes(document, image["bufferView"].get<int>(), bytes);
 
-        int width{}, height{}, channels{};
-        Require(image["mimeType"] == "image/png" && stbi_info_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels), "embedded images are PNG files");
+        Require(image["mimeType"] == "image/png" && ReadPNGChannels(pPNG, bytes), "embedded images are PNG files");
     }
 }
 
@@ -1289,14 +1285,11 @@ static void TestLightmaps()
         std::size_t bytes{};
         const auto* pPNG = ViewBytes(document, image["bufferView"].get<int>(), bytes);
 
-        int  width{}, height{}, channels{};
-        auto pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, 3);
-        Require(pTexels && static_cast<std::uint32_t>(width) == lightmaps["atlasSize"][0].get<std::uint32_t>(), "lightmap atlases decode");
+        const auto png = DecodeTestPNG(pPNG, bytes, s_PNGRGBChannels);
+        Require(!png.texels.empty() && static_cast<std::uint32_t>(png.width) == lightmaps["atlasSize"][0].get<std::uint32_t>(), "lightmap atlases decode");
 
-        const auto* pTexel = pTexels + (pixelY * width + pixelX) * 3;
+        const auto* pTexel = png.texels.data() + (pixelY * png.width + pixelX) * s_PNGRGBChannels;
         Require(pTexel[0] == expected[layer][0] && pTexel[1] == expected[layer][1] && pTexel[2] == expected[layer][2], "each layer keeps the face's samples at its placement");
-
-        stbi_image_free(pTexels);
     }
 
     //Lightmap coordinates of the face's vertices fall inside its rectangle of the atlas.
@@ -2588,21 +2581,20 @@ static void TestSpecialSurfaces()
     std::size_t bytes{};
     const auto* pPNG = ViewBytes(document, image["bufferView"].get<int>(), bytes);
 
-    int  width{}, height{}, channels{};
-    auto pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, 4);
-    Require(pTexels && width == static_cast<int>(TestBSPFloorWidth) && height == static_cast<int>(TestBSPFloorHeight), "the embedded floor decodes");
+    auto png = DecodeTestPNG(pPNG, bytes);
+    Require(png.width == static_cast<int>(TestBSPFloorWidth) && png.height == static_cast<int>(TestBSPFloorHeight), "the embedded floor decodes");
 
     constexpr std::uint32_t s_SampleTexel = 77;
     const auto              color         = ConverterTestPaletteColor(ConverterTestTexel(s_SampleTexel));
+    const auto*             pTexels       = png.texels.data();
     Require(pTexels[s_SampleTexel * 4] == color[0] && pTexels[s_SampleTexel * 4 + 1] == color[1] && pTexels[s_SampleTexel * 4 + 2] == color[2] && pTexels[s_SampleTexel * 4 + 3] == 255, "palette colors");
-    stbi_image_free(pTexels);
 
     //The grate's index 255 is transparent black.
     const auto& grateTexture = document.gltf["textures"][grate["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>()];
     pPNG                     = ViewBytes(document, document.gltf["images"][grateTexture["source"].get<int>()]["bufferView"].get<int>(), bytes);
-    pTexels                  = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, 4);
-    Require(pTexels && pTexels[ConverterTestTransparent * 4 + 3] == 0 && pTexels[ConverterTestTransparent * 4] == 0 && pTexels[4 + 3] == 255, "index 255 of '{' textures is transparent");
-    stbi_image_free(pTexels);
+    png                      = DecodeTestPNG(pPNG, bytes);
+    pTexels                  = png.texels.data();
+    Require(!png.texels.empty() && pTexels[ConverterTestTransparent * 4 + 3] == 0 && pTexels[ConverterTestTransparent * 4] == 0 && pTexels[4 + 3] == 255, "index 255 of '{' textures is transparent");
 
     //Each image is shared: the floor, used by models 0 and 2, is resolved once.
     Require(std::count(run.requested.begin(), run.requested.end(), "floor") == 1, "every texture is resolved once");
@@ -4753,15 +4745,13 @@ static void TestWaterRipples()
     std::size_t bytes{};
     const auto* pPNG = ViewBytes(document, document.gltf["images"][texture["source"].get<int>()]["bufferView"].get<int>(), bytes);
 
-    int  width{}, height{}, channels{};
-    auto pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, s_RGBChannels);
-    Require(pTexels && width > 0 && height > 0, "the water normal map decodes");
+    const auto png = DecodeTestPNG(pPNG, bytes, s_RGBChannels);
+    Require(!png.texels.empty(), "the water normal map decodes");
 
-    const auto texelCount = static_cast<std::size_t>(width) * height;
+    const auto texelCount = png.texels.size() / s_RGBChannels;
     double     sumZ{};
     for (std::size_t i = 0; i < texelCount; ++i)
-        sumZ += pTexels[i * s_RGBChannels + 2] / s_ByteMax * 2 - 1;
-    stbi_image_free(pTexels);
+        sumZ += png.texels[i * s_RGBChannels + 2] / s_ByteMax * 2 - 1;
     Require(sumZ / texelCount > s_MinAverageNormZ, "the water normal map is a tangent space normal map");
 
     const auto& velocities = water["extras"]["goldsrc"]["waterRipple"]["scrollVelocities"];
@@ -4848,12 +4838,10 @@ static void TestWaterNormalMapOverride()
     std::size_t bytes{};
     const auto* pPNG = ViewBytes(document, image["bufferView"].get<int>(), bytes);
 
-    int  width{}, height{}, channels{};
-    auto pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &channels, s_RGBChannels);
-    Require(pTexels && width == static_cast<int>(s_MapSize) && height == static_cast<int>(s_MapSize) && channels == static_cast<int>(s_RGBChannels) &&
-                std::equal(std::begin(s_Texels), std::end(s_Texels), pTexels),
+    const auto decoded = DecodeTestPNG(pPNG, bytes, s_RGBChannels);
+    Require(decoded.width == static_cast<int>(s_MapSize) && decoded.height == static_cast<int>(s_MapSize) && decoded.storedChannels == static_cast<int>(s_RGBChannels) &&
+                std::equal(std::begin(s_Texels), std::end(s_Texels), decoded.texels.begin()),
             "the asset holds the request's map as an RGB PNG of its texels");
-    stbi_image_free(pTexels);
     Require(customRun.result.textureHash != builtInRun.result.textureHash && customRun.result.cacheKey != builtInRun.result.cacheKey, "the request's map changes the texture hash and the cache key");
 
     //The size is checked before the bytes are read.

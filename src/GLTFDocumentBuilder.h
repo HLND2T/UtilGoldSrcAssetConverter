@@ -28,8 +28,8 @@ struct OutputFile
 class CGLTFDocumentBuilder
 {
 public:
-    //Images are stored in the buffer when bEmbedImages, otherwise as external files whose paths start with
-    //externalImageDirectory.
+    //PNG images are stored in the buffer when bEmbedImages, otherwise as external files. The paths of external files
+    //start with externalImageDirectory.
     CGLTFDocumentBuilder(bool bEmbedImages, const std::string& externalImageDirectory);
 
     tinygltf::Model& GetModel()
@@ -54,8 +54,16 @@ public:
     //A PNG image, embedded or external.
     int AddPNGImage(const std::string& name, std::vector<std::uint8_t>&& png);
 
+    //A DDS image, always external: GLB viewers without the extension that names it (see SetTextureDDS) need not read it.
+    //Its file is named after its index alone: packages are cached in deep directories, where the names of studio
+    //textures could pass the length Windows allows a path.
+    int AddDDSImage(const std::string& name, std::vector<std::uint8_t>&& dds);
+
     int AddSampler(int magFilter, int minFilter, int wrapS, int wrapT);
     int AddTexture(int image, int sampler, const std::string& name);
+
+    //Gives texture the DDS image ddsImage (MSFT_texture_dds), which loaders with the extension use instead of its own.
+    void SetTextureDDS(int texture, int ddsImage);
 
     std::uint64_t GetBufferBytes() const
     {
@@ -71,6 +79,9 @@ public:
     bool Write(OutputFormat format, std::vector<std::uint8_t>& file, std::string& error);
 
 private:
+    //Adds image as an external file of bytes, named after its index followed by fileName.
+    int AddExternalImage(tinygltf::Image&& image, const std::string& fileName, std::vector<std::uint8_t>&& bytes);
+
     tinygltf::Model           m_Model;
     std::vector<std::uint8_t> m_Buffer;
     std::vector<OutputFile>   m_ExternalFiles;

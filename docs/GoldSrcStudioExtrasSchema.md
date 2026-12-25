@@ -46,6 +46,7 @@ General rules:
 | `converterVersion` | integer | `StudioConverterVersion` |
 | `studioExtrasSchemaVersion` | integer | `StudioExtrasSchemaVersion` of the render asset |
 | `renderAssetSHA256` | string | SHA-256 of the render asset's bytes |
+| `externalImages` | object[] | the DDS images beside the render asset (see "DDS images" in [MDLConversion.md](MDLConversion.md)): `path`, relative to the manifest's directory, and `sha256`; `[]` without any, absent before `converterVersion` 10 |
 | `cacheKey` | string | the summary's `szCacheKey` |
 
 Hashes are lowercase hex. A reader of the package checks, before using the render asset:
@@ -209,7 +210,7 @@ has no defined result in GoldSrc; a reader keeps it black.
 | `texcoordScale` | number[2] | present on the copy of a texture's material that a skin family draws at scaled texture coordinates (see "Skin variants"): the scale of s and t of its base color, also its `KHR_texture_transform` |
 | `texcoordOffset` | number[2] | present when the base color samples a column of a `Packed_` texture other than the first: `column / count` and 0, added to the scaled coordinates, also its `KHR_texture_transform` |
 | `baseSpecular` | number[2] | the material file's `base_specular`, when it sets one |
-| `parallaxMap`, `specularMap` | object | the material's parallax and specular maps, which glTF has no slot for: `image`, `texcoordScale`, the scale of `TEXCOORD_0` that samples it, and `texcoordOffset`, added after the scale, the offset of its column of a `Packed_` texture, `[0, 0]` otherwise |
+| `parallaxMap`, `specularMap` | object | the material's parallax and specular maps, which glTF has no slot for: `image`, `texcoordScale`, the scale of `TEXCOORD_0` that samples it, and `texcoordOffset`, added after the scale, the offset of its column of a `Packed_` texture, `[0, 0]` otherwise, and `ddsImage`, the external DDS image of the same texels, absent without one |
 | `glass` | boolean | present and `true` on the material of a glass texture (see "Glass" in [MDLConversion.md](MDLConversion.md)): thin glass, `KHR_materials_transmission` and `KHR_materials_ior`, without maps |
 | `glassTexture` | integer | present on a glass material: the glTF texture of the texture's base color map, which the material does not sample |
 | `occludesLights` | boolean | present and `false` on a glass material: renderers leave it out of shadow rays |

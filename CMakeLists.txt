@@ -30,15 +30,16 @@ option(UTILGOLDSRCASSETCONVERTER_BUILD_CLI "Build the GoldSrcAssetConverterCLI c
 option(UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS "Run the Khronos glTF-Validator (node + npm package gltf-validator) on the test outputs" OFF)
 
 # Dependencies. A parent project may pass its own source trees, also read from the environment; an empty one is fetched
-# at the version pinned here. tinygltf and stb are pinned to the versions DiligentTools ships, so that every build
-# writes the same bytes. GoldSrcRenderCore comes from the parent project's target first. The Valve SDK interface files
+# at the version pinned here. tinygltf is pinned to the version DiligentTools ships, so that every build writes the same
+# bytes. FreeImage is the fork HLND2T-DiligentGraphics ships, which reads BC6H and BC7 DDS files. GoldSrcRenderCore and
+# FreeImage come from the parent project's targets first. The Valve SDK interface files
 # are part of this repository (thirdparty/ValveSDK).
 set(GSRENDERCORE_SOURCE_PATH "$ENV{GSRENDERCORE_SOURCE_PATH}" CACHE PATH
   "GoldSrcRenderCore source tree; empty fetches the pinned commit")
 set(TINYGLTF_SOURCE_PATH "$ENV{TINYGLTF_SOURCE_PATH}" CACHE PATH
   "Directory of tiny_gltf.h; empty fetches the pinned commit")
-set(STB_SOURCE_PATH "$ENV{STB_SOURCE_PATH}" CACHE PATH
-  "Directory of stb_image.h and stb_image_write.h; empty fetches the pinned commit")
+set(FREEIMAGE_SOURCE_PATH "$ENV{FREEIMAGE_SOURCE_PATH}" CACHE PATH
+  "FreeImage source tree, unused when the FreeImage::FreeImage target exists; empty fetches the pinned commit")
 set(NLOHMANN_JSON_SOURCE_PATH "$ENV{NLOHMANN_JSON_SOURCE_PATH}" CACHE PATH
   "nlohmann/json source tree, unused when NLOHMANN_JSON_INCLUDE_DIRS is set; empty fetches the pinned release")
 set(UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ValveSDK" CACHE PATH
@@ -48,8 +49,8 @@ set(UTILGOLDSRCASSETCONVERTER_CORE_REPOSITORY https://github.com/HLND2T/GoldSrcR
 set(UTILGOLDSRCASSETCONVERTER_CORE_COMMIT 5eada574570b5f1fe99574eafc7a393d14025d38)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_REPOSITORY https://github.com/syoyo/tinygltf.git)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_COMMIT 73b2d0926fbc7538d5329e728e45d475e12ef86a)
-set(UTILGOLDSRCASSETCONVERTER_STB_REPOSITORY https://github.com/DiligentGraphics/stb.git)
-set(UTILGOLDSRCASSETCONVERTER_STB_COMMIT 46fcb30365c5f35425751d275eecd8e5f8efc786)
+set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE_REPOSITORY https://github.com/hzqst/FreeImage.git)
+set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE_COMMIT 1b800089514a902a88d71584d7eedf0798af2b8a)
 set(UTILGOLDSRCASSETCONVERTER_JSON_URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 set(UTILGOLDSRCASSETCONVERTER_JSON_SHA256 42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 
@@ -65,9 +66,6 @@ function(utilgoldsrcassetconverter_fetch_source name variable)
 endfunction()
 utilgoldsrcassetconverter_fetch_source(utilgoldsrcassetconverter_tinygltf TINYGLTF_SOURCE_PATH
   GIT_REPOSITORY "${UTILGOLDSRCASSETCONVERTER_TINYGLTF_REPOSITORY}" GIT_TAG "${UTILGOLDSRCASSETCONVERTER_TINYGLTF_COMMIT}"
-  GIT_SUBMODULES "")
-utilgoldsrcassetconverter_fetch_source(utilgoldsrcassetconverter_stb STB_SOURCE_PATH
-  GIT_REPOSITORY "${UTILGOLDSRCASSETCONVERTER_STB_REPOSITORY}" GIT_TAG "${UTILGOLDSRCASSETCONVERTER_STB_COMMIT}"
   GIT_SUBMODULES "")
 # tinygltf includes nlohmann's "json.hpp" by file name.
 if(NOT NLOHMANN_JSON_INCLUDE_DIRS)
@@ -86,7 +84,6 @@ function(utilgoldsrcassetconverter_require_files variable)
 endfunction()
 utilgoldsrcassetconverter_require_files(UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR interface.h interface.cpp filesystem.h)
 utilgoldsrcassetconverter_require_files(TINYGLTF_SOURCE_PATH tiny_gltf.h)
-utilgoldsrcassetconverter_require_files(STB_SOURCE_PATH stb_image.h stb_image_write.h)
 set(json_found FALSE)
 foreach(json_dir IN LISTS NLOHMANN_JSON_INCLUDE_DIRS)
   if(EXISTS "${json_dir}/json.hpp")
@@ -114,6 +111,29 @@ if(NOT TARGET GoldSrcRenderCore)
   if(NOT TARGET GoldSrcRenderCore)
     message(FATAL_ERROR "GoldSrcRenderCore did not define the GoldSrcRenderCore target")
   endif()
+endif()
+
+# FreeImage reads and writes the images. It is a shared library, installed beside the converter: by the parent project
+# when it gives the FreeImage::FreeImage target, otherwise here.
+if(TARGET FreeImage::FreeImage)
+  set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE FreeImage::FreeImage)
+else()
+  utilgoldsrcassetconverter_fetch_source(utilgoldsrcassetconverter_freeimage FREEIMAGE_SOURCE_PATH
+    GIT_REPOSITORY "${UTILGOLDSRCASSETCONVERTER_FREEIMAGE_REPOSITORY}" GIT_TAG "${UTILGOLDSRCASSETCONVERTER_FREEIMAGE_COMMIT}"
+    GIT_SUBMODULES "")
+  utilgoldsrcassetconverter_require_files(FREEIMAGE_SOURCE_PATH CMakeLists.txt Source/FreeImage.h Source/bcdec/bcdec.h)
+  add_subdirectory("${FREEIMAGE_SOURCE_PATH}" FreeImage EXCLUDE_FROM_ALL)
+  set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE FreeImage)
+  if(WIN32)
+    install(FILES "$<TARGET_FILE:FreeImage>" DESTINATION .)
+  else()
+    install(FILES "$<TARGET_FILE:FreeImage>" DESTINATION . RENAME "$<TARGET_SONAME_FILE_NAME:FreeImage>")
+  endif()
+endif()
+
+# The modules find FreeImage beside them once installed.
+if(NOT WIN32 AND NOT CMAKE_INSTALL_RPATH)
+  set(CMAKE_INSTALL_RPATH "$ORIGIN")
 endif()
 
 # The published interface: include/Interface, the GoldSrcRenderCore asset types it uses and interface.h.
@@ -152,6 +172,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPWaterVolume.cpp
   src/BSPWaterVolumeBuilder.cpp
   src/BSPWaterVolumeConverter.cpp
+  src/CompressedDDS.cpp
   src/ConversionCommon.cpp
   src/CoordinateConverter.cpp
   src/GLTFBinaryWriter.cpp
@@ -194,8 +215,10 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/BuiltInWaterNormal.
 
 target_include_directories(UtilGoldSrcAssetConverterCore
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  PRIVATE ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(UtilGoldSrcAssetConverterCore PUBLIC UtilGoldSrcAssetConverterInterface GoldSrcRenderCore)
+  PRIVATE ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(UtilGoldSrcAssetConverterCore
+  PUBLIC UtilGoldSrcAssetConverterInterface GoldSrcRenderCore
+  PRIVATE ${UTILGOLDSRCASSETCONVERTER_FREEIMAGE})
 set_target_properties(UtilGoldSrcAssetConverterCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
   target_compile_options(UtilGoldSrcAssetConverterCore PRIVATE /bigobj /utf-8)
@@ -206,6 +229,11 @@ add_library(UtilGoldSrcAssetConverter SHARED
   "${UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR}/interface.cpp")
 target_link_libraries(UtilGoldSrcAssetConverter PRIVATE UtilGoldSrcAssetConverterCore)
 set_target_properties(UtilGoldSrcAssetConverter PROPERTIES PREFIX "" POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+  # The tool and the tests run from the build directory, where Windows looks for FreeImage.dll beside them.
+  add_custom_command(TARGET UtilGoldSrcAssetConverter POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:${UTILGOLDSRCASSETCONVERTER_FREEIMAGE}>" "$<TARGET_FILE_DIR:UtilGoldSrcAssetConverter>")
+endif()
 install(TARGETS UtilGoldSrcAssetConverter RUNTIME DESTINATION . LIBRARY DESTINATION .)
 if(MSVC)
   install(FILES "$<TARGET_PDB_FILE:UtilGoldSrcAssetConverter>" DESTINATION . OPTIONAL)
@@ -217,10 +245,11 @@ endif()
 if(UTILGOLDSRCASSETCONVERTER_BUILD_CLI)
   add_executable(GoldSrcAssetConverterCLI
     tools/GoldSrcAssetConverterCLI.cpp
+    src/ImageDecoder.cpp
     "${UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR}/interface.cpp")
   target_compile_features(GoldSrcAssetConverterCLI PRIVATE cxx_std_17)
-  target_include_directories(GoldSrcAssetConverterCLI PRIVATE "${STB_SOURCE_PATH}")
-  target_link_libraries(GoldSrcAssetConverterCLI PRIVATE UtilGoldSrcAssetConverterInterface)
+  target_include_directories(GoldSrcAssetConverterCLI PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(GoldSrcAssetConverterCLI PRIVATE UtilGoldSrcAssetConverterInterface ${UTILGOLDSRCASSETCONVERTER_FREEIMAGE})
   if(NOT WIN32)
     target_link_libraries(GoldSrcAssetConverterCLI PRIVATE ${CMAKE_DL_LIBS})
   endif()
@@ -240,7 +269,7 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   add_executable(UtilGoldSrcAssetConverterTests tests/BSPConverterTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterTests PRIVATE UtilGoldSrcAssetConverterCore GoldSrcRenderCoreTestFiles)
   target_include_directories(UtilGoldSrcAssetConverterTests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}")
   if(MSVC)
     target_compile_options(UtilGoldSrcAssetConverterTests PRIVATE /bigobj /utf-8)
   endif()
@@ -252,7 +281,7 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   add_executable(UtilGoldSrcAssetConverterMDLTests tests/MDLConverterTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterMDLTests PRIVATE UtilGoldSrcAssetConverterCore GoldSrcRenderCoreTestFiles)
   target_include_directories(UtilGoldSrcAssetConverterMDLTests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${STB_SOURCE_PATH}")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS})
   if(MSVC)
     target_compile_options(UtilGoldSrcAssetConverterMDLTests PRIVATE /bigobj /utf-8)
   endif()
@@ -280,7 +309,7 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   add_executable(UtilGoldSrcAssetConverterBSPGlassTests tests/BSPGlassTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE UtilGoldSrcAssetConverterCore)
   target_include_directories(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${STB_SOURCE_PATH}")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}")
   if(MSVC)
     target_compile_options(UtilGoldSrcAssetConverterBSPGlassTests PRIVATE /bigobj /utf-8)
   endif()

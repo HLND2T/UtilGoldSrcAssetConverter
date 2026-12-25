@@ -27,12 +27,14 @@ constexpr const char* StudioMaterialImageKeys[] = {"replacetexture", "normaltext
 static_assert(std::size(StudioMaterialImageKeys) == GoldSrcRender::StudioMaterialImageCount, "a key per image");
 
 //An image a material file names, as it loaded: the path it was read from, whether the texture naming it is mipmapped
-//(see GoldSrcRender::StudioMaterialFileImage) and its texels.
+//(see GoldSrcRender::StudioMaterialFileImage) and its texels. ddsFile is the file itself when it is a DDS file, empty
+//otherwise.
 struct StudioMaterialImageFile
 {
-    std::string  path;
-    bool         bMipmap{};
-    DecodedImage image;
+    std::string               path;
+    bool                      bMipmap{};
+    DecodedImage              image;
+    std::vector<std::uint8_t> ddsFile;
 };
 
 //What the material file sets for one texture of the texture header (see GoldSrcRender::StudioMaterialFileTexture):

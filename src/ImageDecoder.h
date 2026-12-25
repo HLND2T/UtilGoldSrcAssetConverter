@@ -19,9 +19,11 @@ struct DecodedImage
     std::vector<std::uint8_t> texels;
 };
 
-//Decodes a TGA, PNG, BMP or JPEG file, whatever its name says, as stb_image reads it. Returns false for another format,
-//a damaged or truncated file, or a size beyond GoldSrcRender::MaxTextureDimension; throws std::bad_alloc when the
-//texels cannot be allocated.
+//Decodes a TGA, PNG, BMP, JPEG or DDS file, whatever its name says, as FreeImage reads it with the flags of GoldSrc's
+//texture loader. A DDS file gives its largest mip level; its values above 1, as BC6H holds, become 1. Returns false for
+//another format, a damaged or truncated file, a size beyond GoldSrcRender::MaxTextureDimension, or when FreeImage
+//cannot allocate the texels, which it does not tell from a damaged file; throws std::bad_alloc when image cannot hold
+//them.
 bool DecodeImage(const std::uint8_t* pFile, std::size_t bytes, DecodedImage& image);
 } // namespace GoldSrcAssetConverter
 

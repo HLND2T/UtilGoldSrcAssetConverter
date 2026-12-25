@@ -9,13 +9,10 @@
 #include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMDLTestFile.h"
 #include "PNGEncoder.h"
+#include "PNGTestReader.h"
 #include "SHA256.h"
 
 #include <nlohmann/json.hpp>
-
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
 
 #include <algorithm>
 #include <cmath>
@@ -176,7 +173,7 @@ struct TestRequest
     MDLConversionOptions             options;
     const char*                      szSourceModelPath{s_TestSourceModel};
     const char*                      szGlassTextures{};
-    std::uint32_t                    acceptedFiles{s_ConvertedFileCount};
+    std::uint32_t                    acceptedFiles{std::numeric_limits<std::uint32_t>::max()};
     //The byte count given for the texture model instead of its size.
     std::optional<std::uint32_t> textureModelBytes;
 };
@@ -329,13 +326,21 @@ struct Package
 static Package ReadPackage(const MDLRun& run, const char* szOutputName)
 {
     Require(run.summary.error == ConversionError::None, "the test model converts");
-    Require(run.files.size() == s_ConvertedFileCount && run.files[0].path == s_TestRenderAsset && run.files[1].path == s_TestManifest, "the render asset, then the manifest");
+    Require(run.files.size() >= s_ConvertedFileCount && run.files.front().path == s_TestRenderAsset && run.files.back().path == s_TestManifest, "the render asset first, the manifest last");
 
-    WriteOutput(szOutputName, run.files[0].bytes);
+    WriteOutput(szOutputName, run.files.front().bytes);
+
+    //The external images, by their paths relative to the render asset.
+    const auto directory = std::string(s_TestRenderAsset).substr(0, std::string(s_TestRenderAsset).rfind('/') + 1);
+    for (std::size_t i = 1; i + 1 < run.files.size(); ++i)
+    {
+        Require(run.files[i].path.compare(0, directory.size(), directory) == 0, "external images are beside the render asset");
+        WriteOutput(run.files[i].path.substr(directory.size()).c_str(), run.files[i].bytes);
+    }
 
     Package package;
     package.document = ParseGLB(run.files[0].bytes);
-    package.manifest = json::parse(run.files[1].bytes.begin(), run.files[1].bytes.end());
+    package.manifest = json::parse(run.files.back().bytes.begin(), run.files.back().bytes.end());
 
     return package;
 }
@@ -940,14 +945,13 @@ static std::vector<std::uint8_t> DecodeImage(const Document& document, int image
     std::size_t bytes{};
     const auto* pPNG = ViewBytes(document, image["bufferView"].get<int>(), bytes);
 
-    int   storedChannels{};
-    auto* pTexels = stbi_load_from_memory(pPNG, static_cast<int>(bytes), &width, &height, &storedChannels, channels);
-    Require(pTexels, "the image decodes");
+    auto png = DecodeTestPNG(pPNG, bytes, static_cast<std::size_t>(channels));
+    Require(!png.texels.empty(), "the image decodes");
 
-    std::vector<std::uint8_t> texels(pTexels, pTexels + std::size_t(width) * height * channels);
-    stbi_image_free(pTexels);
+    width  = png.width;
+    height = png.height;
 
-    return texels;
+    return std::move(png.texels);
 }
 
 //The RGBA8 texels of the base color image of material, with its size.
@@ -1055,7 +1059,6 @@ constexpr char          s_TransformExtension[] = "KHR_texture_transform";
 constexpr std::uint32_t s_SingleFamilyCount    = 1;
 constexpr int           s_RemapMaskChannels    = 1;
 constexpr std::size_t   s_PNGBitDepthOffset    = 24;
-constexpr std::size_t   s_PNGColorTypeOffset   = 25;
 constexpr std::uint8_t  s_PNGBitDepth          = 8;
 constexpr std::uint8_t  s_PNGGrayscale         = 0;
 constexpr std::size_t   s_TestRemapTexels      = 4;
@@ -1566,7 +1569,7 @@ static std::optional<Texcoord> ReadTextureOffset(const json& textureInfo)
 
 //The material file "<model>_external.txt" of the plain test model:
 //- texture 0, skin_a, masked and unmipmapped, drawn as an 8x2 TGA replacement spanning twice the texture's size
-//  (replace scale -2), with a PNG normal map, a parallax map that is missing, a DDS specular map, which ends its lookup
+//  (replace scale -2), with a PNG normal map, a parallax map that is missing, a KTX specular map, which ends its lookup
 //  as GoldSrc would load it, and a base specular;
 //- texture 1, skin_b, named twice: its first replacement, a 16x8 TGA image, loads, the second does not decode, so the
 //  first is drawn, with the replace scale of the second, the last entity naming the texture, which also names a PNG
@@ -1597,7 +1600,7 @@ static std::string MakeTestMaterialFile()
            "\"replacetexture\" \"models/test/skin_a_hd\"\n\"replacescale\" \"-" +
         std::to_string(static_cast<int>(s_TextureSizeScale)) +
         "\"\n"
-        "\"normaltexture\" \"skin_a_n.png\"\n\"parallaxtexture\" \"missing\"\n\"speculartexture\" \"models/test/spec.dds\"\n"
+        "\"normaltexture\" \"skin_a_n.png\"\n\"parallaxtexture\" \"missing\"\n\"speculartexture\" \"models/test/spec.ktx\"\n"
         "\"base_specular\" \"0.5 3\"\n}\n"
         "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"replacetexture\" \"models/test/first.tga\"\n}\n"
         "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"replacetexture\" \"models\\test\\broken.png\"\n"
@@ -1614,7 +1617,7 @@ static CTestFileReader MakeTestMaterialReader()
     CTestFileReader reader;
     reader.m_Files["models/test/skin_a_hd.tga"] = EncodeTestTGA(MakeTestTexels(s_ReplaceWidth, s_ReplaceHeight, s_ReplaceFirstByte), s_ReplaceWidth, s_ReplaceHeight);
     reader.m_Files["gfx/skin_a_n.png"]          = EncodeTestPNG(MakeTestTexels(s_NormalSize, s_NormalSize, s_NormalFirstByte), s_NormalSize, s_NormalSize);
-    reader.m_Files["models/test/spec.dds"]      = {'D', 'D', 'S', ' '};
+    reader.m_Files["models/test/spec.ktx"]      = {'K', 'T', 'X', ' '};
     reader.m_Files["models/test/broken.png"]    = {'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e'};
     reader.m_Files["models/test/first.tga"]     = EncodeTestTGA(MakeTestTexels(s_FirstWidth, s_FirstHeight, s_FirstFirstByte), s_FirstWidth, s_FirstHeight);
     reader.m_Files["models/test/p.png"]         = EncodeTestPNG(MakeTestTexels(s_NormalSize, s_NormalSize, s_NormalFirstByte), s_NormalSize, s_NormalSize);
@@ -1718,7 +1721,7 @@ static void TestMaterialFile()
         {{"path", "models/test/skin_a_hd.tga"}, {"sha256", Digest("models/test/skin_a_hd.tga")}},
         {{"path", "gfx/skin_a_n.png"}, {"sha256", Digest("gfx/skin_a_n.png")}},
         {{"path", "gfx/missing.tga"}, {"sha256", nullptr}},
-        {{"path", "models/test/spec.dds"}, {"sha256", Digest("models/test/spec.dds")}},
+        {{"path", "models/test/spec.ktx"}, {"sha256", Digest("models/test/spec.ktx")}},
         {{"path", "models/test/broken.png"}, {"sha256", Digest("models/test/broken.png")}},
         {{"path", "gfx/models/test/broken.png"}, {"sha256", nullptr}},
         {{"path", "models/test/first.tga"}, {"sha256", Digest("models/test/first.tga")}},
@@ -1742,12 +1745,297 @@ static void TestMaterialFile()
     };
 
     Require(CacheKeyWith("models/test/first.tga", EncodeTestTGA(MakeTestTexels(s_FirstWidth, s_FirstHeight, s_NormalFirstByte), s_FirstWidth, s_FirstHeight)) != run.summary.szCacheKey, "an image's bytes change the cache key");
-    Require(CacheKeyWith("models/test/spec.dds", {'D', 'D', 'S'}) != run.summary.szCacheKey, "an unsupported image's bytes change the cache key");
+    Require(CacheKeyWith("models/test/spec.ktx", {'K', 'T', 'X'}) != run.summary.szCacheKey, "an unsupported image's bytes change the cache key");
 
     //Without the file, the model converts as before and records none.
     const auto plain = ReadPackage(ConvertModel(file.bytes), "mdl_material_none.glb");
     Require(plain.manifest["materialFileSHA256"].is_null() && plain.manifest["materialDependencies"] == json::array() && !plain.Goldsrc().contains("materialFile"), "no material file, no records");
     Require(!plain.Goldsrc()["textures"][0].contains("materialFile") && plain.Goldsrc()["textures"][0]["texcoordSize"] == json::array({TestMDLTextureSize, TestMDLTextureSize}), "textures without material file");
+}
+
+//DDS files of one mip chain of s_DDSSize texels square, whose blocks all hold one color.
+constexpr std::uint32_t s_DDSSize         = 8;
+constexpr std::uint32_t s_DDSMipCount     = 4;
+constexpr std::size_t   s_DDSBlocks       = 4 + 1 + 1 + 1;
+constexpr std::size_t   s_DDSHeaderEnd    = 128;
+constexpr std::size_t   s_DDSExtendedEnd  = 148;
+constexpr std::uint32_t s_DDSHeaderFlags  = 0xA1007;
+constexpr std::uint32_t s_DDSFourCCFlag   = 0x4;
+constexpr std::uint32_t s_DDSTextureCaps  = 0x401008;
+constexpr std::uint32_t s_DDSTexture2D    = 3;
+constexpr std::uint32_t s_DXGIBC1         = 71;
+constexpr std::uint32_t s_DXGIBC6HUF16    = 95;
+constexpr std::uint32_t s_DXGIBC7         = 98;
+constexpr std::uint32_t s_DXGIBC7SRGB     = 99;
+constexpr std::size_t   s_DDSHeightOffset = 12;
+constexpr std::size_t   s_DDSWidthOffset  = 16;
+constexpr std::size_t   s_DDSMipOffset    = 28;
+constexpr std::size_t   s_DDSFourCCOffset = 84;
+constexpr std::size_t   s_DDSFormatOffset = 128;
+constexpr std::size_t   s_LargeBlockBytes = 16;
+
+using TestTexel = std::array<std::uint8_t, GoldSrcRender::RGBABytes>;
+
+//Appends the low count bits of values to a block, least significant bit first, as BC6H and BC7 store their fields.
+class CBlockBitWriter
+{
+public:
+    void Write(std::uint32_t value, unsigned count)
+    {
+        for (unsigned i = 0; i < count; ++i, ++m_Position)
+        {
+            if (value >> i & 1)
+                m_Block[m_Position / s_BitsPerByte] |= static_cast<std::uint8_t>(1 << m_Position % s_BitsPerByte);
+        }
+    }
+
+    const std::array<std::uint8_t, s_LargeBlockBytes>& GetBlock() const
+    {
+        return m_Block;
+    }
+
+private:
+    static constexpr unsigned                   s_BitsPerByte = 8;
+    std::array<std::uint8_t, s_LargeBlockBytes> m_Block{};
+    unsigned                                    m_Position{};
+};
+
+//A BC7 block of texel, whose channels must share their lowest bit: mode 6, both endpoints texel, every index 0.
+static std::vector<std::uint8_t> MakeBC7Block(const TestTexel& texel)
+{
+    constexpr std::uint32_t s_Mode6        = 0x40;
+    constexpr unsigned      s_ModeBits     = 7;
+    constexpr unsigned      s_EndpointBits = 7;
+    constexpr unsigned      s_Endpoints    = 2;
+
+    CBlockBitWriter writer;
+    writer.Write(s_Mode6, s_ModeBits);
+
+    for (const auto channel : texel)
+    {
+        for (unsigned endpoint = 0; endpoint < s_Endpoints; ++endpoint)
+            writer.Write(channel >> 1, s_EndpointBits);
+    }
+
+    for (unsigned endpoint = 0; endpoint < s_Endpoints; ++endpoint)
+        writer.Write(texel[0] & 1, 1);
+
+    return {writer.GetBlock().begin(), writer.GetBlock().end()};
+}
+
+//A BC6H block of one color, given as 10-bit endpoints: mode 11, both endpoints alike, every index 0.
+static std::vector<std::uint8_t> MakeBC6HBlock(const std::array<std::uint32_t, 3>& color)
+{
+    constexpr std::uint32_t s_Mode11       = 0x3;
+    constexpr unsigned      s_ModeBits     = 5;
+    constexpr unsigned      s_EndpointBits = 10;
+    constexpr unsigned      s_Endpoints    = 2;
+
+    CBlockBitWriter writer;
+    writer.Write(s_Mode11, s_ModeBits);
+
+    for (unsigned endpoint = 0; endpoint < s_Endpoints; ++endpoint)
+    {
+        for (const auto channel : color)
+            writer.Write(channel, s_EndpointBits);
+    }
+
+    return {writer.GetBlock().begin(), writer.GetBlock().end()};
+}
+
+//A BC1 block of one RGB565 color.
+static std::vector<std::uint8_t> MakeBC1Block(std::uint16_t color)
+{
+    const auto low  = static_cast<std::uint8_t>(color);
+    const auto high = static_cast<std::uint8_t>(color >> 8);
+
+    return {low, high, low, high, 0, 0, 0, 0};
+}
+
+//A DDS file whose every block is block. A format of 0 leaves the extended header out, for BC1.
+static std::vector<std::uint8_t> MakeTestDDS(const std::vector<std::uint8_t>& block, std::uint32_t format)
+{
+    constexpr std::size_t   s_HeaderSizeOffset      = 4;
+    constexpr std::size_t   s_FlagsOffset           = 8;
+    constexpr std::size_t   s_PixelFormatSizeOffset = 76;
+    constexpr std::size_t   s_PixelFormatOffset     = 80;
+    constexpr std::size_t   s_CapsOffset            = 108;
+    constexpr std::size_t   s_DimensionOffset       = 132;
+    constexpr std::size_t   s_ArraySizeOffset       = 140;
+    constexpr std::uint32_t s_HeaderSize            = 124;
+    constexpr std::uint32_t s_PixelFormatSize       = 32;
+    constexpr std::size_t   s_FourCCBytes           = 4;
+
+    std::vector<std::uint8_t> file(format ? s_DDSExtendedEnd : s_DDSHeaderEnd);
+    std::memcpy(file.data(), "DDS ", s_FourCCBytes);
+    PatchUInt32(file, s_HeaderSizeOffset, s_HeaderSize);
+    PatchUInt32(file, s_FlagsOffset, s_DDSHeaderFlags);
+    PatchUInt32(file, s_DDSHeightOffset, s_DDSSize);
+    PatchUInt32(file, s_DDSWidthOffset, s_DDSSize);
+    PatchUInt32(file, s_DDSMipOffset, s_DDSMipCount);
+    PatchUInt32(file, s_PixelFormatSizeOffset, s_PixelFormatSize);
+    PatchUInt32(file, s_PixelFormatOffset, s_DDSFourCCFlag);
+    PatchUInt32(file, s_CapsOffset, s_DDSTextureCaps);
+    std::memcpy(file.data() + s_DDSFourCCOffset, format ? "DX10" : "DXT1", s_FourCCBytes);
+
+    if (format)
+    {
+        PatchUInt32(file, s_DDSFormatOffset, format);
+        PatchUInt32(file, s_DimensionOffset, s_DDSTexture2D);
+        PatchUInt32(file, s_ArraySizeOffset, 1);
+    }
+
+    for (std::size_t i = 0; i < s_DDSBlocks; ++i)
+        file.insert(file.end(), block.begin(), block.end());
+
+    return file;
+}
+
+//Whether file is dds under an extended header naming format: the same blocks.
+static bool IsDDSCopy(const std::vector<std::uint8_t>& file, const std::vector<std::uint8_t>& dds, std::uint32_t format)
+{
+    const bool bExtended = std::memcmp(dds.data() + s_DDSFourCCOffset, "DX10", 4) == 0;
+    const auto blocks    = dds.begin() + (bExtended ? s_DDSExtendedEnd : s_DDSHeaderEnd);
+
+    return ReadUInt32(file, s_DDSFormatOffset) == format && std::memcmp(file.data() + s_DDSFourCCOffset, "DX10", 4) == 0 && std::equal(file.begin() + s_DDSExtendedEnd, file.end(), blocks, dds.end());
+}
+
+//The DDS files of a material file: texture 0 is replaced by a BC7 image, with a BC1 normal map and a BC7 specular map,
+//texture 1 by a BC6H image with a value above 1. Each is embedded as the PNG image of its texels, and all but the BC6H
+//image, which has no sRGB format, are written beside the GLB with the encoding of their maps and recorded in the
+//manifest.
+static void TestDDSImages()
+{
+    constexpr TestTexel                    s_ReplaceTexel{201, 101, 51, 129};
+    constexpr TestTexel                    s_SpecularTexel{11, 21, 31, 41};
+    constexpr std::uint16_t                s_NormalColor = 0xF800;
+    constexpr TestTexel                    s_NormalTexel{255, 0, 0, 255};
+    constexpr std::array<std::uint32_t, 3> s_FloatColor{600, 462, 0}; //About 9, 0.5 and 0.
+    constexpr int                          s_HalfLevel = 128;
+
+    const auto file     = MakePlainTestMDL();
+    const auto replace  = MakeTestDDS(MakeBC7Block(s_ReplaceTexel), s_DXGIBC7);
+    const auto specular = MakeTestDDS(MakeBC7Block(s_SpecularTexel), s_DXGIBC7SRGB);
+    const auto normal   = MakeTestDDS(MakeBC1Block(s_NormalColor), 0);
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/a.dds"]   = replace;
+    reader.m_Files["models/test/a_n.dds"] = normal;
+    reader.m_Files["models/test/a_s.dds"] = specular;
+    reader.m_Files["models/test/b.dds"]   = MakeTestDDS(MakeBC6HBlock(s_FloatColor), s_DXGIBC6HUF16);
+
+    const std::string text =
+        "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n\"replacetexture\" \"models/test/a.dds\"\n"
+        "\"normaltexture\" \"models/test/a_n.dds\"\n\"speculartexture\" \"models/test/a_s.dds\"\n}\n"
+        "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"replacetexture\" \"models/test/b.dds\"\n}\n";
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  run      = ConvertModel(request);
+    const auto  package  = ReadPackage(run, "mdl_dds_images.glb");
+    const auto& gltf     = package.document.gltf;
+    const auto& textures = package.Goldsrc()["textures"];
+    const auto& first    = gltf["materials"][textures[0]["material"].get<int>()];
+    const auto& second   = gltf["materials"][textures[1]["material"].get<int>()];
+
+    Require(run.diagnostics.empty(), "DDS images load without diagnostics");
+
+    const auto IsFilledWith = [&](const std::vector<std::uint8_t>& texels, const TestTexel& texel) {
+        for (std::size_t i = 0; i < texels.size(); ++i)
+        {
+            if (texels[i] != texel[i % texel.size()])
+                return false;
+        }
+
+        return texels.size() == s_DDSSize * s_DDSSize * texel.size();
+    };
+
+    int width{}, height{};
+    Require(IsFilledWith(DecodeTexture(package.document, first["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>(), width, height), s_ReplaceTexel), "the BC7 replacement, with its alpha");
+    Require(IsFilledWith(DecodeTexture(package.document, first["normalTexture"]["index"].get<int>(), width, height), s_NormalTexel), "the BC1 normal map");
+
+    const auto& specularMap = first["extras"]["goldsrc"]["specularMap"];
+    Require(IsFilledWith(DecodeImage(package.document, specularMap["image"].get<int>(), GoldSrcRender::RGBABytes, width, height), s_SpecularTexel), "the BC7 specular map, its values as stored");
+
+    const auto& floatTexture = gltf["textures"][second["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>()];
+    const auto  floatTexels  = DecodeImage(package.document, floatTexture["source"].get<int>(), GoldSrcRender::RGBABytes, width, height);
+    Require(floatTexels[0] == 255 && floatTexels[1] == s_HalfLevel && floatTexels[2] == 0 && floatTexels[3] == 255, "the BC6H replacement, its values cut at 1");
+    Require(!floatTexture.contains("extensions"), "a BC6H image has no DDS copy");
+
+    //The external files, by the images naming them.
+    const auto FindFile = [&](int image) -> const std::vector<std::uint8_t>& {
+        const auto path  = "models/test/test_model/" + gltf["images"][image]["uri"].get<std::string>();
+        const auto pFile = std::find_if(run.files.begin(), run.files.end(), [&path](const ConvertedFile& candidate) { return candidate.path == path; });
+        Require(pFile != run.files.end(), "a DDS image is written where the GLB names it");
+
+        return pFile->bytes;
+    };
+
+    const auto TextureDDS = [&](const json& textureInfo) {
+        return gltf["textures"][textureInfo["index"].get<int>()]["extensions"]["MSFT_texture_dds"]["source"].get<int>();
+    };
+
+    Require(IsDDSCopy(FindFile(TextureDDS(first["pbrMetallicRoughness"]["baseColorTexture"])), replace, s_DXGIBC7SRGB), "the replacement's file is read as sRGB");
+    Require(IsDDSCopy(FindFile(TextureDDS(first["normalTexture"])), normal, s_DXGIBC1), "the normal map's file is read as data");
+    Require(IsDDSCopy(FindFile(specularMap["ddsImage"].get<int>()), specular, s_DXGIBC7), "the specular map's file is read as data");
+
+    const auto& externalImages = package.manifest["externalImages"];
+    Require(externalImages.size() == run.files.size() - 2 && externalImages.size() == 3, "the manifest lists every external image");
+
+    for (const auto& image : externalImages)
+    {
+        const auto path     = "models/test/" + image["path"].get<std::string>();
+        const auto IsListed = [&](const ConvertedFile& candidate) {
+            return candidate.path == path && HashBytes(candidate.bytes) == image["sha256"];
+        };
+        Require(std::any_of(run.files.begin(), run.files.end(), IsListed), "an external image with its digest");
+    }
+}
+
+//DDS files that decode without a copy, or do not decode: a file cut in its smaller mip levels, one whose size is no
+//multiple of the blocks', and one cut in its largest level, which the lookup passes over.
+static void TestDDSImageEdges()
+{
+    constexpr TestTexel     s_Texel{201, 101, 51, 129};
+    constexpr std::uint32_t s_OddSize = 7;
+
+    const auto file  = MakePlainTestMDL();
+    const auto whole = MakeTestDDS(MakeBC7Block(s_Texel), s_DXGIBC7);
+
+    auto cutMips = whole;
+    cutMips.pop_back();
+
+    auto odd = whole;
+    PatchUInt32(odd, s_DDSWidthOffset, s_OddSize);
+
+    auto cutImage = whole;
+    cutImage.resize(s_DDSExtendedEnd + s_LargeBlockBytes);
+
+    const std::string text = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n\"replacetexture\" \"models/test/a.dds\"\n}\n";
+
+    const auto ConvertWith = [&](const std::vector<std::uint8_t>& dds) {
+        CTestFileReader reader;
+        reader.m_Files["models/test/a.dds"] = dds;
+
+        TestRequest request;
+        request.pModel        = &file.bytes;
+        request.pMaterialFile = &text;
+        request.pFileReader   = &reader;
+
+        return ConvertModel(request);
+    };
+
+    for (const auto& dds : {cutMips, odd})
+    {
+        const auto run = ConvertWith(dds);
+        Require(run.summary.statistics.materialImageCount == 1 && run.diagnostics.empty() && run.files.size() == 2, "a DDS file that only gives a PNG image");
+    }
+
+    const auto run = ConvertWith(cutImage);
+    Require(run.summary.statistics.materialImageCount == 0 && HasDiagnostic(run, DiagnosticCode::MissingMaterialImage), "a truncated DDS file does not decode");
 }
 
 //The translucent replacement TestBlendedMaterials draws texture 1 as: s_GlassSize texels square, its colors starting at
@@ -2532,6 +2820,8 @@ int main(int argc, char** argv)
     TestSkinVariants();
     TestRemapTextures();
     TestMaterialFile();
+    TestDDSImages();
+    TestDDSImageEdges();
     TestBlendedMaterials();
     TestFullbrightMaterials();
     TestAdditiveMaterials();
