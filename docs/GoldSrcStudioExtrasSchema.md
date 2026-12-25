@@ -61,11 +61,12 @@ Hashes are lowercase hex. A reader of the package checks, before using the rende
 - `schemaVersion`, `studioExtrasSchemaVersion` and `coordinateSystem` against what it supports.
 
 The cache key is
-`mdl:<sourceMDLSHA256>:<sourceTextureMDLSHA256 or none>:converter<converterVersion>:schema<studioExtrasSchemaVersion>:scale=<bits>:source=<path digest>:material=<materialFileSHA256 or none>:images=<dependencies digest>`,
+`mdl:<sourceMDLSHA256>:<sourceTextureMDLSHA256 or none>:converter<converterVersion>:schema<studioExtrasSchemaVersion>:scale=<bits>:source=<path digest>:material=<materialFileSHA256 or none>:images=<dependencies digest>:glass=<glass key>`,
 `<bits>` being the IEEE 754 bits of `scaleFactor` as 8 lowercase hex digits, `<path digest>` the SHA-256 of
 `sourceModel`, which the GLB holds, and `<dependencies digest>` the SHA-256 of `materialDependencies`, each as the
 decimal length of its path, `:`, its path, `:`, its `sha256` (empty for `null`), `!` when the converter
-decodes its format but not the file, and `;`.
+decodes its format but not the file, and `;`. `<glass key>` identifies the glass texture list, or that glass is
+off.
 
 ### Skeleton signature
 
@@ -148,7 +149,7 @@ animation of bone `i` drives joint `bones[i].joint`, and `JOINTS_0` holds joints
 | `name`, `nameLatin1` | string, boolean | as for bones |
 | `mesh` | integer | the glTF mesh, `-1` for a submodel without triangles |
 | `node` | integer | the mesh's node, `-1` without mesh |
-| `primitives` | object[] | every mesh of the submodel, in file order: `sourceMesh` (its index in the submodel), `skinRef` (`mstudiomesh_t::skinref`) and `primitive` (its index in the glTF mesh, `-1` for a mesh without triangles) |
+| `primitives` | object[] | every mesh of the submodel, in file order: `sourceMesh` (its index in the submodel), `skinRef` (`mstudiomesh_t::skinref`) and `primitive` (its index in the glTF mesh, `-1` for a mesh without triangles); `outlineShell` is `true` for an outline shell, whose triangles are left out (see "Outline shells" in [MDLConversion.md](MDLConversion.md)), and absent otherwise |
 
 The converter derives `sourceMesh` from the position in the submodel's ordered range of Core meshes. This keeps
 the original numbering even when a mesh contributes no triangles. Empty submodels retain their slot with both

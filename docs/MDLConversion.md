@@ -55,6 +55,9 @@ glass (see "Glass"). The request adds the list (`MDLConversionRequestView::szGla
 "DDS images"). The extras and manifest schemas stay 3 and 1: `ddsImage` and `externalImages` are new fields. A reader
 must accept images with a `uri`, which only the DDS images have.
 
+`StudioConverterVersion` 11 leaves out outline shells (see "Outline shells"). The extras schema stays 3: `outlineShell`
+is a new field. Packages made by an earlier version keep their shells: convert the models again.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -140,11 +143,32 @@ for any pose.
   A collapsed UV chart or a cancelled sum uses a deterministic perpendicular direction.
 - **Vertices.** Points can merge when their bind attributes, UVs, bones, smooth normals and tangent signs agree.
   Sort directions before grouping and keep every pair within a right angle. A seam is independent of triangle order.
-  Primitives share submodel vertex accessors and have their own index accessors. Every source mesh keeps its own primitive, in
+  Primitives share submodel vertex accessors and have their own index accessors. Every source mesh with triangles keeps its own primitive, in
   file order, so a primitive's skin reference and the source mesh index stay known.
 - **Normal bones.** Rigid skinning moves a normal with its position's bone. Normals of points whose normal bone differs
   from their position bone move with the wrong bone in a generic glTF viewer; `_GOLDSRC_BONES` lets a GoldSrc-aware
   renderer use the right one.
+
+### Outline shells
+
+Some models draw their own outline with a copy of a mesh, pushed out and turned inside out: back face culling hides its
+near side, and its far side shows around the mesh. A path tracer cannot draw such a shell: light rays from the mesh hit
+the front of its faces, and the mesh stays black. A renderer that draws outlines itself would draw two.
+
+`GoldSrcRender::BuildMDLModel` recognizes them and leaves out their triangles. A shell
+
+- draws a texture of a single color in every skin family, without `MDLTextureAlpha`, `MDLTextureAdditive`,
+  `MDLTextureMasked` or `MDLTextureDoubleFace` in its file (the material file does not count);
+- encloses a negative volume in the bind pose, seen from its centroid: its faces point inwards;
+- has at least 95% of its area in triangles that copy one of another mesh: the other triangle faces the opposite way,
+  has at least a quarter of the area, and its center lies behind, within 2% of the diagonal of the model's bounds. Only
+  meshes that every body value showing the shell shows count. This tells a shell from the inside of a sky, a cabin or a
+  mouth.
+
+A shell whose triangles are split differently from those of the mesh it wraps is not recognized.
+
+The mesh keeps its record, with `primitive` -1 and `outlineShell` true, so the other meshes keep their indices. The
+material of its texture is still exported.
 
 ## Materials
 
