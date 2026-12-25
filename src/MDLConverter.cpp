@@ -1,6 +1,7 @@
 //Studio model (MDL version 10) to Studio Runtime Replacement package: a self-contained GLB holding the model's
 //geometry in the bind pose, skinned to a skeleton of its bones, with every bodypart, submodel and texture, and the
 //manifest naming it. See docs/MDLConversion.md and docs/GoldSrcStudioExtrasSchema.md.
+#include "CompressedDDS.h"
 #include "ConversionCommon.h"
 #include "CoordinateConverter.h"
 #include "GLTFDocumentBuilder.h"
@@ -47,6 +48,7 @@ constexpr char        s_ModelExtension[]           = ".mdl";
 constexpr char        s_ManifestExtension[]        = ".manifest.json";
 constexpr char        s_RenderAssetExtension[]     = ".glb";
 constexpr char        s_MaterialFileSuffix[]       = "_external.txt";
+constexpr char        s_ExternalImageDirectory[]   = "textures/"; //Relative to the render asset's directory.
 constexpr char        s_ReservedPathCharacters[]   = "<>:\"|?*";
 constexpr char        s_TrimmedPathEndCharacters[] = ". ";
 constexpr std::size_t s_ModelExtensionLength       = sizeof(s_ModelExtension) - 1;
@@ -153,6 +155,12 @@ struct StudioPackagePaths
     std::string renderAssetPath;
     std::string manifestPath;
 };
+
+//path up to and including its last separator, empty without one.
+static std::string GetDirectoryPrefix(const std::string& path)
+{
+    return path.substr(0, path.rfind(PathSeparator) + 1);
+}
 
 static bool IsSameLetter(char a, char b)
 {
@@ -329,11 +337,13 @@ static nlohmann::json MakeRemapRecord(const GoldSrcRender::MDLTextureImage& imag
 //A texture of a material: the glTF texture it samples (-1 for none, as for parallax and specular maps, which glTF has
 //no slot for), its image (-1 for none), the extent in texels its image spans, by which GoldSrc normalizes the texel
 //coordinates it samples the image at, and the offset it adds to those normalized coordinates, which picks a column of a
-//"Packed_" texture (see SetPackedMaps).
+//"Packed_" texture (see SetPackedMaps). ddsImage is the DDS image of the same texels, -1 for none; a map with a texture
+//names it there.
 struct StudioMap
 {
     int     texture{-1};
     int     image{-1};
+    int     ddsImage{-1};
     Vector2 size;
     Vector2 offset;
 };
@@ -393,12 +403,14 @@ static int GetOrAddSampler(bool bMipmapped, CGLTFDocumentBuilder& document, Stud
     return sampler;
 }
 
-//An embedded image a map samples, with the extent in texels it spans (see StudioMap) and whether it is mipmapped.
+//An embedded image a map samples, with the extent in texels it spans (see StudioMap), whether it is mipmapped and its
+//DDS image, -1 for none (see AddFileDDSImage).
 struct StudioMapImage
 {
     int     image{-1};
     Vector2 size;
     bool    bMipmapped{};
+    int     ddsImage{-1};
 };
 
 //Embeds image as a PNG image named name. Returns its index.
@@ -451,8 +463,9 @@ static DecodedImage MakeAdditiveImage(const DecodedImage& source, bool bMasked)
 static StudioMap MakeImageMap(const StudioMapImage& source)
 {
     StudioMap map;
-    map.image = source.image;
-    map.size  = source.size;
+    map.image    = source.image;
+    map.ddsImage = source.ddsImage;
+    map.size     = source.size;
 
     return map;
 }
@@ -462,6 +475,9 @@ static StudioMap MakeTextureMap(const StudioMapImage& source, const std::string&
 {
     auto map    = MakeImageMap(source);
     map.texture = document.AddTexture(source.image, GetOrAddSampler(source.bMipmapped, document, materials), name);
+
+    if (source.ddsImage >= 0)
+        document.SetTextureDDS(map.texture, source.ddsImage);
 
     return map;
 }
@@ -601,6 +617,20 @@ static StudioMapImage GetBaseImage(const StudioTextureSources& sources, CConvers
     return base;
 }
 
+//Adds the material file's image of kind as an external DDS image read with encoding. Returns its index, -1 when the
+//image is no DDS file or has no such copy (see MakeCompressedDDS).
+static int AddFileDDSImage(const StudioTextureSources& sources, GoldSrcRender::StudioMaterialImage kind, TextureEncoding encoding, CGLTFDocumentBuilder& document)
+{
+    const auto* pLoaded = FindFileImage(*sources.pFile, kind);
+
+    std::vector<std::uint8_t> dds;
+
+    if (!pLoaded || !MakeCompressedDDS(pLoaded->ddsFile.data(), pLoaded->ddsFile.size(), encoding, dds))
+        return -1;
+
+    return document.AddDDSImage(sources.name + s_FileImageSuffixes[static_cast<std::size_t>(kind)], std::move(dds));
+}
+
 //The texels of the image GetBaseImage picks: the material file's replacement, else the texture's own image.
 static const DecodedImage& GetBaseTexels(const StudioTextureSources& sources)
 {
@@ -682,12 +712,15 @@ static nlohmann::json MakePackedRecord(const GoldSrcRender::MDLPackedTexture& pa
 //The maps of a texture of the texture header (see StudioTextureMaterial). The base color comes from the image
 //GetBaseImage picks, converted for an additive texture (see MakeAdditiveImage); the other maps are the material file's
 //images, spanning the size of the base color image, as GoldSrc samples them at the coordinates normalized by it. A
-//"Packed_" texture's columns replace them (see SetPackedMaps), and its record tells its columns.
+//"Packed_" texture's columns replace them (see SetPackedMaps), and its record tells its columns. A map whose image is a
+//DDS file also gets that file (see AddFileDDSImage), unless its texels are converted or it is one image of colors and
+//data, as a "Packed_" texture's, which no DDS format reads both ways.
 static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials, StudioTextureMaterial& textureMaterial, nlohmann::json& record)
 {
     using GoldSrcRender::StudioMaterialImage;
 
-    const auto base = GetBaseImage(sources, diagnostics);
+    auto       base   = GetBaseImage(sources, diagnostics);
+    const auto packed = GoldSrcRender::ParseMDLPackedTextureName(sources.pTexture->name);
 
     //The image the material file loaded for kind, spanning the base color image's size; none when it loaded none.
     const auto FindFileMapImage = [&](StudioMaterialImage kind) -> std::optional<StudioMapImage> {
@@ -696,12 +729,20 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
         if (!pLoaded)
             return std::nullopt;
 
-        return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap};
+        //Glass has no maps (see MakeGlassMaterial).
+        const bool bCopied  = !packed.count && !textureMaterial.glassTint;
+        const auto ddsImage = !bCopied ? -1 : AddFileDDSImage(sources, kind, TextureEncoding::Linear, document);
+
+        return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap, ddsImage};
     };
 
     //Glass does not add its color (see MakeGlassMaterial): its base color map stays the diffuse image it is tinted by.
-    const bool bAdditive      = (textureMaterial.flags & GoldSrcRender::MDLTextureAdditive) && !textureMaterial.glassTint;
-    auto       baseColorImage = base;
+    const bool bAdditive = (textureMaterial.flags & GoldSrcRender::MDLTextureAdditive) && !textureMaterial.glassTint;
+
+    if (!bAdditive && !packed.count)
+        base.ddsImage = AddFileDDSImage(sources, StudioMaterialImage::Replace, TextureEncoding::SRGB, document);
+
+    auto baseColorImage = base;
     if (bAdditive)
     {
         const auto additive  = MakeAdditiveImage(GetBaseTexels(sources), textureMaterial.flags & GoldSrcRender::MDLTextureMasked);
@@ -718,7 +759,6 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
     if (const auto specular = FindFileMapImage(StudioMaterialImage::Specular))
         textureMaterial.specular = MakeImageMap(*specular);
 
-    const auto packed = GoldSrcRender::ParseMDLPackedTextureName(sources.pTexture->name);
     if (packed.count)
     {
         CheckPackedColumns(sources.index, packed, diagnostics);
@@ -767,8 +807,8 @@ static void SetTextureTransform(const Vector2& scale, const Vector2& offset, tin
     AddExtensionUsed(gltf, s_TextureTransformExtension);
 }
 
-//extras.goldsrc record of a parallax or specular map: its image, and the scale and then the offset of the texture
-//coordinates it is sampled at.
+//extras.goldsrc record of a parallax or specular map: its image, its DDS image if it has one, and the scale and then
+//the offset of the texture coordinates it is sampled at.
 static nlohmann::json MakeMapRecord(const StudioMap& map, const Vector2& texcoordSize)
 {
     const auto scale = GetMapScale(map, texcoordSize);
@@ -777,6 +817,9 @@ static nlohmann::json MakeMapRecord(const StudioMap& map, const Vector2& texcoor
     record["image"]          = map.image;
     record["texcoordScale"]  = {scale.x, scale.y};
     record["texcoordOffset"] = {map.offset.x, map.offset.y};
+
+    if (map.ddsImage >= 0)
+        record["ddsImage"] = map.ddsImage;
 
     return record;
 }
@@ -1594,14 +1637,18 @@ static nlohmann::json MakeDependencyRecords(const std::vector<StudioMaterialDepe
     return records;
 }
 
+//What the cache key appends to the digest of an image file that does not decode.
+constexpr char s_UndecodableMark[] = "!";
+
 //The digest of the files the material file's images were looked up in, for the cache key: for each, the length of its
-//path, its path and its SHA-256, empty for a missing file, separated so that no two lists give the same bytes.
+//path, its path and its SHA-256, empty for a missing file and marked for one that does not decode, separated so that no
+//two lists give the same bytes.
 static std::string HashDependencies(const std::vector<StudioMaterialDependency>& dependencies)
 {
     std::string bytes;
 
     for (const auto& dependency : dependencies)
-        bytes += std::to_string(dependency.path.size()) + ":" + dependency.path + ":" + dependency.sha256 + ";";
+        bytes += std::to_string(dependency.path.size()) + ":" + dependency.path + ":" + dependency.sha256 + (dependency.bUndecodable ? s_UndecodableMark : "") + ";";
 
     return HashBytes(bytes.data(), bytes.size());
 }
@@ -1665,9 +1712,27 @@ static nlohmann::json MakeMaterialFileRecord(const StudioMaterialFileData& mater
     return record;
 }
 
+//The manifest's record of each external image: its path, relative to the manifest's directory as renderAsset, and its
+//digest.
+static nlohmann::json MakeExternalImageRecords(const StudioPackagePaths& paths, const std::vector<OutputFile>& externalImages)
+{
+    auto records = nlohmann::json::array();
+
+    for (const auto& image : externalImages)
+    {
+        nlohmann::json record;
+        record["path"]   = GetDirectoryPrefix(paths.renderAsset) + image.relativePath;
+        record["sha256"] = HashBytes(image.bytes.data(), image.bytes.size());
+
+        records.push_back(std::move(record));
+    }
+
+    return records;
+}
+
 //The package manifest (docs/GoldSrcStudioExtrasSchema.md, "Manifest"): the package's identity, sources, render asset
-//and the digests that tie them together.
-static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const MDLConversionOptions& options, const StudioDigests& digests, const std::vector<StudioMaterialDependency>& dependencies)
+//and the digests that tie them together, the external images of the render asset among them.
+static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const MDLConversionOptions& options, const StudioDigests& digests, const std::vector<StudioMaterialDependency>& dependencies, const std::vector<OutputFile>& externalImages)
 {
     nlohmann::json manifest;
     manifest["schemaVersion"]             = StudioManifestSchemaVersion;
@@ -1685,6 +1750,7 @@ static nlohmann::json MakeStudioManifest(const StudioPackagePaths& paths, const 
     manifest["converterVersion"]          = StudioConverterVersion;
     manifest["studioExtrasSchemaVersion"] = StudioExtrasSchemaVersion;
     manifest["renderAssetSHA256"]         = digests.renderAsset;
+    manifest["externalImages"]            = MakeExternalImageRecords(paths, externalImages);
     manifest["cacheKey"]                  = digests.cacheKey;
 
     return manifest;
@@ -1860,7 +1926,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     //GoldSrcRender::BuildMDLModel gives every point of the triangle commands a vertex of its own.
     statistics.sourceVertexCount = static_cast<std::uint32_t>(model.vertices.size());
 
-    CGLTFDocumentBuilder document(true, std::string());
+    CGLTFDocumentBuilder document(true, s_ExternalImageDirectory);
     auto&                gltf = document.GetModel();
 
     //Without glass, no texture is on the list.
@@ -1946,10 +2012,19 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     CopyTruncatedString(result.szRenderAssetHash, digests.renderAsset);
 
     //The manifest goes last: it is only written once the render asset it names has been accepted.
-    const auto manifestText = MakeStudioManifest(paths, request.options, digests, materialFile.dependencies).dump(s_ManifestIndent);
+    const auto& externalImages = document.GetExternalFiles();
+    const auto  manifestText   = MakeStudioManifest(paths, request.options, digests, materialFile.dependencies, externalImages).dump(s_ManifestIndent);
 
     if (!request.pOutputSink->WriteFile(paths.renderAssetPath.c_str(), file.data(), file.size()))
         return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + paths.renderAssetPath);
+
+    for (const auto& image : externalImages)
+    {
+        const auto path = GetDirectoryPrefix(paths.renderAssetPath) + image.relativePath;
+
+        if (!request.pOutputSink->WriteFile(path.c_str(), image.bytes.data(), image.bytes.size()))
+            return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + path);
+    }
 
     if (!request.pOutputSink->WriteFile(paths.manifestPath.c_str(), reinterpret_cast<const std::uint8_t*>(manifestText.data()), manifestText.size()))
         return Fail(result, ConversionError::OutputFailed, "the output sink rejected " + paths.manifestPath);

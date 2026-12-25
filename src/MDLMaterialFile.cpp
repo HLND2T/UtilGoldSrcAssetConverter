@@ -1,5 +1,7 @@
 #include "MDLMaterialFile.h"
 
+#include "CompressedDDS.h"
+
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -15,8 +17,9 @@ using GoldSrcRender::StudioMaterialImage;
 using GoldSrcRender::StudioMaterialIssue;
 
 //Extensions of the images the converter decodes (see DecodeImage). GoldSrc's texture loader reads more formats, such as
-//DDS, KTX and those FreeImage reads.
-constexpr const char* s_DecodedImageExtensions[] = {".tga", ".png", ".bmp", ".jpg", ".jpeg"};
+//KTX, WebP and the others FreeImage reads.
+constexpr const char* s_DecodedImageExtensions[] = {".tga", ".png", ".bmp", ".jpg", ".jpeg", ".dds"};
+constexpr char        s_DDSExtension[]           = ".dds";
 
 static const char* GetIssueText(StudioMaterialIssue issue)
 {
@@ -97,6 +100,7 @@ public:
                     loaded.path    = path;
                     loaded.bMipmap = request.bMipmap;
                     loaded.image   = file.image;
+                    loaded.ddsFile = file.ddsFile;
                     return true;
             }
         }
@@ -119,8 +123,9 @@ private:
 
     struct ImageFile
     {
-        ImageFileState state{ImageFileState::Missing};
-        DecodedImage   image;
+        ImageFileState            state{ImageFileState::Missing};
+        DecodedImage              image;
+        std::vector<std::uint8_t> ddsFile;
     };
 
     //The file at path, read and decoded the first time it is asked for, when it is also recorded as a dependency. A
@@ -147,10 +152,19 @@ private:
 
             dependency.sha256 = HashBytes(pData, size);
 
+            const bool bDDS = HasExtensionIgnoringCase(path, s_DDSExtension);
+
             if (!IsDecodedImage(path))
                 file.state = ImageFileState::Unsupported;
+            else if (bDDS && !IsSingleImageDDS(pData, size))
+                file.state = ImageFileState::Undecodable;
             else
                 file.state = DecodeImage(pData, size, file.image) ? ImageFileState::Decoded : ImageFileState::Undecodable;
+
+            if (bDDS && file.state == ImageFileState::Decoded)
+                file.ddsFile.assign(pData, pData + size);
+
+            dependency.bUndecodable = file.state == ImageFileState::Undecodable;
         }
 
         m_Dependencies.push_back(std::move(dependency));

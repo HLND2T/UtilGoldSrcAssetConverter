@@ -105,6 +105,9 @@ int CGLTFDocumentBuilder::AddIndexAccessor(const std::vector<std::uint32_t>& ind
     return static_cast<int>(m_Model.accessors.size()) - 1;
 }
 
+//The extension that gives a texture a DDS image, with the PNG or JPEG image of its source for loaders without it.
+constexpr char s_TextureDDSExtension[] = "MSFT_texture_dds";
+
 //File name characters of external images: letters, digits, '-' and '_'; others become '_', so the name is also a
 //valid relative URI.
 static std::string MakeFileName(const std::string& name)
@@ -117,29 +120,40 @@ static std::string MakeFileName(const std::string& name)
     return fileName;
 }
 
+int CGLTFDocumentBuilder::AddExternalImage(tinygltf::Image&& image, const std::string& fileName, std::vector<std::uint8_t>&& bytes)
+{
+    OutputFile file;
+    file.relativePath = m_ExternalImageDirectory + std::to_string(m_Model.images.size()) + fileName;
+    file.bytes        = std::move(bytes);
+
+    image.uri = file.relativePath;
+    m_ExternalFiles.push_back(std::move(file));
+    m_Model.images.push_back(std::move(image));
+
+    return static_cast<int>(m_Model.images.size()) - 1;
+}
+
 int CGLTFDocumentBuilder::AddPNGImage(const std::string& name, std::vector<std::uint8_t>&& png)
 {
     tinygltf::Image image;
     image.name = name;
 
-    if (m_bEmbedImages)
-    {
-        image.bufferView = AddBufferView(png.data(), png.size(), 0);
-        image.mimeType   = "image/png";
-    }
-    else
-    {
-        OutputFile file;
-        file.relativePath = m_ExternalImageDirectory + std::to_string(m_Model.images.size()) + "_" + MakeFileName(name) + ".png";
-        file.bytes        = std::move(png);
+    if (!m_bEmbedImages)
+        return AddExternalImage(std::move(image), "_" + MakeFileName(name) + ".png", std::move(png));
 
-        image.uri = file.relativePath;
-        m_ExternalFiles.push_back(std::move(file));
-    }
-
+    image.bufferView = AddBufferView(png.data(), png.size(), 0);
+    image.mimeType   = "image/png";
     m_Model.images.push_back(std::move(image));
 
     return static_cast<int>(m_Model.images.size()) - 1;
+}
+
+int CGLTFDocumentBuilder::AddDDSImage(const std::string& name, std::vector<std::uint8_t>&& dds)
+{
+    tinygltf::Image image;
+    image.name = name;
+
+    return AddExternalImage(std::move(image), ".dds", std::move(dds));
 }
 
 int CGLTFDocumentBuilder::AddSampler(int magFilter, int minFilter, int wrapS, int wrapT)
@@ -165,6 +179,15 @@ int CGLTFDocumentBuilder::AddTexture(int image, int sampler, const std::string& 
     m_Model.textures.push_back(texture);
 
     return static_cast<int>(m_Model.textures.size()) - 1;
+}
+
+void CGLTFDocumentBuilder::SetTextureDDS(int texture, int ddsImage)
+{
+    tinygltf::Value::Object extension;
+    extension["source"] = tinygltf::Value(ddsImage);
+
+    m_Model.textures[static_cast<std::size_t>(texture)].extensions[s_TextureDDSExtension] = tinygltf::Value(std::move(extension));
+    AddExtensionUsed(m_Model, s_TextureDDSExtension);
 }
 
 tinygltf::Value ToGLTFValue(const nlohmann::json& json)

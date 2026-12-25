@@ -41,16 +41,18 @@ GoldSrcRenderCore   https://github.com/HLND2T/GoldSrcRenderCore
 tinygltf            https://github.com/syoyo/tinygltf
                     MIT License, Copyright (c) 2017 Syoyo Fujita, Aurélien
                     Chatelain and many contributors
-stb                 https://github.com/DiligentGraphics/stb (fork of
-                    https://github.com/nothings/stb)
-                    MIT License, Copyright (c) 2017 Sean Barrett, or public
-                    domain (Unlicense), at your choice
+FreeImage           https://github.com/hzqst/FreeImage (fork of
+                    https://freeimage.sourceforge.io)
+                    FreeImage Public License 1.0, or GPL 2.0 or 3.0, at your
+                    choice. It includes bcdec (MIT License, Copyright (c)
+                    2022 Sergii Kudlai, or public domain) and the image
+                    libraries listed in its license files
 nlohmann/json       https://github.com/nlohmann/json
                     MIT License, Copyright (c) 2013-2025 Niels Lohmann
 
 Each dependency carries its license text. The DLL and the command
-line tool compile tinygltf, stb_image_write and nlohmann/json; distributions of
-them must keep these notices.
+line tool compile tinygltf and nlohmann/json and link FreeImage as a shared
+library; distributions of them must keep these notices.
 
 The build fetches the formatting tooling MetaHookSv/FormatValidation (MIT) only
 when it is configured with FORMAT_VALIDATION_ONLY=ON.

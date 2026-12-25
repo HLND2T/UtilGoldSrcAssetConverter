@@ -261,7 +261,7 @@ enum class DiagnosticCode : std::uint32_t
     //earlier entity naming it, or none.
     MissingMaterialImage,
     //An image a material file names in a format the converter does not decode, which the engine may load: any but TGA,
-    //PNG, BMP and JPEG, by its extension, such as DDS. The texture keeps the image of an earlier entity naming it, or
+    //PNG, BMP, JPEG and DDS, by its extension, such as WebP. The texture keeps the image of an earlier entity naming it, or
     //none.
     UnsupportedMaterialImage,
     //A "Packed_" texture whose image does not divide into its columns: it is converted as a texture of one image.
@@ -361,8 +361,8 @@ public:
 //<resource>/<resource>.sh9/area-lights.json, the shadow proxy <resource>/<resource>.shadow.glb and its report
 //<resource>/<resource>.shadow.report.json when it is exported, and last the render manifest <resource>.manifest.json,
 //which names the others relative to the root. Assets written to one root need distinct resource names. A studio model, whose source
-//model path <directory>/<name>.mdl places it: the render asset <directory>/<name>/<name>.glb, then the package's
-//manifest <directory>/<name>.manifest.json (docs/MDLConversion.md). szRelativePath and pData are borrowed for the call.
+//model path <directory>/<name>.mdl places it: the render asset <directory>/<name>/<name>.glb, then its DDS images
+//under <directory>/<name>/textures/, and last the package's manifest <directory>/<name>.manifest.json (docs/MDLConversion.md). szRelativePath and pData are borrowed for the call.
 class IConversionOutputSink : public IBaseInterface
 {
 public:

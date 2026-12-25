@@ -2,9 +2,14 @@
 import hashlib
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+
+DDS_SIZE = 4
+BC1_RED = 0xF800
+BC1_BLUE = 0x001F
 
 
 def convert(source, output, *options, success=True):
@@ -19,6 +24,56 @@ def package(manifest):
     if hashlib.sha256(payload).hexdigest() != data["renderAssetSHA256"]:
         raise ValueError("manifest and GLB are from different conversions")
     return manifest.read_bytes(), payload
+
+
+def bc1_dds(color):
+    """A DDS file of one BC1 block of an RGB565 color."""
+    pixel_format = struct.pack("<2I4s5I", 32, 0x4, b"DXT1", 0, 0, 0, 0, 0)
+    header = struct.pack("<7I44x", 124, 0x81007, DDS_SIZE, DDS_SIZE, 8, 0, 1) + pixel_format + struct.pack("<5I", 0x1000, 0, 0, 0, 0)
+    return b"DDS " + header + struct.pack("<2HI", color, color, 0)
+
+
+def external_images(manifest):
+    """The external images of a package by path, checked against the manifest's digests."""
+    images = {}
+    for record in json.loads(manifest.read_bytes())["externalImages"]:
+        images[record["path"]] = (manifest.parent / record["path"]).read_bytes()
+        if hashlib.sha256(images[record["path"]]).hexdigest() != record["sha256"]:
+            raise ValueError("an external image is from a different conversion")
+    return images
+
+
+def exercise_external_images(root):
+    """A failed publication restores the DDS images beside the GLB, or removes new ones."""
+    source = root / "models/test/dds_model.mdl"
+    texture = root / "models/test/skin.dds"
+    output = root / "dds"
+    manifest = output / "models/test/dds_model.manifest.json"
+    subprocess.run([oracle, "--fixture", source], check=True)
+    source.with_name("dds_model_external.txt").write_text(
+        '{\n"classname" "studio_texture"\n"basetexture" "*"\n"replacetexture" "models/test/skin.dds"\n}\n')
+    blocked = manifest.with_suffix(".json.tmp")
+
+    blocked.mkdir(parents=True)
+    texture.write_bytes(bc1_dds(BC1_RED))
+    convert(source, output, success=False)
+    if any(path.is_file() for path in output.rglob("*")):
+        raise ValueError("failed first publication left files")
+    blocked.rmdir()
+    convert(source, output)
+    original = package(manifest), external_images(manifest)
+    if not original[1]:
+        raise ValueError("the DDS replacement was not written beside the GLB")
+
+    blocked.mkdir()
+    texture.write_bytes(bc1_dds(BC1_BLUE))
+    convert(source, output, success=False)
+    if (package(manifest), external_images(manifest)) != original:
+        raise ValueError("failed replacement lost the previous external images")
+    blocked.rmdir()
+    convert(source, output)
+    if external_images(manifest) == original[1] or any(output.rglob("*.bak")):
+        raise ValueError("successful replacement did not update the external images")
 
 
 def exercise(root):
@@ -82,3 +137,4 @@ if __name__ == "__main__":
     cli, oracle = sys.argv[1:]
     with tempfile.TemporaryDirectory() as directory:
         exercise(Path(directory))
+        exercise_external_images(Path(directory))

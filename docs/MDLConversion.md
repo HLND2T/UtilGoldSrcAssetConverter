@@ -51,6 +51,10 @@ models to pick up the new strength.
 glass (see "Glass"). The request adds the list (`MDLConversionRequestView::szGlassTextures`) and the options
 `bExportGlass`, and the cache key covers both. The extras schema stays 3: the material extras only add fields.
 
+`StudioConverterVersion` 10 decodes the DDS images of a material file and writes copies of them beside the GLB (see
+"DDS images"). The extras and manifest schemas stay 3 and 1: `ddsImage` and `externalImages` are new fields. A reader
+must accept images with a `uri`, which only the DDS images have.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -258,10 +262,10 @@ animation and first person play, are left to the original MDL.
 
 Images are looked up as the engine does (`GoldSrcRender::ListStudioMaterialImagePaths`): the value itself when it starts
 with `models/` or `models\`, then under `gfx/`; a value without extension gets `.tga`. The reader is asked for each path
-with `/` separators until one is there. The converter decodes TGA, PNG, BMP and JPEG, as stb_image reads them, and
-embeds them as PNG. A file of these formats that does not decode, an uncompressed TGA file that ends before its last
-texel included, is passed over for the next path, as the engine's loader fails on it; a file of another format, such as
-DDS, KTX or WebP, which the engine may load, ends the lookup with `UnsupportedMaterialImage`. When no path gives an
+with `/` separators until one is there. The converter decodes TGA, PNG, BMP, JPEG and DDS, as FreeImage reads them, and
+embeds them as PNG. A file of these formats that does not decode, an uncompressed TGA or a DDS file that ends before its
+last texel included, is passed over for the next path, as the engine's loader fails on it; a file of another format, such as
+KTX or WebP, which the engine may load, ends the lookup with `UnsupportedMaterialImage`. When no path gives an
 image the lookup reports `MissingMaterialImage`. A texture named by several entities draws the image of the last one
 whose image loads, as the engine keeps the earlier image when a later one fails; the other values are the last entity's.
 
@@ -271,6 +275,26 @@ recorded in the manifest's `materialDependencies`, with its digest, or `null` wh
 package is out of date when a recorded file changes, appears or goes. The cache key covers the material file and that
 list. Paths are the bytes of the material file: one that is not UTF-8 is stored decoded as Latin-1 and marked
 `pathLatin1`, as names are.
+
+### DDS images
+
+The largest mip level of a DDS file is decoded: uncompressed RGB and BC1 to BC7, without the signed formats of BC4 and
+BC5. The values are taken as stored, as the engine samples them, whatever color space the file names. BC6H holds
+floats, which are cut at 1.
+
+A DDS file is also written beside the GLB, for renderers that sample its blocks and mip levels directly. The base color
+and normal textures name it with `MSFT_texture_dds`, whose fallback `source` stays the embedded PNG image; the
+parallax and specular maps name it as `ddsImage`. Its blocks are the source file's. Its header names the sRGB format
+for a base color map and the linear one for the other maps, since the engine reads both kinds alike and files name
+either. The manifest lists the files with their digests in `externalImages`. There is none, only the PNG image, for:
+
+- BC6H, which has no sRGB format, BC5 as a base color map for the same reason, BC4, which samples as red rather than gray, and uncompressed files;
+- a size that is not a multiple of 4, or a file that ends before the last mip level its header names;
+- an additive replacement, whose texels are converted, and the images of a `Packed_` texture, which hold colors and
+  data in one image;
+- the maps of a glass texture other than its base color, which its material leaves out.
+
+As in the engine, a file that is not one 2D image (a cube map, a volume or an array) does not decode.
 
 ## Packed textures
 
@@ -316,6 +340,7 @@ The source model path is the main file's path relative to the game directory, as
 
 ```text
 models/scientist.mdl  ->  models/scientist/scientist.glb
+                          models/scientist/textures/<image>.dds    (see "DDS images")
                           models/scientist.manifest.json
 ```
 
@@ -325,9 +350,10 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
   their case and extension) are `InvalidRequest`, so every package is a valid relative path on Windows and Linux.
 - The CLI checks the spelling of each output component, rejects case collisions and refuses links below the
   output directory. Use a stable output tree and one writer per package.
-- The CLI renames each temporary file into place, GLB first. Until the manifest succeeds it keeps a copy of the
-  old GLB at `<name>.glb.bak`. If publication fails it restores that copy or removes a newly created GLB.
-  A reader must check `renderAssetSHA256` before use because it can observe the interval between renames.
+- The CLI renames each temporary file into place, the GLB first and the manifest last. Until the manifest succeeds it
+  keeps a copy of every other file it replaces, with `.bak` appended to its name. If publication fails it restores the
+  copies and removes the files it created. DDS files of an earlier conversion that the new one does not write stay.
+  A reader must check `renderAssetSHA256`, and `sha256` of the `externalImages` it reads, before use because it can observe the interval between renames.
   After an interruption or failed restore, compare the GLB and backup against the manifest digest before recovery.
   The CLI refuses to overwrite existing temporary or backup files. Custom output sinks handle their own recovery.
 
@@ -429,6 +455,9 @@ const auto key = pConverter->ComputeMDLCacheKey(request);
   converter does not decode, not decoding or truncated, the last request that loads, Latin-1 paths, the dependencies
   in the manifest and the cache key, a replace scale giving an unusable extent, a file with a syntax error and a
   request without file reader.
+- **DDS images.** BC1, BC7 and BC6H files, with and without the extended header, built in code: the texels of the
+  embedded images, the copies' blocks and formats, and the manifest's records; files cut in their mip levels or of a
+  size that is no multiple of 4 give no copy, and one cut in its largest level does not decode.
 - **Cache key without conversion.** For a model with textures of its own, a scaled one, one without textures with and
   without its texture model, and one with a material file and images, `ComputeMDLCacheKey` gives the conversion's
   cache key, digests and versions, reads the same files in the same order and reports the diagnostics the conversion
@@ -457,7 +486,7 @@ These are left to later stages:
   In the Linux Blender 4.5.17 Python module, starting Python with `PYTHONHASHSEED=3` allowed both the test
   model and a multi-mesh model to import with their armatures. This workaround depends on the Python build.
 
-- Images of a material file in formats other than TGA, PNG, BMP and JPEG (DDS, KTX, WebP and the others FreeImage
+- Images of a material file in formats other than TGA, PNG, BMP, JPEG and DDS (KTX, WebP and the others FreeImage
   reads), and animated replacements, which the engine shows frame by frame.
 - The material file's `studio_sequence` and `studio_lowerbody_control` entities, and animations, bone controllers,
   hitboxes and attachments, which the original MDL keeps providing.
