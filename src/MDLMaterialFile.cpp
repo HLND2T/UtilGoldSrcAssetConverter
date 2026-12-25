@@ -1,5 +1,7 @@
 #include "MDLMaterialFile.h"
 
+#include "CompressedDDS.h"
+
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -150,13 +152,19 @@ private:
 
             dependency.sha256 = HashBytes(pData, size);
 
+            const bool bDDS = HasExtensionIgnoringCase(path, s_DDSExtension);
+
             if (!IsDecodedImage(path))
                 file.state = ImageFileState::Unsupported;
+            else if (bDDS && !IsSingleImageDDS(pData, size))
+                file.state = ImageFileState::Undecodable;
             else
                 file.state = DecodeImage(pData, size, file.image) ? ImageFileState::Decoded : ImageFileState::Undecodable;
 
-            if (file.state == ImageFileState::Decoded && HasExtensionIgnoringCase(path, s_DDSExtension))
+            if (bDDS && file.state == ImageFileState::Decoded)
                 file.ddsFile.assign(pData, pData + size);
+
+            dependency.bUndecodable = file.state == ImageFileState::Undecodable;
         }
 
         m_Dependencies.push_back(std::move(dependency));

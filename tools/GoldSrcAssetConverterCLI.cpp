@@ -932,19 +932,16 @@ public:
         if (IsManifest(path))
             return true;
 
-        PublishedFile file;
+        auto& file  = m_Files.emplace_back();
         file.path   = path;
         file.backup = path;
         file.backup += ".bak";
         if (std::filesystem::exists(std::filesystem::symlink_status(file.backup)))
             return false;
 
+        //A backup that cannot be completed is removed with the others.
         file.bBackup = std::filesystem::exists(path);
-        if (file.bBackup && !std::filesystem::copy_file(path, file.backup))
-            return false;
-
-        m_Files.push_back(std::move(file));
-        return true;
+        return !file.bBackup || std::filesystem::copy_file(path, file.backup);
     }
 
     void FilePublished(const std::filesystem::path& path)

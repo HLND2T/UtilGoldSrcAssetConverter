@@ -83,27 +83,29 @@ static bool HasExtendedHeader(const std::uint8_t* pFile)
     return std::memcmp(pFile + s_FourCCOffset, s_ExtendedHeaderFourCC, s_FourCCBytes) == 0;
 }
 
-//The block format of a file with a DDS header, null when it has none of s_BlockFormats or does not hold one 2D image.
-static const BlockFormat* FindBlockFormat(const std::uint8_t* pFile, std::size_t bytes)
+bool IsSingleImageDDS(const std::uint8_t* pFile, std::size_t bytes)
 {
-    const bool bFourCC = ReadUInt32(pFile + s_PixelFormatFlagsOffset) & s_PixelFormatFourCC;
-    const bool bImage  = !(ReadUInt32(pFile + s_Caps2Offset) & (s_Caps2CubeMap | s_Caps2Volume));
+    if (!pFile || !HasDDSHeader(pFile, bytes) || (ReadUInt32(pFile + s_Caps2Offset) & (s_Caps2CubeMap | s_Caps2Volume)))
+        return false;
 
-    if (!bFourCC || !bImage)
+    if (!HasExtendedHeader(pFile))
+        return true;
+
+    if (bytes < s_ExtendedHeaderEnd)
+        return false;
+
+    const bool bTexture2D = ReadUInt32(pFile + s_DimensionOffset) == s_DimensionTexture2D && !(ReadUInt32(pFile + s_MiscFlagOffset) & s_MiscTextureCube);
+
+    return bTexture2D && ReadUInt32(pFile + s_ArraySizeOffset) == s_SingleImage;
+}
+
+//The block format of a file holding one image (see IsSingleImageDDS), null when it has none of s_BlockFormats.
+static const BlockFormat* FindBlockFormat(const std::uint8_t* pFile)
+{
+    if (!(ReadUInt32(pFile + s_PixelFormatFlagsOffset) & s_PixelFormatFourCC))
         return nullptr;
 
     const bool bExtended = HasExtendedHeader(pFile);
-
-    if (bExtended)
-    {
-        if (bytes < s_ExtendedHeaderEnd)
-            return nullptr;
-
-        const bool bTexture2D = ReadUInt32(pFile + s_DimensionOffset) == s_DimensionTexture2D && !(ReadUInt32(pFile + s_MiscFlagOffset) & s_MiscTextureCube);
-
-        if (!bTexture2D || ReadUInt32(pFile + s_ArraySizeOffset) != s_SingleImage)
-            return nullptr;
-    }
 
     const auto IsFileFormat = [&](const BlockFormat& format) {
         if (!bExtended)
@@ -144,10 +146,10 @@ static std::size_t GetMipLevelBytes(std::uint32_t width, std::uint32_t height, s
 
 bool MakeCompressedDDS(const std::uint8_t* pFile, std::size_t bytes, TextureEncoding encoding, std::vector<std::uint8_t>& dds)
 {
-    if (!pFile || !HasDDSHeader(pFile, bytes))
+    if (!IsSingleImageDDS(pFile, bytes))
         return false;
 
-    const auto* pFormat = FindBlockFormat(pFile, bytes);
+    const auto* pFormat = FindBlockFormat(pFile);
 
     if (!pFormat)
         return false;
@@ -168,14 +170,15 @@ bool MakeCompressedDDS(const std::uint8_t* pFile, std::size_t bytes, TextureEnco
     //A file without mip levels may give their count as 0.
     const auto mipCount   = std::max(ReadUInt32(pFile + s_MipCountOffset), 1u);
     const auto levelBytes = GetMipLevelBytes(width, height, mipCount, pFormat->blockBytes);
-    const auto headerEnd  = HasExtendedHeader(pFile) ? s_ExtendedHeaderEnd : s_HeaderEnd;
+    const bool bExtended  = HasExtendedHeader(pFile);
+    const auto headerEnd  = bExtended ? s_ExtendedHeaderEnd : s_HeaderEnd;
 
     if (!levelBytes || bytes - headerEnd < levelBytes)
         return false;
 
-    //Only the extended header can name an sRGB format.
+    //Only the extended header can name an sRGB format. One the file has keeps its other fields, such as the alpha mode.
     std::vector<std::uint8_t> file(s_ExtendedHeaderEnd);
-    std::copy_n(pFile, s_HeaderEnd, file.begin());
+    std::copy_n(pFile, headerEnd, file.begin());
     std::copy_n(s_ExtendedHeaderFourCC, s_FourCCBytes, file.begin() + s_FourCCOffset);
     WriteUInt32(format, file.data() + s_FormatOffset);
     WriteUInt32(s_DimensionTexture2D, file.data() + s_DimensionOffset);

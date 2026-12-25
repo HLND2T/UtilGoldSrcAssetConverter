@@ -64,7 +64,8 @@ The cache key is
 `mdl:<sourceMDLSHA256>:<sourceTextureMDLSHA256 or none>:converter<converterVersion>:schema<studioExtrasSchemaVersion>:scale=<bits>:source=<path digest>:material=<materialFileSHA256 or none>:images=<dependencies digest>`,
 `<bits>` being the IEEE 754 bits of `scaleFactor` as 8 lowercase hex digits, `<path digest>` the SHA-256 of
 `sourceModel`, which the GLB holds, and `<dependencies digest>` the SHA-256 of `materialDependencies`, each as the
-decimal length of its path, `:`, its path, `:`, its `sha256` (empty for `null`) and `;`.
+decimal length of its path, `:`, its path, `:`, its `sha256` (empty for `null`), `!` when the converter
+decodes its format but not the file, and `;`.
 
 ### Skeleton signature
 

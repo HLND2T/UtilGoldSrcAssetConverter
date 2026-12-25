@@ -24,7 +24,7 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
   unless an interface change is requested; a layout change needs a new interface version.
 - The interface is ABI stable across modules and build configurations: plain data only, views borrowed for the call,
   `noexcept` methods, `std::bad_alloc` turned into error codes.
-- A change of the converted output raises `ConverterVersion` (`src/GoldSrcAssetConverterCore.h`), which invalidates
+- A change of the converted output, other than how its PNG files are compressed, raises `ConverterVersion` (`src/GoldSrcAssetConverterCore.h`), which invalidates
   cache keys; a change of `extras.goldsrc` raises `ExtrasSchemaVersion` and updates the schema document. Studio output
   has its own `StudioConverterVersion`, `StudioExtrasSchemaVersion` and `StudioManifestSchemaVersion`: a change of one
   kind of output leaves the other's versions and cache keys alone.

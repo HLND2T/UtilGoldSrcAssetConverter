@@ -118,7 +118,8 @@ a shared library, which the build installs beside the DLL and the tool. A parent
 
 ### `-basedir` and `filesystem_stdio.dll`
 
-Converting local files (`--wad`, `--wad-dir`) needs only the DLL and the tool. `-basedir` loads `filesystem_stdio.dll`
+Converting local files (`--wad`, `--wad-dir`) needs only the DLL, the tool and the FreeImage library beside
+them. `-basedir` loads `filesystem_stdio.dll`
 from the tool's directory, and this project does not build it: use the `filesystem_stdio.dll` of an
 HLND2T-DiligentGraphics installation (the tool is installed next to it there). `thirdparty/ValveSDK/filesystem.h` is
 that build's version of the interface: a `filesystem_stdio.dll` built from another version of `filesystem.h` (for

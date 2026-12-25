@@ -50,11 +50,13 @@ struct StudioTextureMaterialFile
 };
 
 //A file the conversion asked the file reader for, in the order asked: its path and SHA-256, empty when the reader had
-//no such file.
+//no such file, and whether it has the extension of an image the converter decodes but gave none. The cache key covers
+//the last: an image that fails to decode for want of memory must not pass for the package of the same files.
 struct StudioMaterialDependency
 {
     std::string path;
     std::string sha256;
+    bool        bUndecodable{};
 };
 
 //What a request's material file sets on its model. hash is the file's SHA-256, empty without a file; bApplied tells

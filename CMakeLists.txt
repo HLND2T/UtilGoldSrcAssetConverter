@@ -50,7 +50,7 @@ set(UTILGOLDSRCASSETCONVERTER_CORE_COMMIT 5eada574570b5f1fe99574eafc7a393d14025d
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_REPOSITORY https://github.com/syoyo/tinygltf.git)
 set(UTILGOLDSRCASSETCONVERTER_TINYGLTF_COMMIT 73b2d0926fbc7538d5329e728e45d475e12ef86a)
 set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE_REPOSITORY https://github.com/hzqst/FreeImage.git)
-set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE_COMMIT 1b800089514a902a88d71584d7eedf0798af2b8a)
+set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE_COMMIT 29289ee4f2c0bdf150c63240b548b62f534acaa5)
 set(UTILGOLDSRCASSETCONVERTER_JSON_URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 set(UTILGOLDSRCASSETCONVERTER_JSON_SHA256 42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 
@@ -116,6 +116,10 @@ endif()
 # FreeImage reads and writes the images. It is a shared library, installed beside the converter: by the parent project
 # when it gives the FreeImage::FreeImage target, otherwise here.
 if(TARGET FreeImage::FreeImage)
+  # The fork's version number does not tell an installation that lacks the formats.
+  if(NOT FREEIMAGE_DDS_BC6H_BC7)
+    message(FATAL_ERROR "The installed FreeImage does not read BC6H and BC7 DDS files: update the FreeImage submodule and build it again (scripts/build-FreeImage-*)")
+  endif()
   set(UTILGOLDSRCASSETCONVERTER_FREEIMAGE FreeImage::FreeImage)
 else()
   utilgoldsrcassetconverter_fetch_source(utilgoldsrcassetconverter_freeimage FREEIMAGE_SOURCE_PATH
@@ -423,6 +427,14 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
     add_test(NAME UtilGoldSrcAssetConverter.ShadowProxyDigest
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/shadow_proxy_digest.py" "${UTILGOLDSRCASSETCONVERTER_TEST_OUTPUT}/shadow_digest")
     set_tests_properties(UtilGoldSrcAssetConverter.ShadowProxyDigest PROPERTIES FIXTURES_REQUIRED UtilGoldSrcAssetConverterOutputs)
+  endif()
+
+  # The tests that link the converter find FreeImage.dll where building the DLL copies it.
+  if(WIN32)
+    foreach(test IN ITEMS "" MDL ShadowProxy BSPLightEnclosures BSPGlass BSPWaterVolume BSPWaterBodies BSPWaterShell
+        BSPWaterSurface BSPWaterPlacement BSPWaterMesh BSPWaterPush BSPWaterRelations BSPWaterVolumeBuilder)
+      add_dependencies(UtilGoldSrcAssetConverter${test}Tests UtilGoldSrcAssetConverter)
+    endforeach()
   endif()
 
   # DiligentTools GLTF loader compatibility: needs the prebuilt DiligentEngine of the main build (DILIGENT_* cache

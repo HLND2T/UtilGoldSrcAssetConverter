@@ -1754,25 +1754,31 @@ static void TestMaterialFile()
 }
 
 //DDS files of one mip chain of s_DDSSize texels square, whose blocks all hold one color.
-constexpr std::uint32_t s_DDSSize         = 8;
-constexpr std::uint32_t s_DDSMipCount     = 4;
-constexpr std::size_t   s_DDSBlocks       = 4 + 1 + 1 + 1;
-constexpr std::size_t   s_DDSHeaderEnd    = 128;
-constexpr std::size_t   s_DDSExtendedEnd  = 148;
-constexpr std::uint32_t s_DDSHeaderFlags  = 0xA1007;
-constexpr std::uint32_t s_DDSFourCCFlag   = 0x4;
-constexpr std::uint32_t s_DDSTextureCaps  = 0x401008;
-constexpr std::uint32_t s_DDSTexture2D    = 3;
-constexpr std::uint32_t s_DXGIBC1         = 71;
-constexpr std::uint32_t s_DXGIBC6HUF16    = 95;
-constexpr std::uint32_t s_DXGIBC7         = 98;
-constexpr std::uint32_t s_DXGIBC7SRGB     = 99;
-constexpr std::size_t   s_DDSHeightOffset = 12;
-constexpr std::size_t   s_DDSWidthOffset  = 16;
-constexpr std::size_t   s_DDSMipOffset    = 28;
-constexpr std::size_t   s_DDSFourCCOffset = 84;
-constexpr std::size_t   s_DDSFormatOffset = 128;
-constexpr std::size_t   s_LargeBlockBytes = 16;
+constexpr std::uint32_t s_DDSSize              = 8;
+constexpr std::uint32_t s_DDSMipCount          = 4;
+constexpr std::size_t   s_DDSBlocks            = 4 + 1 + 1 + 1;
+constexpr std::size_t   s_DDSHeaderEnd         = 128;
+constexpr std::size_t   s_DDSExtendedEnd       = 148;
+constexpr std::uint32_t s_DDSHeaderFlags       = 0xA1007;
+constexpr std::uint32_t s_DDSFourCCFlag        = 0x4;
+constexpr std::uint32_t s_DDSTextureCaps       = 0x401008;
+constexpr std::uint32_t s_DDSTexture2D         = 3;
+constexpr std::uint32_t s_DXGIBC1              = 71;
+constexpr std::uint32_t s_DXGIBC6HUF16         = 95;
+constexpr std::uint32_t s_DXGIBC7              = 98;
+constexpr std::uint32_t s_DXGIBC7SRGB          = 99;
+constexpr std::size_t   s_DDSHeightOffset      = 12;
+constexpr std::size_t   s_DDSWidthOffset       = 16;
+constexpr std::size_t   s_DDSMipOffset         = 28;
+constexpr std::size_t   s_DDSFourCCOffset      = 84;
+constexpr std::size_t   s_DDSFormatOffset      = 128;
+constexpr std::size_t   s_DDSFlagsOffset       = 8;
+constexpr std::uint32_t s_DDSFlagsWithoutPitch = 0x1007;
+constexpr std::size_t   s_DDSCaps2Offset       = 112;
+constexpr std::uint32_t s_DDSCubeMapCaps       = 0xFE00;
+constexpr std::size_t   s_DDSArraySizeOffset   = 140;
+constexpr std::size_t   s_DDSAlphaModeOffset   = 144;
+constexpr std::size_t   s_LargeBlockBytes      = 16;
 
 using TestTexel = std::array<std::uint8_t, GoldSrcRender::RGBABytes>;
 
@@ -2034,8 +2040,62 @@ static void TestDDSImageEdges()
         Require(run.summary.statistics.materialImageCount == 1 && run.diagnostics.empty() && run.files.size() == 2, "a DDS file that only gives a PNG image");
     }
 
-    const auto run = ConvertWith(cutImage);
-    Require(run.summary.statistics.materialImageCount == 0 && HasDiagnostic(run, DiagnosticCode::MissingMaterialImage), "a truncated DDS file does not decode");
+    //An array and a cube map, which GoldSrc does not load either.
+    auto array = whole;
+    PatchUInt32(array, s_DDSArraySizeOffset, 2);
+
+    auto cubeMap = whole;
+    PatchUInt32(cubeMap, s_DDSCaps2Offset, s_DDSCubeMapCaps);
+
+    for (const auto& dds : {cutImage, array, cubeMap})
+    {
+        const auto run = ConvertWith(dds);
+        Require(run.summary.statistics.materialImageCount == 0 && HasDiagnostic(run, DiagnosticCode::MissingMaterialImage), "a truncated DDS file and one of several images do not decode");
+    }
+
+    //The alpha mode of the extended header is kept.
+    constexpr std::uint32_t s_PremultipliedAlpha = 2;
+    auto                    premultiplied        = whole;
+    PatchUInt32(premultiplied, s_DDSAlphaModeOffset, s_PremultipliedAlpha);
+    const auto premultipliedRun = ConvertWith(premultiplied);
+    Require(premultipliedRun.files.size() == 3 && ReadUInt32(premultipliedRun.files[1].bytes, s_DDSAlphaModeOffset) == s_PremultipliedAlpha, "the copy keeps the file's alpha mode");
+}
+
+//Pixel layouts of DDS files, decoded alone: a BC1 block whose rows differ, cut by an odd size, and 16-bit pixels with
+//alpha.
+static void TestDDSPixels()
+{
+    constexpr std::uint16_t         s_Red       = 0xF800;
+    constexpr std::uint16_t         s_Blue      = 0x001F;
+    constexpr std::uint32_t         s_CutWidth  = 3;
+    constexpr std::uint32_t         s_CutHeight = 2;
+    constexpr std::uint8_t          s_FirstRow  = 0x04; //Red, blue, red, red.
+    constexpr std::uint8_t          s_SecondRow = 0x55; //Blue.
+    const std::vector<std::uint8_t> block       = {s_Red & 0xFF, s_Red >> 8, s_Blue & 0xFF, s_Blue >> 8, s_FirstRow, s_SecondRow, 0, 0};
+
+    auto blocks = MakeTestDDS(block, 0);
+    PatchUInt32(blocks, s_DDSWidthOffset, s_CutWidth);
+    PatchUInt32(blocks, s_DDSHeightOffset, s_CutHeight);
+
+    const std::vector<std::uint8_t> blockTexels = {255, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255};
+
+    DecodedImage image;
+    Require(GoldSrcAssetConverter::DecodeImage(blocks.data(), blocks.size(), image) && image.width == s_CutWidth && image.height == s_CutHeight && image.texels == blockTexels, "a BC1 block, its rows top to bottom, cut to the image");
+
+    constexpr std::size_t   s_PixelFormatOffset = 80;
+    constexpr std::uint32_t s_RGBAlphaFlags     = 0x41;
+    constexpr std::uint32_t s_PixelBits         = 16;
+    constexpr std::uint32_t s_PixelFormat[]     = {s_RGBAlphaFlags, 0, s_PixelBits, 0x7C00, 0x03E0, 0x001F, 0x8000};
+    auto                    pixels              = MakeTestDDS({}, 0);
+    PatchUInt32(pixels, s_DDSWidthOffset, 2);
+    PatchUInt32(pixels, s_DDSHeightOffset, 1);
+    for (std::size_t i = 0; i < std::size(s_PixelFormat); ++i)
+        PatchUInt32(pixels, s_PixelFormatOffset + i * sizeof(std::uint32_t), s_PixelFormat[i]);
+    PatchUInt32(pixels, s_DDSFlagsOffset, s_DDSFlagsWithoutPitch);
+    pixels.insert(pixels.end(), {0x00, 0xFC, 0x1F, 0x00}); //Opaque red, transparent blue.
+
+    const std::vector<std::uint8_t> pixelTexels = {255, 0, 0, 255, 0, 0, 255, 0};
+    Require(GoldSrcAssetConverter::DecodeImage(pixels.data(), pixels.size(), image) && image.texels == pixelTexels, "A1R5G5B5 pixels keep their alpha");
 }
 
 //The translucent replacement TestBlendedMaterials draws texture 1 as: s_GlassSize texels square, its colors starting at
@@ -2822,6 +2882,7 @@ int main(int argc, char** argv)
     TestMaterialFile();
     TestDDSImages();
     TestDDSImageEdges();
+    TestDDSPixels();
     TestBlendedMaterials();
     TestFullbrightMaterials();
     TestAdditiveMaterials();

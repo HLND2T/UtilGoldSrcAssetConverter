@@ -729,7 +729,9 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
         if (!pLoaded)
             return std::nullopt;
 
-        const auto ddsImage = packed.count ? -1 : AddFileDDSImage(sources, kind, TextureEncoding::Linear, document);
+        //Glass has no maps (see MakeGlassMaterial).
+        const bool bCopied  = !packed.count && !textureMaterial.glassTint;
+        const auto ddsImage = !bCopied ? -1 : AddFileDDSImage(sources, kind, TextureEncoding::Linear, document);
 
         return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap, ddsImage};
     };
@@ -1635,14 +1637,18 @@ static nlohmann::json MakeDependencyRecords(const std::vector<StudioMaterialDepe
     return records;
 }
 
+//What the cache key appends to the digest of an image file that does not decode.
+constexpr char s_UndecodableMark[] = "!";
+
 //The digest of the files the material file's images were looked up in, for the cache key: for each, the length of its
-//path, its path and its SHA-256, empty for a missing file, separated so that no two lists give the same bytes.
+//path, its path and its SHA-256, empty for a missing file and marked for one that does not decode, separated so that no
+//two lists give the same bytes.
 static std::string HashDependencies(const std::vector<StudioMaterialDependency>& dependencies)
 {
     std::string bytes;
 
     for (const auto& dependency : dependencies)
-        bytes += std::to_string(dependency.path.size()) + ":" + dependency.path + ":" + dependency.sha256 + ";";
+        bytes += std::to_string(dependency.path.size()) + ":" + dependency.path + ":" + dependency.sha256 + (dependency.bUndecodable ? s_UndecodableMark : "") + ";";
 
     return HashBytes(bytes.data(), bytes.size());
 }

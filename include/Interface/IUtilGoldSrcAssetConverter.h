@@ -261,7 +261,7 @@ enum class DiagnosticCode : std::uint32_t
     //earlier entity naming it, or none.
     MissingMaterialImage,
     //An image a material file names in a format the converter does not decode, which the engine may load: any but TGA,
-    //PNG, BMP and JPEG, by its extension, such as DDS. The texture keeps the image of an earlier entity naming it, or
+    //PNG, BMP, JPEG and DDS, by its extension, such as WebP. The texture keeps the image of an earlier entity naming it, or
     //none.
     UnsupportedMaterialImage,
     //A "Packed_" texture whose image does not divide into its columns: it is converted as a texture of one image.

@@ -18,6 +18,9 @@ enum class TextureEncoding
     Linear
 };
 
+//Whether a DDS file holds one 2D image, the only ones GoldSrc loads: not a cube map, a volume or an array.
+bool IsSingleImageDDS(const std::uint8_t* pFile, std::size_t bytes);
+
 //Makes dds a copy of a DDS file that a texture of encoding samples as it samples the PNG image DecodeImage gives: the
 //same blocks and mip levels, under a header naming the sRGB or the linear format. GoldSrc reads every file as it
 //stores its values, so the format the file names does not tell its use. Returns false, leaving dds alone, for a file

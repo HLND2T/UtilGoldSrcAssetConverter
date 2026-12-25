@@ -263,8 +263,8 @@ animation and first person play, are left to the original MDL.
 Images are looked up as the engine does (`GoldSrcRender::ListStudioMaterialImagePaths`): the value itself when it starts
 with `models/` or `models\`, then under `gfx/`; a value without extension gets `.tga`. The reader is asked for each path
 with `/` separators until one is there. The converter decodes TGA, PNG, BMP, JPEG and DDS, as FreeImage reads them, and
-embeds them as PNG. A file of these formats that does not decode, an uncompressed TGA file that ends before its last
-texel included, is passed over for the next path, as the engine's loader fails on it; a file of another format, such as
+embeds them as PNG. A file of these formats that does not decode, an uncompressed TGA or a DDS file that ends before its
+last texel included, is passed over for the next path, as the engine's loader fails on it; a file of another format, such as
 KTX or WebP, which the engine may load, ends the lookup with `UnsupportedMaterialImage`. When no path gives an
 image the lookup reports `MissingMaterialImage`. A texture named by several entities draws the image of the last one
 whose image loads, as the engine keeps the earlier image when a later one fails; the other values are the last entity's.
@@ -288,10 +288,13 @@ parallax and specular maps name it as `ddsImage`. Its blocks are the source file
 for a base color map and the linear one for the other maps, since the engine reads both kinds alike and files name
 either. The manifest lists the files with their digests in `externalImages`. There is none, only the PNG image, for:
 
-- BC6H, which has no sRGB format, BC4, which samples as red rather than gray, and uncompressed files;
+- BC6H, which has no sRGB format, BC5 as a base color map for the same reason, BC4, which samples as red rather than gray, and uncompressed files;
 - a size that is not a multiple of 4, or a file that ends before the last mip level its header names;
 - an additive replacement, whose texels are converted, and the images of a `Packed_` texture, which hold colors and
-  data in one image.
+  data in one image;
+- the maps of a glass texture other than its base color, which its material leaves out.
+
+As in the engine, a file that is not one 2D image (a cube map, a volume or an array) does not decode.
 
 ## Packed textures
 
@@ -350,7 +353,7 @@ models/scientist.mdl  ->  models/scientist/scientist.glb
 - The CLI renames each temporary file into place, the GLB first and the manifest last. Until the manifest succeeds it
   keeps a copy of every other file it replaces, with `.bak` appended to its name. If publication fails it restores the
   copies and removes the files it created. DDS files of an earlier conversion that the new one does not write stay.
-  A reader must check `renderAssetSHA256` before use because it can observe the interval between renames.
+  A reader must check `renderAssetSHA256`, and `sha256` of the `externalImages` it reads, before use because it can observe the interval between renames.
   After an interruption or failed restore, compare the GLB and backup against the manifest digest before recovery.
   The CLI refuses to overwrite existing temporary or backup files. Custom output sinks handle their own recovery.
 
