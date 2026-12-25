@@ -1747,6 +1747,37 @@ static bool IsNearIntensity(double expected, double actual)
     return std::fabs(expected - actual) <= s_UnitTolerance * std::max(1.0, std::fabs(expected));
 }
 
+//Light entities that only instruct the light compiler, which renamed them to a light class, shine no light.
+static void TestLightCompilerInstructions()
+{
+    struct InstructionCase
+    {
+        const char* szFields;
+        bool        bShines;
+    };
+    const InstructionCase cases[] = {
+        {"\"_light\" \"20000\"\n\"_tex\" \"~SPOTYELLOW\"\n", false},
+        {"\"_light\" \"bad\"\n\"_tex\" \"~SPOTYELLOW\"\n", false},
+        {"\"_light\" \"100\"\n\"convertfrom\" \"light_shadow\"\n", false},
+        {"\"_light\" \"100\"\n\"convertfrom\" \"light_bounce\"\n", false},
+        {"\"_light\" \"100\"\n\"_tex\" \"\"\n", true},
+        {"\"_light\" \"100\"\n\"convertfrom\" \"light\"\n", true}};
+
+    for (const auto* szClass : {"light", "light_spot"})
+    {
+        for (const auto& test : cases)
+        {
+            ConversionRun run;
+            const auto    document = ConvertAndParse(MakeBSPWithLightFields(test.szFields, szClass), {}, run);
+            const auto    entity   = FindEntityNode(document, ConverterTestLightEntity);
+            Require(entity >= 0, "an entity that instructs the light compiler keeps its node");
+            Require(PointLightCount(document) == (test.bShines ? 1 : 0), "only light entities that shine themselves gain a light");
+            Require(document.gltf["nodes"][entity].contains("children") == test.bShines, "an entity without a light has no light child");
+            Require(!HasDiagnostic(run.result, DiagnosticCode::InvalidEntityValue), "the values of an entity without a light are not read as a light's");
+        }
+    }
+}
+
 static void TestPointLightEntities()
 {
     ConversionRun    baselineRun;
@@ -5295,6 +5326,7 @@ int main(int argc, char** argv)
     TestEntvarsKeyCase();
     TestSpawnClearedEntityAngles();
     TestPointLightEntities();
+    TestLightCompilerInstructions();
     TestPointLightStyles();
     TestPointLightIntensityScale();
     TestEnvironmentLight();
