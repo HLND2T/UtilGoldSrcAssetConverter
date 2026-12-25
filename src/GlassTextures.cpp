@@ -13,6 +13,9 @@ namespace GoldSrcAssetConverter
 //The glass texture list key holding the names.
 constexpr char s_GlassTexturesKey[] = "textures";
 
+//What the name of a glass texture contains, in lower case (see ContainsGlassWord).
+constexpr char s_GlassWord[] = "glass";
+
 //Faces of a closed piece of glass that a ray crosses: it enters through one and leaves through another.
 constexpr double s_GlassFacesCrossed = 2;
 
@@ -81,6 +84,11 @@ bool ParseGlassTextureList(std::string_view text, std::set<std::string>& names, 
 bool IsGlassTextureName(const std::set<std::string>& names, std::string_view textureName)
 {
     return names.count(ToLowerASCII(textureName)) != 0;
+}
+
+bool ContainsGlassWord(std::string_view textureName)
+{
+    return ToLowerASCII(textureName).find(s_GlassWord) != std::string::npos;
 }
 
 std::string MakeGlassTexturesKey(const std::set<std::string>& names)

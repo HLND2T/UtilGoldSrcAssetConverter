@@ -485,8 +485,9 @@ struct MDLConversionOptions
     float scaleFactor{1.0f};
 
     //Glass: a texture whose name, without its ".bmp", is on the glass texture list (MDLConversionRequestView::
-    //szGlassTextures) and that is not masked becomes thin glass (KHR_materials_transmission + KHR_materials_ior), tinted
-    //by the average color of its image, which shadows no light (docs/MDLConversion.md, "Glass").
+    //szGlassTextures), or that is additive, not fullbright and has "glass" in its name, becomes thin glass
+    //(KHR_materials_transmission + KHR_materials_ior), which shadows no light, unless it is masked. The average color of
+    //its image tints it, but for an additive one, which is clear (docs/MDLConversion.md, "Glass").
     bool bExportGlass{true};
 };
 

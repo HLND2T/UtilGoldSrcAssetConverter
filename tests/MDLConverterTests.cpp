@@ -2307,6 +2307,9 @@ constexpr double s_ExpectedGlassIOR         = 1.5;
 constexpr double s_ExpectedTransmission     = 1;
 constexpr double s_TintTolerance            = 1e-6;
 constexpr double s_TestChannelMax           = 255.0;
+constexpr char   s_GlassWordTextureName[]   = "Mask_GLASS1.bmp";
+
+static const json s_ClearFactor = json::array({1.0, 1.0, 1.0, 1.0});
 
 //The sRGB decoding of a channel in [0, 1], written out again rather than taken from SRGBToLinear, so that the tint is
 //checked against a reference independent of the conversion.
@@ -2320,9 +2323,8 @@ static double DecodeSRGB(double value)
     return value <= s_LinearSegmentEnd ? value / s_LinearSlope : std::pow((value + s_Offset) / (1 + s_Offset), s_Gamma);
 }
 
-//Whether material is glass, tinted by the square root of the average linear color of the texels of its glTF texture
-//glassTexture, which it names without sampling it.
-static bool IsGlassMaterial(const Document& document, const json& material)
+//Whether material is thin glass, whatever its tint, that names its glTF texture glassTexture without sampling it.
+static bool IsThinGlassMaterial(const json& material)
 {
     const auto& goldsrc = material["extras"]["goldsrc"];
     const auto& pbr     = material["pbrMetallicRoughness"];
@@ -2333,11 +2335,27 @@ static bool IsGlassMaterial(const Document& document, const json& material)
     if (!bGlassExtras || !bExtensions || pbr.contains("baseColorTexture"))
         return false;
 
-    const bool bThinGlass = material["extensions"][TransmissionExtension]["transmissionFactor"] == s_ExpectedTransmission &&
+    return material["extensions"][TransmissionExtension]["transmissionFactor"] == s_ExpectedTransmission &&
         material["extensions"][IorExtension]["ior"] == s_ExpectedGlassIOR && pbr["roughnessFactor"] == 0 && pbr["metallicFactor"] == 0;
+}
+
+//Whether material is glass that lets all light through and emits none.
+static bool IsClearGlassMaterial(const json& material)
+{
+    return IsThinGlassMaterial(material) && material["pbrMetallicRoughness"].value("baseColorFactor", s_ClearFactor) == s_ClearFactor && !material.contains("emissiveFactor");
+}
+
+//Whether material is glass, tinted by the square root of the average linear color of the texels of its glTF texture
+//glassTexture.
+static bool IsGlassMaterial(const Document& document, const json& material)
+{
+    if (!IsThinGlassMaterial(material))
+        return false;
+
+    const auto& pbr = material["pbrMetallicRoughness"];
 
     int        width{}, height{};
-    const auto texels = DecodeTexture(document, goldsrc["glassTexture"].get<int>(), width, height);
+    const auto texels = DecodeTexture(document, material["extras"]["goldsrc"]["glassTexture"].get<int>(), width, height);
     const auto count  = texels.size() / GoldSrcRender::RGBABytes;
 
     bool bTint = count != 0;
@@ -2353,7 +2371,7 @@ static bool IsGlassMaterial(const Document& document, const json& material)
         bTint                 = bTint && std::fabs(pbr["baseColorFactor"][channel].get<double>() - expected) < s_TintTolerance;
     }
 
-    return bThinGlass && bTint && pbr["baseColorFactor"][s_AlphaChannel] == 1;
+    return bTint && pbr["baseColorFactor"][s_AlphaChannel] == 1;
 }
 
 //A texture on the glass texture list, named whatever the case of its letters and with or without ".bmp", becomes thin
@@ -2397,7 +2415,7 @@ static void TestGlassMaterials()
     const auto maskedPackage = ReadPackage(ConvertModel(maskedRequest), "mdl_glass_masked.glb");
     Require(maskedPackage.document.gltf["materials"][0]["alphaMode"] == "MASK", "a masked texture is no glass");
 
-    //An additive texture on the list is glass too, tinted by and naming its diffuse image, not the additive image the
+    //An additive texture on the list is glass too, clear and naming its diffuse image, not the additive image the
     //converter would derive from it, whose colors are scaled to full intensity: its texels, all of palette entry 0, take
     //an unsaturated color that the scaling changes.
     constexpr std::array<std::uint8_t, s_TestPaletteChannels> s_UnsaturatedColor{128, 64, 32};
@@ -2409,8 +2427,13 @@ static void TestGlassMaterials()
     auto additiveRequest   = request;
     additiveRequest.pModel = &additive.bytes;
 
-    const auto additivePackage = ReadPackage(ConvertModel(additiveRequest), "mdl_glass_additive.glb");
-    Require(IsGlassMaterial(additivePackage.document, additivePackage.document.gltf["materials"][0]), "an additive texture on the list is glass of its diffuse image");
+    const auto  additivePackage = ReadPackage(ConvertModel(additiveRequest), "mdl_glass_additive.glb");
+    const auto& additiveGlass   = additivePackage.document.gltf["materials"][0];
+    Require(IsClearGlassMaterial(additiveGlass), "an additive texture on the list is clear glass");
+
+    int        width{}, height{};
+    const auto texels = DecodeTexture(additivePackage.document, additiveGlass["extras"]["goldsrc"]["glassTexture"].get<int>(), width, height);
+    Require(std::equal(s_UnsaturatedColor.begin(), s_UnsaturatedColor.end(), texels.begin()), "the glass of an additive texture names its diffuse image");
 
     auto noGlass                 = request;
     noGlass.options.bExportGlass = false;
@@ -2432,6 +2455,37 @@ static void TestGlassMaterials()
     invalid.szGlassTextures = s_InvalidGlassTextures;
     Require(ConvertModel(invalid).summary.error == ConversionError::InvalidRequest, "a list that is not valid fails the conversion, even without glass");
     Require(ComputeModelCacheKey(invalid).summary.error == ConversionError::InvalidRequest, "a list that is not valid fails the cache key");
+}
+
+//An additive texture with "glass" in its name, whatever its case, becomes clear thin glass without being on the glass
+//texture list. A texture that is not additive, is fullbright or is masked as well, or has another name does not, nor
+//does any with bExportGlass false.
+static void TestGlassReflectionTextures()
+{
+    const auto IsGlassWith = [](const char* szName, std::uint32_t flags, bool bExportGlass) {
+        auto file = MakePlainTestMDL();
+        PatchTextureName(file, 0, szName);
+        PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, flags);
+
+        TestRequest request;
+        request.pModel               = &file.bytes;
+        request.szGlassTextures      = s_OtherGlassTextures;
+        request.options.bExportGlass = bExportGlass;
+
+        const auto  package  = ReadPackage(ConvertModel(request), "mdl_glass_reflections.glb");
+        const auto& material = package.document.gltf["materials"][0];
+        Require(material["extras"]["goldsrc"]["flags"] == flags, "the material keeps the flags of its texture");
+
+        return IsClearGlassMaterial(material);
+    };
+
+    Require(IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive, true), "an additive texture named after glass is clear glass");
+    Require(IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive | MDLTextureChrome, true), "an additive chrome texture named after glass is clear glass");
+    Require(!IsGlassWith(s_GlassWordTextureName, 0, true), "a texture that is not additive is no glass for its name");
+    Require(!IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive | MDLTextureFullbright, true), "a fullbright texture glows");
+    Require(!IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive | MDLTextureMasked, true), "a masked texture is no glass");
+    Require(!IsGlassWith(s_GlassTextureName, MDLTextureAdditive, true), "an additive texture of another name is no glass");
+    Require(!IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive, false), "without glass, no texture becomes glass");
 }
 
 //The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
@@ -2911,6 +2965,7 @@ int main(int argc, char** argv)
     TestFullbrightMaterials();
     TestAdditiveMaterials();
     TestGlassMaterials();
+    TestGlassReflectionTextures();
     TestInvalidMaterialFile();
     TestCacheKeyWithoutConversion();
     TestPackedTextures();
