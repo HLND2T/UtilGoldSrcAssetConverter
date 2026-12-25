@@ -1460,10 +1460,25 @@ static bool IsSpotLightEntity(const BSPEntityInfo& info)
     return info.classname == "light_spot" && info.modelKind != BSPEntityModelKind::Inline;
 }
 
-//Whether the entity is a light entity AddLocalLights may export: a point or a spot light entity.
-static bool IsLocalLightEntity(const BSPEntityInfo& info)
+//Whether a light entity only instructs the light compiler and shines no light itself. VHLT-derived compilers write such
+//an entity into the BSP under a light class: a light_surface, which sets the texture light of the faces showing the
+//texture "_tex", and a light_shadow or light_bounce, which "convertfrom" names.
+static bool IsLightCompilerInstruction(const BSPEntity& entity)
 {
-    return IsPointLightEntity(info) || IsSpotLightEntity(info);
+    const auto* pTexture = entity.FindValue("_tex");
+
+    if (pTexture && !pTexture->empty())
+        return true;
+
+    const auto* pOriginalClass = entity.FindValue("convertfrom");
+
+    return pOriginalClass && (*pOriginalClass == "light_shadow" || *pOriginalClass == "light_bounce");
+}
+
+//Whether the entity is a light entity AddLocalLights may export: a point or a spot light entity that shines itself.
+static bool IsLocalLightEntity(const BSPEntity& entity, const BSPEntityInfo& info)
+{
+    return (IsPointLightEntity(info) || IsSpotLightEntity(info)) && !IsLightCompilerInstruction(entity);
 }
 
 //Whether the options export point and spot lights: they keep point entities, and their point light multiplier is not 0.
@@ -1484,7 +1499,7 @@ static std::vector<std::uint32_t> FindExportedLocalLights(const BSPConversionSou
         {
             tinygltf::Light light;
 
-            if (IsLocalLightEntity(source.entityInfos[entity]) && ParseLightValue(source.entities[entity], light))
+            if (IsLocalLightEntity(source.entities[entity], source.entityInfos[entity]) && ParseLightValue(source.entities[entity], light))
                 lights.push_back(entity);
         }
     }
@@ -1684,9 +1699,10 @@ static SpotLightCone ReadSpotLightCone(const BSPEntity& entity, std::size_t enti
 ====================
 AddLocalLights
 
-Only preserved point entities of class "light" and "light_spot" gain a child with a point or a spot light. The
-original node and metadata stay intact. The child's extras name the entity's lightstyle, which a renderer scales the
-light by as GoldSrc scales the lightmap layer of the style (switched and animated lights), and its targetname. The
+Only preserved point entities of class "light" and "light_spot" gain a child with a point or a spot light, but not
+those that only instruct the light compiler (see IsLightCompilerInstruction). The original node and metadata stay
+intact. The child's extras name the entity's lightstyle, which a renderer scales the light by as GoldSrc scales the
+lightmap layer of the style (switched and animated lights), and its targetname. The
 intensity is calibrated against the sun as qrad weighs the two (see s_QRADPointLightPeakDivisor), times the request's
 multiplier; a spot light is calibrated as a point light, which matches qrad's spot light on its axis (qrad also
 dims it by the cosine of the angle off its axis, which glTF's spot cone does not). Compensate intensity for the root scale
@@ -1713,7 +1729,7 @@ static bool AddLocalLights(const BSPConversionSource& source, const BSPSceneNode
         const auto  index = nodes.entityNodes[entity];
         const auto& info  = source.entityInfos[entity];
 
-        if (index < 0 || !IsLocalLightEntity(info))
+        if (index < 0 || !IsLocalLightEntity(source.entities[entity], info))
             continue;
 
         const bool      bSpot = IsSpotLightEntity(info);

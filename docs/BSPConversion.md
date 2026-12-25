@@ -130,6 +130,13 @@ Every preserved point entity whose classname is exactly `light` gains a `<entity
 `extras.goldsrc` metadata. The light child has an identity transform, inherits the entity's position, and does not
 duplicate its entity identity. Entity statistics count the original entities, not these generated children.
 
+Some `light` and `light_spot` entities shine no light: they instruct the light compiler, and VHLT-derived compilers
+rename them to a light class in the BSP. An entity with a nonempty `_tex` was a `light_surface`, which sets the texture
+light of the faces showing that texture; its `_light` is in the units of texture lights, often thousands. An entity
+whose `convertfrom` is `light_shadow` or `light_bounce` changes how faces shadow or reflect. Since ConverterVersion 46
+these keep their entity node and gain no light. The converter does not apply their settings: texture lights take the
+built-in tables (see "Materials and textures").
+
 `_light` accepts exactly 1, 3 or 4 whitespace-separated finite nonnegative numbers, using the last matching key:
 
 | Input | Linear contribution vector `V` |
@@ -231,6 +238,8 @@ of brush entities as glass volumes, with `BSPConversionOptions::bExportGlassVolu
 diagnostic (see "Glass volumes"). ConverterVersion 45 reads the keys of the entvars fields whatever their case
 (`model`, `origin`, `angles`, `targetname`, `globalname`, `spawnflags`, `effects`, `frame` and the render keys), as the
 game's `EntvarsKeyvalue` does; `classname`, `angle` and the keys of the lights still compare with case.
+ConverterVersion 46 exports no point or spot light for entities that only instruct the light compiler (see "Entity
+point lights").
 
 ### Water of brush entities
 
