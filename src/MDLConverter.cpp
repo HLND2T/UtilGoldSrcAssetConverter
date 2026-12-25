@@ -961,7 +961,7 @@ static bool IsGlassReflectionTexture(std::string_view textureName, std::uint32_t
     const bool bAdditive   = flags & GoldSrcRender::MDLTextureAdditive;
     const bool bFullbright = flags & GoldSrcRender::MDLTextureFullbright;
 
-    return bAdditive && !bFullbright && ContainsGlassWord(textureName);
+    return bAdditive && !bFullbright && IsNamedAfterGlass(textureName);
 }
 
 //Whether the texture textureName, drawn with flags, is glass: its name, without the extension s_TextureNameExtension,

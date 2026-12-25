@@ -7,14 +7,18 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <iterator>
 
 namespace GoldSrcAssetConverter
 {
 //The glass texture list key holding the names.
 constexpr char s_GlassTexturesKey[] = "textures";
 
-//What the name of a glass texture contains, in lower case (see ContainsGlassWord).
+//What the name of a glass texture contains, in lower case (see IsNamedAfterGlass).
 constexpr char s_GlassWord[] = "glass";
+
+//What the name of the texture of a lens contains, in this case (see IsNamedAfterGlass).
+constexpr std::string_view s_LensWords[] = {"Lens", "_lens"};
 
 //Faces of a closed piece of glass that a ray crosses: it enters through one and leaves through another.
 constexpr double s_GlassFacesCrossed = 2;
@@ -86,9 +90,16 @@ bool IsGlassTextureName(const std::set<std::string>& names, std::string_view tex
     return names.count(ToLowerASCII(textureName)) != 0;
 }
 
-bool ContainsGlassWord(std::string_view textureName)
+bool IsNamedAfterGlass(std::string_view textureName)
 {
-    return ToLowerASCII(textureName).find(s_GlassWord) != std::string::npos;
+    const auto IsInName = [&](std::string_view word) {
+        return textureName.find(word) != std::string_view::npos;
+    };
+
+    const bool bGlass = ToLowerASCII(textureName).find(s_GlassWord) != std::string::npos;
+    const bool bLens  = std::any_of(std::begin(s_LensWords), std::end(s_LensWords), IsInName);
+
+    return bGlass || bLens;
 }
 
 std::string MakeGlassTexturesKey(const std::set<std::string>& names)

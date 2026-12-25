@@ -35,8 +35,9 @@ bool ParseGlassTextureList(std::string_view text, std::set<std::string>& names, 
 //Whether the texture name is one of names (ParseGlassTextureList's), whatever the case of its ASCII letters.
 bool IsGlassTextureName(const std::set<std::string>& names, std::string_view textureName);
 
-//Whether the texture name says that it is glass: it contains "glass", whatever the case of its ASCII letters.
-bool ContainsGlassWord(std::string_view textureName);
+//Whether the texture name says that it is glass or a lens: it contains "glass", whatever the case of its ASCII letters,
+//or "Lens" or "_lens", as written, so that other words which happen to hold the letters do not count.
+bool IsNamedAfterGlass(std::string_view textureName);
 
 //The cache key part of the glass texture names (ParseGlassTextureList's): a digest of the sorted names, which the same
 //list gives whatever its order, case or duplicates.

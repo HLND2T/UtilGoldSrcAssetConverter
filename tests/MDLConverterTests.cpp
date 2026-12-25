@@ -2457,7 +2457,7 @@ static void TestGlassMaterials()
     Require(ComputeModelCacheKey(invalid).summary.error == ConversionError::InvalidRequest, "a list that is not valid fails the cache key");
 }
 
-//An additive texture with "glass" in its name, whatever its case, becomes clear thin glass without being on the glass
+//An additive texture with "glass" in its name, whatever its case, or with "Lens" or "_lens", as written, becomes clear thin glass without being on the glass
 //texture list. A texture that is not additive, is fullbright or is masked as well, or has another name does not, nor
 //does any with bExportGlass false.
 static void TestGlassReflectionTextures()
@@ -2481,6 +2481,10 @@ static void TestGlassReflectionTextures()
 
     Require(IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive, true), "an additive texture named after glass is clear glass");
     Require(IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive | MDLTextureChrome, true), "an additive chrome texture named after glass is clear glass");
+    Require(IsGlassWith("Goggle_Lens.bmp", MDLTextureAdditive, true), "an additive texture of a lens is clear glass");
+    Require(IsGlassWith("GoggleLens.bmp", MDLTextureAdditive, true), "a lens needs no separator before a capital");
+    Require(IsGlassWith("goggle_lens.bmp", MDLTextureAdditive, true), "a lens in lower case follows a separator");
+    Require(!IsGlassWith("gogglelens.bmp", MDLTextureAdditive, true), "the letters of a lens within a word are no glass");
     Require(!IsGlassWith(s_GlassWordTextureName, 0, true), "a texture that is not additive is no glass for its name");
     Require(!IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive | MDLTextureFullbright, true), "a fullbright texture glows");
     Require(!IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive | MDLTextureMasked, true), "a masked texture is no glass");

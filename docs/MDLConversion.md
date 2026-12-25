@@ -218,9 +218,9 @@ that is not valid fails the conversion with `InvalidRequest`, even with glass of
 testing cuts out the holes of a masked texture, is glass, unless `MDLConversionOptions::bExportGlass` is false (the
 CLI's `--no-glass`).
 
-So is an additive texture (`MDLTextureAdditive`) with `glass` in its name, whatever its case, that is neither masked nor
-`MDLTextureFullbright`, such as `battery_glass.bmp` or `Gasmask_glass.bmp`, whatever the list says
-(HLND2T/HLND2T-DiligentGraphics#2778). GoldSrc models draw a pane of glass that way: the texture holds the reflections,
+So is an additive texture (`MDLTextureAdditive`) with `glass` in its name, whatever its case, or with `Lens` or `_lens`,
+in this case, that is neither masked nor `MDLTextureFullbright`, such as `battery_glass.bmp` or `Grunt_Goggle_Lens.bmp`,
+whatever the list says (HLND2T/HLND2T-DiligentGraphics#2778). GoldSrc models draw a pane of glass that way: the texture holds the reflections,
 painted on black, and adds them to what lies behind. Renderers that let light through the glass reflect the scene in it
 instead. A fullbright additive texture glows by itself, as the light of a lamp does, and stays emissive.
 
