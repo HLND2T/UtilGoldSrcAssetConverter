@@ -830,8 +830,8 @@ static nlohmann::json MakeMapRecord(const StudioMap& map, const Vector2& texcoor
 //textures with MDLTextureAlpha are blended by the alpha of their base color, as GoldSrc draws them, even when also
 //masked, without a cutoff: the masked texels of their own image are transparent either way, though GoldSrc discards the
 //alpha below its cutoff that a replacement or filtering gives, which BLEND keeps; other masked textures alpha tested;
-//textures with MDLTextureDoubleFace double sided. Metallic 0 and roughness 1, as GoldSrc lights models without specular
-//reflection; what glTF has no counterpart for is kept in extras.goldsrc.
+//textures with MDLTextureDoubleFace double sided. Metallic 0, roughness 1 and no specular reflection (see
+//DisableSpecularReflection), unless the texture has a base specular or a specular map; what glTF has no counterpart for is kept in extras.goldsrc.
 static tinygltf::Material MakeTexturedMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
 {
     const auto& baseColor      = textureMaterial.baseColor;
@@ -867,6 +867,15 @@ static tinygltf::Material MakeTexturedMaterial(std::uint32_t texture, const Stud
             SetEmissiveStrength(material, s_FullbrightEmissiveStrength);
             AddExtensionUsed(gltf, EmissiveStrengthExtension);
         }
+    }
+
+    //A material file may ask for highlights, which glTF has no counterpart of: its material keeps glTF's reflection.
+    const bool bSpecular = textureMaterial.bBaseSpecular || textureMaterial.specular.image >= 0;
+
+    if (!bSpecular)
+    {
+        DisableSpecularReflection(material);
+        AddExtensionUsed(gltf, SpecularExtension);
     }
 
     if (bAdditive || bAlpha)

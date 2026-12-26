@@ -61,6 +61,9 @@ is a new field. Packages made by an earlier version keep their shells: convert t
 `StudioConverterVersion` 12 exports additive textures named after glass as clear thin glass, and leaves the glass of
 additive textures on the glass texture list untinted (see "Glass"). The schema versions stay: no field changes.
 
+`StudioConverterVersion` 13 gives materials no specular reflection, but for glass and textures with a base specular or a
+specular map (see "Materials"). The schema versions stay.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -193,7 +196,10 @@ A material per texture of the texture header, in texture order, including textur
   cutoff. The masked texels of its own image are transparent either way, but where a replacement or filtering gives an
   alpha between 0 and 1, the package blends all of it, while GoldSrc, alpha testing a masked texture, discards what is
   below its cutoff and blends the rest. `MDLTextureDoubleFace` makes it double sided.
-- Metallic 0 and roughness 1, as GoldSrc lights models without specular reflection.
+- Metallic 0, roughness 1 and `KHR_materials_specular` with a `specularFactor` of 0, as GoldSrc lights models without
+  specular reflection: a glTF nonmetal reflects 4% of the light specularly whatever its roughness, which veils dark
+  textures in gray. A texture whose material file sets `base_specular`, or that has a specular map, keeps glTF's default
+  reflection.
 - Samplers repeat. The texture's own image is mipmapped (`LINEAR_MIPMAP_LINEAR`) unless its file's flags have
   `MDLTextureNoMips` (`LINEAR`); an image of the material file is mipmapped unless the flags after the entity naming it
   have it.

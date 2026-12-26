@@ -14,7 +14,7 @@
 namespace GoldSrcAssetConverter
 {
 //Changes whenever the same input converts to different output; part of the cache key (see BSPConversionSummary).
-constexpr std::uint32_t ConverterVersion = 46;
+constexpr std::uint32_t ConverterVersion = 47;
 
 //Version of the extras.goldsrc schema (docs/GoldSrcBSPExtrasSchema.md).
 constexpr std::uint32_t ExtrasSchemaVersion = 14;
@@ -28,7 +28,7 @@ constexpr double MaxForwardPlusCutoffLux = 1e6;
 constexpr std::uint32_t RenderManifestSchemaVersion = 2;
 
 //Changes whenever the same studio model converts to different output; part of its cache key (see MDLConversionSummary).
-constexpr std::uint32_t StudioConverterVersion = 12;
+constexpr std::uint32_t StudioConverterVersion = 13;
 
 //Version of the studio extras.goldsrc schema (docs/GoldSrcStudioExtrasSchema.md).
 constexpr std::uint32_t StudioExtrasSchemaVersion = 3;

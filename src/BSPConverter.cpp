@@ -886,6 +886,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
     auto&       model   = document.GetModel();
     bool        bSkyMaterial{};
     bool        bEmissiveMaterial{};
+    bool        bDiffuseMaterial{};
     bool        bDielectric{};
     bool        bVolume{};
 
@@ -1000,6 +1001,15 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             }
         }
 
+        //Liquids and glass shine; every other surface but the unlit sky reflects light as GoldSrc's do, diffusely alone.
+        const bool bDiffuse = !bTransmissive && key.kind != BSPGeometryKind::Sky;
+
+        if (bDiffuse)
+        {
+            DisableSpecularReflection(material);
+            bDiffuseMaterial = true;
+        }
+
         if (bWaterRipples)
         {
             material.normalTexture.index    = textures.GetWaterNormalTexture();
@@ -1040,6 +1050,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
     if (bEmissiveMaterial)
         model.extensionsUsed.push_back(EmissiveStrengthExtension);
+
+    if (bDiffuseMaterial)
+        model.extensionsUsed.push_back(SpecularExtension);
 
     if (bDielectric)
     {

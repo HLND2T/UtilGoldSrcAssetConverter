@@ -1075,6 +1075,16 @@ static bool UsesExtension(const json& gltf, const char* szExtension)
     return found != used.end();
 }
 
+constexpr char s_SpecularExtension[] = "KHR_materials_specular";
+
+//Whether the material reflects light diffusely alone.
+static bool IsDiffuseMaterial(const json& material)
+{
+    const auto extensions = material.value("extensions", json::object());
+
+    return extensions.contains(s_SpecularExtension) && extensions[s_SpecularExtension]["specularFactor"] == 0;
+}
+
 //The material every skin family draws a primitive with, by its KHR_materials_variants mappings; -1 for a family no
 //mapping names, which keeps the primitive's material.
 static std::vector<int> ReadVariantMaterials(const json& primitive, std::uint32_t families)
@@ -2395,7 +2405,8 @@ static void TestGlassMaterials()
 
     Require(IsGlassMaterial(package.document, glass) && glass["name"] == s_GlassMaterialName, "a texture on the list becomes glass named after it");
     Require(glass["extras"]["goldsrc"]["textureIndex"] == 0, "the glass material keeps its texture index");
-    Require(!plain.contains("extensions") && plain["pbrMetallicRoughness"].contains("baseColorTexture"), "a texture off the list keeps its material");
+    Require(plain["extensions"].size() == 1 && IsDiffuseMaterial(plain) && plain["pbrMetallicRoughness"].contains("baseColorTexture"), "a texture off the list keeps its material");
+    Require(!glass["extensions"].contains(s_SpecularExtension) && UsesExtension(gltf, s_SpecularExtension), "glass keeps its specular reflection");
     Require(UsesExtension(gltf, TransmissionExtension) && UsesExtension(gltf, IorExtension), "the glass extensions are declared");
 
     //The built-in list names the glass texture of glassgibs.mdl.
@@ -2723,6 +2734,7 @@ static void TestPackedTextures()
     Require(ReadTextureOffset(specularMaterial["pbrMetallicRoughness"]["baseColorTexture"]) == s_WrappedOffset && specularGoldsrc["texcoordOffset"] == json(s_WrappedOffset), "it is sampled past the last column, as GoldSrc samples it");
     Require(!ReadTextureScale(specularMaterial["normalTexture"]) && !ReadTextureOffset(specularMaterial["normalTexture"]), "a material file's normal map spans the whole packed image");
     Require(specularGoldsrc["specularMap"] == json({{"image", specularTexture["image"]}, {"texcoordScale", json::array({1.0, 1.0})}, {"texcoordOffset", json(s_SecondOffset)}}), "the specular column");
+    Require(!specularMaterial.value("extensions", json::object()).contains(s_SpecularExtension), "a material with a specular map keeps its specular reflection");
 
     //Three columns of 4 texels, a parallax and a specular column: GoldSrc's offsets are fractions of a texel, which the
     //records keep.

@@ -1366,6 +1366,13 @@ static void TestPBRMaterials()
         if (surfaceType != "water")
             Require(pbr.value("roughnessFactor", 1.0) == 1, "ordinary surfaces are rough dielectrics");
 
+        const auto specularFactor = ExtensionProperty(material, "KHR_materials_specular", "specularFactor");
+
+        if (surfaceType == "water")
+            Require(std::isnan(specularFactor), "water keeps its specular reflection");
+        else
+            Require(specularFactor == 0, "ordinary surfaces reflect light diffusely alone");
+
         Require(!material.contains("emissiveTexture") && material.value("emissiveFactor", std::vector<double>(s_EmissiveComponents, 0)) == std::vector<double>(s_EmissiveComponents, 0), "unlisted textures do not emit light");
     }
 
@@ -1376,8 +1383,8 @@ static void TestPBRMaterials()
     options.bPreserveSkyGeometry = false;
     options.bPreserveLightmaps   = false;
     const auto noSky             = ConvertAndParse(MakeConverterTestBSP(), options, run);
-    Require(noSky.gltf.value("extensionsUsed", std::vector<std::string>{}) == std::vector<std::string>{"KHR_materials_transmission", "KHR_materials_ior", "KHR_lights_punctual"},
-            "a map with water but no sky or texture lights needs only the water dielectric and punctual light extensions");
+    Require(noSky.gltf.value("extensionsUsed", std::vector<std::string>{}) == std::vector<std::string>{"KHR_materials_specular", "KHR_materials_transmission", "KHR_materials_ior", "KHR_lights_punctual"},
+            "a map with water but no sky or texture lights needs only the specular, water dielectric and punctual light extensions");
 }
 
 static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
