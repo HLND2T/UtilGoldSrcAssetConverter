@@ -136,21 +136,35 @@ static WideImage MakeHalfSize(std::uint32_t width, std::uint32_t height, const R
     return smaller;
 }
 
-//How many texels of image have each alpha.
-static std::array<std::uint64_t, s_ChannelValues> CountAlphas(const DecodedImage& image)
+//The least 16-bit alpha that rounds to one passing the alpha test.
+constexpr std::uint32_t s_WideAlphaMin = MaskedAlphaMin * s_WideScale - s_WideScale / 2;
+
+//How many texels of image pass the alpha test.
+static std::uint64_t CountPassingTexels(const DecodedImage& image)
 {
-    std::array<std::uint64_t, s_ChannelValues> counts{};
+    std::uint64_t passing{};
 
     for (std::size_t i = s_AlphaChannel; i < image.texels.size(); i += GoldSrcRender::RGBABytes)
-        ++counts[image.texels[i]];
+        passing += image.texels[i] >= MaskedAlphaMin;
+
+    return passing;
+}
+
+//How many texels of level have each alpha.
+static std::vector<std::uint64_t> CountAlphas(const WideImage& level)
+{
+    std::vector<std::uint64_t> counts(s_MaxWideChannel + 1);
+
+    for (std::size_t i = s_AlphaChannel; i < level.texels.size(); i += GoldSrcRender::RGBABytes)
+        ++counts[level.texels[i]];
 
     return counts;
 }
 
-//The alpha that must become MaskedAlphaMin for the part of a level's texels that pass the alpha test to come closest
-//to passing / total: MaskedAlphaMin itself when nothing comes closer, else the middle of the alphas that do, away from
-//those of the texels, which compression changes a little. One past the largest alpha passes no texel.
-static std::uint32_t FindAlphaThreshold(const DecodedImage& level, std::uint64_t passing, std::uint64_t total)
+//The alpha from which the texels of level must pass the alpha test for their part to come closest to passing / total:
+//s_WideAlphaMin when nothing comes closer, else the middle of the alphas that do, away from those of the texels, which
+//compression changes a little. One past the largest alpha passes no texel.
+static std::uint32_t FindAlphaThreshold(const WideImage& level, std::uint64_t passing, std::uint64_t total)
 {
     const auto counts      = CountAlphas(level);
     const auto levelTexels = static_cast<std::uint64_t>(level.width) * level.height;
@@ -160,9 +174,9 @@ static std::uint32_t FindAlphaThreshold(const DecodedImage& level, std::uint64_t
     std::uint32_t lowest{};
     std::uint32_t highest{};
 
-    for (auto threshold = static_cast<std::uint32_t>(s_ChannelValues); threshold > 0; --threshold)
+    for (auto threshold = s_MaxWideChannel + 1; threshold > 0; --threshold)
     {
-        if (threshold < s_ChannelValues)
+        if (threshold <= s_MaxWideChannel)
             levelPassing += counts[threshold];
 
         const auto actual = levelPassing * total;
@@ -179,16 +193,17 @@ static std::uint32_t FindAlphaThreshold(const DecodedImage& level, std::uint64_t
             lowest = threshold;
     }
 
-    const bool bUnscaled = lowest <= MaskedAlphaMin && MaskedAlphaMin <= highest;
+    const bool bUnscaled = lowest <= s_WideAlphaMin && s_WideAlphaMin <= highest;
 
-    return bUnscaled ? MaskedAlphaMin : (lowest + highest) / 2;
+    return bUnscaled ? s_WideAlphaMin : (lowest + highest) / 2;
 }
 
-//Scales the alpha of level so that threshold becomes MaskedAlphaMin; what is below stays below, as the scale rounds down.
-static void ScaleAlpha(std::uint32_t threshold, DecodedImage& level)
+//Fills the alpha of level from that of wide, scaled so that threshold becomes MaskedAlphaMin; what is below stays below,
+//as the scale rounds down.
+static void ScaleAlpha(const WideImage& wide, std::uint32_t threshold, DecodedImage& level)
 {
     for (std::size_t i = s_AlphaChannel; i < level.texels.size(); i += GoldSrcRender::RGBABytes)
-        level.texels[i] = static_cast<std::uint8_t>(std::min(level.texels[i] * MaskedAlphaMin / threshold, s_MaxChannel));
+        level.texels[i] = static_cast<std::uint8_t>(std::min(wide.texels[i] * MaskedAlphaMin / threshold, s_MaxChannel));
 }
 
 std::vector<DecodedImage> MakeSmallerMipLevels(const DecodedImage& image, TextureEncoding encoding, bool bMasked)
@@ -214,12 +229,8 @@ std::vector<DecodedImage> MakeSmallerMipLevels(const DecodedImage& image, Textur
         return level;
     };
 
-    const auto    alphas  = CountAlphas(image);
-    const auto    total   = static_cast<std::uint64_t>(image.width) * image.height;
-    std::uint64_t passing = 0;
-
-    for (std::size_t alpha = MaskedAlphaMin; alpha < alphas.size(); ++alpha)
-        passing += alphas[alpha];
+    const auto passing = CountPassingTexels(image);
+    const auto total   = static_cast<std::uint64_t>(image.width) * image.height;
 
     std::vector<DecodedImage> levels;
     WideImage                 wide;
@@ -234,7 +245,12 @@ std::vector<DecodedImage> MakeSmallerMipLevels(const DecodedImage& image, Textur
         auto level = RoundLevel(wide);
 
         if (bMasked)
-            ScaleAlpha(FindAlphaThreshold(level, passing, total), level);
+        {
+            const auto threshold = FindAlphaThreshold(wide, passing, total);
+
+            if (threshold != s_WideAlphaMin)
+                ScaleAlpha(wide, threshold, level);
+        }
 
         levels.push_back(std::move(level));
     }

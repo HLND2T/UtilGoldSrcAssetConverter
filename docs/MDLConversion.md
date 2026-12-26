@@ -358,10 +358,10 @@ Textures that name the same path with the same use share one file.
 - **Alpha tested images.** The alpha of every level of a masked texture (`alphaMode` `MASK`) is scaled so that as large a
   part of it passes the cutoff as of the image itself. The PNG image, whose levels a renderer averages, loses more of
   such a texture with distance: this difference is intended.
-- **Encoder.** [bc7enc](https://github.com/richgel999/bc7enc_rdo) at its fastest refinement level with every partition,
-  on the calling thread; the engine converts several models at once instead. On one laptop core, a 1024 x 1024 color
-  texture takes about 0.5 seconds with its mip levels, 2048 x 2048 about 2 and 4096 x 4096 about 8. On the textures
-  measured the result was above 55 dB PSNR; higher levels gained 0.2 to 1.4 dB for 1.4 to 4 times the time.
+- **Encoder.** [bc7enc](https://github.com/richgel999/bc7enc_rdo) at its fastest refinement level with up to all 64
+  partitions, on the calling thread; the engine converts several models at once instead. On one laptop core, a
+  1024 x 1024 color texture takes about 0.5 seconds with its mip levels, 2048 x 2048 about 2 and 4096 x 4096 about 8.
+  On the textures measured the result was above 55 dB PSNR; higher levels gained 0.2 to 1.4 dB for 1.4 to 4 times the time.
 - **Determinism.** The same input gives the same file on every platform.
 
 ## Packed textures

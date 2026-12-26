@@ -2672,6 +2672,46 @@ static void TestSmallerMipLevels()
         Require(MakeSmallerMipLevels(row, TextureEncoding::Linear, false)[0].texels == std::vector<std::uint8_t>(GoldSrcRender::RGBABytes, s_Third), "every texel of an odd size counts alike");
     }
 
+    //Halving five texels, each new one covers two and a half: (0 + 50 + 100 / 2) / 2.5 and (100 / 2 + 150 + 200) / 2.5.
+    constexpr std::uint8_t s_FiveTexels[]   = {0, 50, 100, 150, 200};
+    constexpr std::uint8_t s_FiveAverages[] = {40, 160};
+
+    DecodedImage five;
+    five.width  = static_cast<std::uint32_t>(std::size(s_FiveTexels));
+    five.height = 1;
+
+    for (const auto texel : s_FiveTexels)
+        five.texels.insert(five.texels.end(), GoldSrcRender::RGBABytes, texel);
+
+    std::vector<std::uint8_t> averages;
+
+    for (const auto average : s_FiveAverages)
+        averages.insert(averages.end(), GoldSrcRender::RGBABytes, average);
+
+    Require(MakeSmallerMipLevels(five, TextureEncoding::Linear, false)[0].texels == averages, "a texel split between two counts for its part in each");
+
+    //One texel in four is opaque. The averages of the left three quarters and of the right one, 63.75 and 64.25, both
+    //round to 64, but only those of the right one pass.
+    constexpr std::uint32_t s_FaintSize  = 8;
+    constexpr std::uint32_t s_FaintStart = 6;
+    constexpr std::uint8_t  s_FaintAlpha = 2;
+    constexpr double        s_OneInFour  = 0.25;
+
+    auto faint = MakeGradientImage(s_FaintSize, s_FaintSize, false);
+
+    for (std::uint32_t y = 0; y < s_FaintSize; ++y)
+    {
+        for (std::uint32_t x = 0; x < s_FaintSize; ++x)
+        {
+            const bool bOpaque = x % 2 == 0 && y % 2 == 0;
+            const bool bFaint  = x % 2 == 1 && y % 2 == 1 && x >= s_FaintStart;
+
+            faint.texels[(y * s_FaintSize + x) * GoldSrcRender::RGBABytes + s_AlphaChannel] = bOpaque ? s_TestOpaqueAlpha : (bFaint ? s_FaintAlpha : 0);
+        }
+    }
+
+    Require(GetAlphaCoverage(faint) == s_OneInFour && GetAlphaCoverage(MakeSmallerMipLevels(faint, TextureEncoding::SRGB, true)[0]) == s_OneInFour, "alphas that round alike are told apart");
+
     //Averaging alone thins out scattered leaves.
     constexpr double      s_CoverageError = 0.13;
     constexpr double      s_ThinCoverage  = 0.1;
@@ -2819,6 +2859,26 @@ static MDLRun ConvertReplacement(const DecodedImage& image, const std::string& e
 
 constexpr char s_ReplaceLine[] = "\"replacetexture\" \"models/test/a.png\"\n";
 
+//The external images of the test model when both its textures have the same replacement, one of them drawn alpha
+//tested, and entity in their entities.
+static std::size_t GetSharedReplacementCount(const std::string& entity)
+{
+    const auto file = MakePlainTestMDL();
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/a.png"] = EncodeTestPNG(MakeLeavesImage());
+
+    const std::string text = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n" + entity + s_ReplaceLine +
+        "}\n{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"flags\" \"STUDIO_NF_MASKED\"\n" + entity + s_ReplaceLine + "}\n";
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    return GetExternalImageCount(ConvertModel(request));
+}
+
 //The flags of a texture reach its encoded image: without mipmapping it has one level, and one drawn alpha tested keeps
 //its coverage where a blended one does not.
 static void TestEncodedImageSettings()
@@ -2839,6 +2899,9 @@ static void TestEncodedImageSettings()
 
     Require(GetLeavesCoverage("\"flags\" \"STUDIO_NF_MASKED\"\n") > s_KeptCoverage, "leaves drawn alpha tested stay");
     Require(GetLeavesCoverage("\"flags\" \"STUDIO_NF_MASKED\"\n\"flags\" \"STUDIO_NF_ALPHA\"\n") < s_ThinCoverage, "the alpha of blended ones is averaged");
+
+    Require(GetSharedReplacementCount("") == 2, "alpha tested and other textures need different mip levels");
+    Require(GetSharedReplacementCount("\"flags\" \"STUDIO_NF_NOMIPS\"\n") == 1, "without mip levels they share an image");
 }
 
 //Images that only stay PNG: sizes that are no multiple of the blocks' or too small, and texels that are converted or

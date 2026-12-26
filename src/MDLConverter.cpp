@@ -668,7 +668,10 @@ static int AddFileDDSImage(const StudioTextureSources& sources, GoldSrcRender::S
     {
         const bool bEncoded = kind != GoldSrcRender::StudioMaterialImage::Parallax;
 
-        return bEncoded ? GetOrAddEncodedImage(*pLoaded, {encoding, pLoaded->bMipmap, bMasked}, name, document, materials) : -1;
+        //Only the smaller levels of a masked image differ from those of another.
+        const BC7EncodeOptions options{encoding, pLoaded->bMipmap, bMasked && pLoaded->bMipmap};
+
+        return bEncoded ? GetOrAddEncodedImage(*pLoaded, options, name, document, materials) : -1;
     }
 
     std::vector<std::uint8_t> dds;
