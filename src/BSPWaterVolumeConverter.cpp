@@ -46,7 +46,8 @@ static std::vector<std::uint32_t> CountModelEntities(const BSPConversionSource& 
     return counts;
 }
 
-//The water faces the geometry exports for a model, as the turbulent faces of its water, each with its material.
+//The water faces the geometry exports for a model, as the turbulent faces of its water, each with its material. The faces
+//a surface material list makes water bound no water of the map, and are left out.
 static void AddExportedWaterFaces(const CBSPFileReader& reader, const BSPModelGeometry& geometry, BSPWaterVolumeSource& waterSource)
 {
     std::vector<Vector3> polygon;
@@ -55,6 +56,9 @@ static void AddExportedWaterFaces(const CBSPFileReader& reader, const BSPModelGe
     {
         for (const auto& record : primitive.faces)
         {
+            if (record.sourceSurface == BSPNoSurface)
+                continue;
+
             const auto face   = reader.ReadFace(record.face);
             const auto normal = reader.ReadFaceNormal(face);
             reader.ReadFacePolygon(face, polygon);

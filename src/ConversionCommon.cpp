@@ -184,6 +184,16 @@ bool HasExtensionIgnoringCase(std::string_view path, std::string_view extension)
     return path.size() > extension.size() && EqualsIgnoringASCIICase(path.substr(path.size() - extension.size()), extension);
 }
 
+std::string ToLowerASCII(std::string_view text)
+{
+    std::string lower(text);
+
+    for (auto& character : lower)
+        character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+
+    return lower;
+}
+
 bool EqualsIgnoringASCIICase(std::string_view a, std::string_view b)
 {
     const auto IsSameLetter = [](char x, char y) {

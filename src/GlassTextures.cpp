@@ -37,16 +37,6 @@ const char* GetBuiltInGlassTextures()
         ;
 }
 
-static std::string ToLowerASCII(std::string_view text)
-{
-    std::string lower(text);
-
-    for (auto& character : lower)
-        character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-
-    return lower;
-}
-
 bool ParseGlassTextureList(std::string_view text, std::set<std::string>& names, std::string& error)
 {
     names.clear();

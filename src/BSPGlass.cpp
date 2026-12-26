@@ -1,4 +1,5 @@
 #include "BSPGlass.h"
+#include "BSPSurfaceMaterials.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,10 +33,11 @@ static std::uint32_t GetEntityGlassAmount(const BSPEntity& entity)
 bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex)
 {
     const auto& miptexes = source.reader.GetMiptexes();
-    const bool  bMiptex  = miptex < miptexes.size() && miptexes[miptex].bPresent;
+    const auto  original = FindOriginalMiptex(source, miptex);
+    const bool  bMiptex  = original < miptexes.size() && miptexes[original].bPresent;
 
     //A masked texture's holes are cut out by alpha testing, which glass, drawn blended, would lose.
-    return bMiptex && miptexes[miptex].name[0] != BSPMaskedTexturePrefix && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
+    return bMiptex && miptexes[original].name[0] != BSPMaskedTexturePrefix && IsGlassTextureName(source.glassTextures, miptexes[original].name);
 }
 
 bool IsGlassFaceBuried(const BSPPointHull& hull, const std::vector<Vector3>& polygon, const Vector3& normal, const std::vector<Vector3d>& origins)

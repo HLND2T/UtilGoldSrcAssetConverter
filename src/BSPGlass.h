@@ -18,7 +18,8 @@
 namespace GoldSrcAssetConverter
 {
 //Whether miptex (a raw miptex index, NoMiptexIndex without texture lump) is a present texture on the source's glass
-//texture list, and not a masked one (BSPMaskedTexturePrefix), whose holes alpha testing cuts out.
+//texture list, and not a masked one (BSPMaskedTexturePrefix), whose holes alpha testing cuts out. A texture the light
+//compiler made for a face counts as its original (FindOriginalMiptex).
 bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex);
 
 //Units outside a glass face at which IsGlassFaceBuried probes the world's hull 0.

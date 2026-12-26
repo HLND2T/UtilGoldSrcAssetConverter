@@ -58,13 +58,30 @@ constexpr std::uint32_t BSPNoWaterVolume = std::numeric_limits<std::uint32_t>::m
 //The primitive of a water volume's part that has none (BSPModelWaterVolume).
 constexpr int BSPNoWaterPrimitive = -1;
 
+//The texinfo of a face that has none (see BSPSurfaceMaterials.h).
+constexpr std::uint32_t BSPNoTexInfo = std::numeric_limits<std::uint32_t>::max();
+
+//A material the request's list gives faces (BSPSurfaceMaterials.h).
+enum class BSPSurfaceMaterial : std::uint32_t
+{
+    None,
+    Mirror,
+    Water
+};
+
+//The faces of a model with a texture: the model's index and the lowercased miptex name.
+using BSPSurfaceMaterialTarget = std::pair<std::uint32_t, std::string>;
+
+using BSPSurfaceMaterials = std::map<BSPSurfaceMaterialTarget, BSPSurfaceMaterial>;
+
 //What makes faces share a material: their kind, their miptex (NoMiptexIndex without texture lump entry), the binding
 //they show at scene time 0, their animation sequences (see GoldSrcRender::BSPWorldTextureGroup::animation) and
 //whether they have a lightmap, which drawn faces with TEX_SPECIAL (bTexSpecial) never have, whether they shadow
 //lights (bOccludesLights), the plane of the thin water of a brush model (waterPlaneDistance), whether that plane is
 //not horizontal (bWaterSide, both see SeparateBrushWaterPlanes) and the amount of the glass they are (glassAmount, see
-//FindBSPGlassModels; 0 for no glass), with its thickness when it is a volume (glassThickness, see AddBSPGlassVolumes).
-//Glass faces shadow no light.
+//FindBSPGlassModels; 0 for no glass), with its thickness when it is a volume (glassThickness, see AddBSPGlassVolumes),
+//and the material a surface material list gives them (surfaceMaterial, see FindBSPSurfaceMaterial). Glass faces shadow
+//no light.
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -84,15 +101,17 @@ struct BSPMaterialKey
     std::uint32_t   glassAmount{};                 //the renderamt of glass faces (FindBSPGlassModels), 0 for others
     float           glassThickness{};              //the thickness of a glass volume (AddBSPGlassVolumes), 0 for others
 
+    BSPSurfaceMaterial surfaceMaterial{BSPSurfaceMaterial::None};
+
     //The plane distance of thin water faces of a brush model, as the file stores it (SeparateBrushWaterPlanes); none
     //for other faces.
     std::optional<float> waterPlaneDistance;
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, waterPlaneDistance) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, surfaceMaterial, waterPlaneDistance) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.waterPlaneDistance);
+                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.surfaceMaterial, other.waterPlaneDistance);
     }
 };
 
@@ -205,8 +224,9 @@ struct BSPConversionSource
     std::vector<std::uint32_t>                 bindingSlots;
     std::vector<BSPEntity>                     entities;
     std::vector<BSPEntityInfo>                 entityInfos;
-    std::set<std::string>                      glassTextures;  //the lowercased glass texture names (ParseGlassTextureList)
-    DecodedImage                               waterNormalMap; //the request's or the built-in water normal map (DecodeWaterNormalMap)
+    std::set<std::string>                      glassTextures;    //the lowercased glass texture names (ParseGlassTextureList)
+    BSPSurfaceMaterials                        surfaceMaterials; //the request's surface material list (ParseBSPSurfaceMaterials)
+    DecodedImage                               waterNormalMap;   //the request's or the built-in water normal map (DecodeWaterNormalMap)
 };
 
 //Decodes the water normal map of a request (BSPConversionRequestView::pWaterNormalMap), or without one the map built
@@ -296,7 +316,10 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //(BSPMaterialKey::bOccludesLights). The drawn faces of a model that is glass (glass, by model, see FindBSPGlassModels)
 //whose texture is a glass texture of the source take glass materials (BSPMaterialKey::glassAmount); each of their
 //vertices is moved off the faces lying against solid world (BSPGlassModel::buriedFaces) it touches (GetGlassSolidShift),
-//toward the inside of their brush, so that faces sharing a corner still meet there.
+//toward the inside of their brush, so that faces sharing a corner still meet there. The drawn faces the source's surface
+//material list names take the list's material instead (BSPMaterialKey::surfaceMaterial): a mirror stays a surface, and
+//water becomes a thin water face, with the texture coordinates of its original texinfo (FindOriginalTexInfo) and no
+//source surface (BSPFaceRecord::sourceSurface), which tells it from the water of the map.
 void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
@@ -313,6 +336,9 @@ struct BSPFaceTextureMapping
 
 //The texture mapping of a face with a miptex, as ExtractBSPFace maps its corners (BSPFaceGeometryExtractor.cpp).
 BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face);
+
+//The mapping of texinfo, which has a miptex.
+BSPFaceTextureMapping ReadTextureMapping(const CBSPFileReader& reader, std::uint32_t texInfo);
 
 //The texture coordinates of a point on a face by its texture mapping.
 Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& position);
@@ -375,7 +401,8 @@ void AddBSPWaterVolumeGeometry(const BSPConversionSource& source, BSPMapWaterVol
 //entity and differs between the entities showing it, so every face stays in the asset: it moves into a primitive of a
 //material of its own, the same as its own with the distance of its plane in BSPMaterialKey::waterPlaneDistance, and
 //with BSPMaterialKey::bWaterSide when the plane is not horizontal, for a renderer to apply both rules to each entity.
-//A model no entity shows, and the world, which draws every water face its view sees, keep their water.
+//A model no entity shows, and the world, which draws every water face its view sees, keep their water, and so do the
+//faces a surface material list makes water, which GoldSrc draws as ordinary ones.
 void SeparateBrushWaterPlanes(const BSPConversionSource& source, const std::vector<std::uint32_t>& renderFlags, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics);
 
 //Decodes a GoldSrc miptex record (header, four mips, palette) into RGBA8 texels of its first mip, as the engine's

@@ -1,6 +1,7 @@
 #include "BSPConverterInternal.h"
 #include "BSPGlass.h"
 #include "BSPGlassVolume.h"
+#include "BSPSurfaceMaterials.h"
 #include "CoordinateConverter.h"
 #include "HalfLifeTextureLights.h"
 #include "PNGEncoder.h"
@@ -708,6 +709,13 @@ static void SetPlaceholderColor(tinygltf::Material& material, const double (&col
 //What the name of a glass volume's material adds to that of thin glass.
 constexpr char s_GlassVolumeSuffix[] = "_volume";
 
+//What the name of a mirror's material adds to its texture's.
+constexpr char s_MirrorSuffix[] = "_mirror";
+
+//A mirror (BSPSurfaceMaterial::Mirror): a smooth metal, of the color of its texture.
+constexpr double s_MirrorMetallic  = 1;
+constexpr double s_MirrorRoughness = 0;
+
 static std::string MakeMaterialName(const BSPConversionSource& source, const BSPMaterialKey& key)
 {
     auto name = GetMiptexName(source, key.miptex);
@@ -725,6 +733,9 @@ static std::string MakeMaterialName(const BSPConversionSource& source, const BSP
 
     if (key.glassThickness > 0)
         name += s_GlassVolumeSuffix;
+
+    if (key.surfaceMaterial == BSPSurfaceMaterial::Mirror)
+        name += s_MirrorSuffix;
 
     return name;
 }
@@ -1001,8 +1012,17 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             }
         }
 
-        //Liquids and glass shine; every other surface but the unlit sky reflects light as GoldSrc's do, diffusely alone.
-        const bool bDiffuse = !bTransmissive && key.kind != BSPGeometryKind::Sky;
+        const bool bMirror = key.surfaceMaterial == BSPSurfaceMaterial::Mirror;
+
+        if (bMirror)
+        {
+            material.pbrMetallicRoughness.metallicFactor  = s_MirrorMetallic;
+            material.pbrMetallicRoughness.roughnessFactor = s_MirrorRoughness;
+        }
+
+        //Liquids, glass and mirrors shine; every other surface but the unlit sky reflects light as GoldSrc's do, diffusely
+        //alone.
+        const bool bDiffuse = !bTransmissive && !bMirror && key.kind != BSPGeometryKind::Sky;
 
         if (bDiffuse)
         {
@@ -2151,6 +2171,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     if (!ParseGlassTextureList(request.szGlassTextures ? request.szGlassTextures : GetBuiltInGlassTextures(), source.glassTextures, error))
         return Fail(result, ConversionError::InvalidRequest, error);
 
+    if (!ValidRequestString(request.szSurfaceMaterials, MaxSurfaceMaterialListLength))
+        return Fail(result, ConversionError::InvalidRequest, "the surface material list is longer than " + std::to_string(MaxSurfaceMaterialListLength) + " bytes");
+
+    if (request.szSurfaceMaterials && !ParseBSPSurfaceMaterials(request.szSurfaceMaterials, source.surfaceMaterials, error))
+        return Fail(result, ConversionError::InvalidRequest, error);
+
     if (!DecodeWaterNormalMap(request, source.waterNormalMap, error))
         return Fail(result, ConversionError::InvalidRequest, error);
 
@@ -2183,6 +2209,9 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
 
     if (!GoldSrcRender::Succeeded(code))
         return Fail(result, ConversionError::InvalidBSP, "the BSP world could not be built");
+
+    if (!CheckBSPSurfaceMaterials(source, error))
+        return Fail(result, ConversionError::InvalidRequest, error);
 
     if (!ParseBSPEntityLump(source.reader.ReadEntityText(), source.entities, error))
         return Fail(result, ConversionError::InvalidEntityLump, "entity lump: " + error);
@@ -2295,7 +2324,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //only.
     const auto sourceDigest  = sourceHash.FinishHex();
     const auto textureDigest = textures.FinishHash();
-    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ";glass=" + MakeGlassKey(source) + ":layout=" + GetSourceFormat(request.asset.layout);
+    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ";glass=" + MakeGlassKey(source) + ";surfaces=" + MakeBSPSurfaceMaterialsKey(source.surfaceMaterials) + ":layout=" + GetSourceFormat(request.asset.layout);
 
     if (sourceDigest.size() >= SHA256HexCapacity || textureDigest.size() >= SHA256HexCapacity || cacheKey.size() >= CacheKeyCapacity)
         return Fail(result, ConversionError::InternalError, "the digests or the cache key do not fit the summary");
