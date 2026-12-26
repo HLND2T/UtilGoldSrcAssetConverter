@@ -148,6 +148,7 @@ target_link_libraries(UtilGoldSrcAssetConverterInterface INTERFACE GoldSrcRender
 
 # The converter, linked into the DLL and the converter tests.
 add_library(UtilGoldSrcAssetConverterCore STATIC
+  src/BC7Encoder.cpp
   src/BSPConverter.cpp
   src/BSPAreaLightConverter.cpp
   src/BSPEntityLumpParser.cpp
@@ -195,8 +196,16 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/ShadowProxyHull.cpp
   src/ShadowProxyPackage.cpp
   src/ShadowProxyTriangleTree.cpp
-  src/TinyGLTF.cpp)
+  src/TextureMips.cpp
+  src/TinyGLTF.cpp
+  thirdparty/bc7enc/bc7enc.cpp)
 target_compile_features(UtilGoldSrcAssetConverterCore PUBLIC cxx_std_17)
+
+# bc7enc computes with floats: fused multiply-adds, which GCC and Clang may use where the processor has them, would give
+# other blocks than the other builds.
+if(NOT MSVC)
+  set_source_files_properties(thirdparty/bc7enc/bc7enc.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 # The glass texture list built into the converter (docs/BSPConversion.md, "Glass"): data/GlassTextures.json as a raw
 # string literal, regenerated whenever the file changes.
@@ -220,7 +229,8 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/BuiltInWaterNormal.
 
 target_include_directories(UtilGoldSrcAssetConverterCore
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  PRIVATE ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  PRIVATE ${NLOHMANN_JSON_INCLUDE_DIRS} "${TINYGLTF_SOURCE_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bc7enc")
 target_link_libraries(UtilGoldSrcAssetConverterCore
   PUBLIC UtilGoldSrcAssetConverterInterface GoldSrcRenderCore
   PRIVATE ${UTILGOLDSRCASSETCONVERTER_FREEIMAGE})
@@ -270,6 +280,7 @@ endif()
 
 if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   enable_testing()
+  find_package(Threads REQUIRED)
 
   add_executable(UtilGoldSrcAssetConverterTests tests/BSPConverterTests.cpp)
   target_link_libraries(UtilGoldSrcAssetConverterTests PRIVATE UtilGoldSrcAssetConverterCore GoldSrcRenderCoreTestFiles)
@@ -284,7 +295,7 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   set_tests_properties(UtilGoldSrcAssetConverter.BSP PROPERTIES FIXTURES_SETUP UtilGoldSrcAssetConverterOutputs)
 
   add_executable(UtilGoldSrcAssetConverterMDLTests tests/MDLConverterTests.cpp)
-  target_link_libraries(UtilGoldSrcAssetConverterMDLTests PRIVATE UtilGoldSrcAssetConverterCore GoldSrcRenderCoreTestFiles)
+  target_link_libraries(UtilGoldSrcAssetConverterMDLTests PRIVATE UtilGoldSrcAssetConverterCore GoldSrcRenderCoreTestFiles Threads::Threads)
   target_include_directories(UtilGoldSrcAssetConverterMDLTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src" ${NLOHMANN_JSON_INCLUDE_DIRS})
   if(MSVC)
@@ -398,7 +409,6 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
     "${UTILGOLDSRCASSETCONVERTER_INTERFACE_DIR}/interface.cpp")
   target_compile_features(UtilGoldSrcAssetConverterDllTests PRIVATE cxx_std_17)
   # The core only builds the test BSP; the converter is reached through the interface alone.
-  find_package(Threads REQUIRED)
   target_link_libraries(UtilGoldSrcAssetConverterDllTests PRIVATE UtilGoldSrcAssetConverterInterface GoldSrcRenderCoreTestFiles Threads::Threads)
   if(NOT WIN32)
     target_link_libraries(UtilGoldSrcAssetConverterDllTests PRIVATE ${CMAKE_DL_LIBS})

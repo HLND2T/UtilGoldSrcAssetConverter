@@ -1,6 +1,7 @@
 //Studio model (MDL version 10) to Studio Runtime Replacement package: a self-contained GLB holding the model's
 //geometry in the bind pose, skinned to a skeleton of its bones, with every bodypart, submodel and texture, and the
 //manifest naming it. See docs/MDLConversion.md and docs/GoldSrcStudioExtrasSchema.md.
+#include "BC7Encoder.h"
 #include "CompressedDDS.h"
 #include "ConversionCommon.h"
 #include "CoordinateConverter.h"
@@ -379,14 +380,27 @@ struct ScaledMaterialKey
     }
 };
 
+//An image encoded for the maps of a model (see AddFileDDSImage): the path it was read from and how it is encoded.
+struct EncodedImageKey
+{
+    std::string      path;
+    BC7EncodeOptions options;
+
+    bool operator<(const EncodedImageKey& other) const
+    {
+        return std::tie(path, options.encoding, options.bMipmapped, options.bMasked) < std::tie(other.path, other.options.encoding, other.options.bMipmapped, other.options.bMasked);
+    }
+};
+
 //How every texture of the texture header is drawn, in texture order, the textures' extras.goldsrc records, the copies
-//of materials that sample their maps at scaled texture coordinates, and the samplers of mipmapped and unmipmapped
-//images (-1 until added).
+//of materials that sample their maps at scaled texture coordinates, the DDS images encoded, which textures naming the
+//same file share, and the samplers of mipmapped and unmipmapped images (-1 until added).
 struct StudioMaterials
 {
     std::vector<StudioTextureMaterial> textures;
     nlohmann::json                     records = nlohmann::json::array();
     std::map<ScaledMaterialKey, int>   scaledMaterials;
+    std::map<EncodedImageKey, int>     encodedImages;
     int                                mipmappedSampler{-1};
     int                                unmipmappedSampler{-1};
 };
@@ -617,18 +631,52 @@ static StudioMapImage GetBaseImage(const StudioTextureSources& sources, CConvers
     return base;
 }
 
-//Adds the material file's image of kind as an external DDS image read with encoding. Returns its index, -1 when the
-//image is no DDS file or has no such copy (see MakeCompressedDDS).
-static int AddFileDDSImage(const StudioTextureSources& sources, GoldSrcRender::StudioMaterialImage kind, TextureEncoding encoding, CGLTFDocumentBuilder& document)
+//Adds loaded, an image that is no DDS file, encoded as BC7 (see EncodeBC7DDS), as an external DDS image named name, the
+//first time it is asked for with these options. Returns its index, -1 for a size that is not encoded (see
+//IsBC7EncodedSize).
+static int GetOrAddEncodedImage(const StudioMaterialImageFile& loaded, const BC7EncodeOptions& options, const std::string& name, CGLTFDocumentBuilder& document, StudioMaterials& materials)
+{
+    if (!IsBC7EncodedSize(loaded.image.width, loaded.image.height))
+        return -1;
+
+    const EncodedImageKey key{loaded.path, options};
+    const auto            found = materials.encodedImages.find(key);
+
+    if (found != materials.encodedImages.end())
+        return found->second;
+
+    const auto image = document.AddDDSImage(name, EncodeBC7DDS(loaded.image, options));
+    materials.encodedImages.emplace(key, image);
+
+    return image;
+}
+
+//Adds the material file's image of kind as an external DDS image read with encoding: a copy of a DDS file, any other
+//image encoded, but for parallax maps, which no renderer is known to sample. bMasked tells that the image is drawn alpha
+//tested. Returns its index, -1 when there is no image, the DDS file has no such copy (see MakeCompressedDDS) or the
+//image is not encoded.
+static int AddFileDDSImage(const StudioTextureSources& sources, GoldSrcRender::StudioMaterialImage kind, TextureEncoding encoding, bool bMasked, CGLTFDocumentBuilder& document, StudioMaterials& materials)
 {
     const auto* pLoaded = FindFileImage(*sources.pFile, kind);
 
-    std::vector<std::uint8_t> dds;
-
-    if (!pLoaded || !MakeCompressedDDS(pLoaded->ddsFile.data(), pLoaded->ddsFile.size(), encoding, dds))
+    if (!pLoaded)
         return -1;
 
-    return document.AddDDSImage(sources.name + s_FileImageSuffixes[static_cast<std::size_t>(kind)], std::move(dds));
+    const auto name = sources.name + s_FileImageSuffixes[static_cast<std::size_t>(kind)];
+
+    if (pLoaded->ddsFile.empty())
+    {
+        const bool bEncoded = kind != GoldSrcRender::StudioMaterialImage::Parallax;
+
+        return bEncoded ? GetOrAddEncodedImage(*pLoaded, {encoding, pLoaded->bMipmap, bMasked}, name, document, materials) : -1;
+    }
+
+    std::vector<std::uint8_t> dds;
+
+    if (!MakeCompressedDDS(pLoaded->ddsFile.data(), pLoaded->ddsFile.size(), encoding, dds))
+        return -1;
+
+    return document.AddDDSImage(name, std::move(dds));
 }
 
 //The texels of the image GetBaseImage picks: the material file's replacement, else the texture's own image.
@@ -712,9 +760,9 @@ static nlohmann::json MakePackedRecord(const GoldSrcRender::MDLPackedTexture& pa
 //The maps of a texture of the texture header (see StudioTextureMaterial). The base color comes from the image
 //GetBaseImage picks, converted for an additive texture (see MakeAdditiveImage); the other maps are the material file's
 //images, spanning the size of the base color image, as GoldSrc samples them at the coordinates normalized by it. A
-//"Packed_" texture's columns replace them (see SetPackedMaps), and its record tells its columns. A map whose image is a
-//DDS file also gets that file (see AddFileDDSImage), unless its texels are converted or it is one image of colors and
-//data, as a "Packed_" texture's, which no DDS format reads both ways.
+//"Packed_" texture's columns replace them (see SetPackedMaps), and its record tells its columns. A map also gets its
+//image as a DDS file (see AddFileDDSImage), unless its texels are converted or it is one image of colors and data, as a
+//"Packed_" texture's, which no DDS format reads both ways.
 static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBuilder& document, CConversionDiagnostics& diagnostics, StudioMaterials& materials, StudioTextureMaterial& textureMaterial, nlohmann::json& record)
 {
     using GoldSrcRender::StudioMaterialImage;
@@ -731,7 +779,7 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
 
         //Glass has no maps (see MakeGlassMaterial).
         const bool bCopied  = !packed.count && !textureMaterial.glassTint;
-        const auto ddsImage = !bCopied ? -1 : AddFileDDSImage(sources, kind, TextureEncoding::Linear, document);
+        const auto ddsImage = !bCopied ? -1 : AddFileDDSImage(sources, kind, TextureEncoding::Linear, false, document, materials);
 
         return StudioMapImage{sources.fileImages[static_cast<std::size_t>(kind)], base.size, pLoaded->bMipmap, ddsImage};
     };
@@ -739,8 +787,11 @@ static void AddTextureMaps(const StudioTextureSources& sources, CGLTFDocumentBui
     //Glass does not add its color (see MakeGlassMaterial): its base color map stays the diffuse image it is tinted by.
     const bool bAdditive = (textureMaterial.flags & GoldSrcRender::MDLTextureAdditive) && !textureMaterial.glassTint;
 
+    //Drawn alpha tested, neither blended nor as glass (see MakeTexturedMaterial).
+    const bool bMasked = (textureMaterial.flags & GoldSrcRender::MDLTextureMasked) && !(textureMaterial.flags & GoldSrcRender::MDLTextureAlpha) && !textureMaterial.glassTint;
+
     if (!bAdditive && !packed.count)
-        base.ddsImage = AddFileDDSImage(sources, StudioMaterialImage::Replace, TextureEncoding::SRGB, document);
+        base.ddsImage = AddFileDDSImage(sources, StudioMaterialImage::Replace, TextureEncoding::SRGB, bMasked, document, materials);
 
     auto baseColorImage = base;
     if (bAdditive)

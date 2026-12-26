@@ -135,7 +135,8 @@ cmake --build build/format --target format-check   # or --target format to apply
 
 ## License
 
-MIT for the code of this project, see [LICENSE](LICENSE). `thirdparty/ValveSDK` is Valve SDK code under its original
-terms, and the texture light table comes from the Sven Co-op SDK; [NOTICE](NOTICE) lists these and the licenses of the
+MIT for the code of this project, see [LICENSE](LICENSE). `thirdparty/bc7enc` is bc7enc, also MIT.
+`thirdparty/ValveSDK` is Valve SDK code under its original terms, and the texture light table comes from the Sven Co-op
+SDK; [NOTICE](NOTICE) lists these and the licenses of the
 fetched dependencies. Half-Life and GoldSrc are trademarks of Valve Corporation; this project is not affiliated with or endorsed
 by Valve.

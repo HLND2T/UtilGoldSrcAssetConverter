@@ -12,6 +12,8 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
   glTF-Validator and DiligentTools loader tests; `tests/GLBTestReader.h` reads back the GLBs the tests write.
 - `thirdparty/ValveSDK`: the Valve SDK interface files, under their original terms. Keep them identical to the
   HLND2T-DiligentGraphics copies.
+- `thirdparty/bc7enc`: the BC7 encoder, unmodified copies of the files of
+  [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) at the commit `NOTICE` names. Updating it changes output bytes.
 - No submodules. GoldSrcRenderCore, tinygltf, FreeImage and nlohmann/json come from source trees given in
   `GSRENDERCORE_SOURCE_PATH`, `TINYGLTF_SOURCE_PATH`, `FREEIMAGE_SOURCE_PATH` and `NLOHMANN_JSON_SOURCE_PATH` (or a
   parent project's `GoldSrcRenderCore` and `FreeImage::FreeImage` targets and `NLOHMANN_JSON_INCLUDE_DIRS`), else CMake fetches the versions pinned in
