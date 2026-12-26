@@ -839,6 +839,10 @@ static const char* GetMaterialLiquidType(const BSPConversionSource& source, cons
     if (key.waterVolume != BSPNoWaterVolume)
         return GetLiquidContentsType(media[key.waterVolume].contents);
 
+    //The name of a surface material's texture follows no convention of liquids.
+    if (key.surfaceMaterial == BSPSurfaceMaterial::Water)
+        return s_WaterLiquid;
+
     const auto& miptexes = source.reader.GetMiptexes();
     const bool  bMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent;
 

@@ -226,11 +226,22 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 
             const auto surfaceMaterial = entry.surface != BSPNoSurface ? FindBSPSurfaceMaterial(source, model, key.miptex) : BSPSurfaceMaterial::None;
 
+            if (entry.surface != BSPNoSurface)
+            {
+                const auto& group = world.textureGroups[surfaceGroups[entry.surface]];
+
+                //The default animation state, {}, picks the first frame an entity whose frame is 0 shows at time 0.
+                key.binding         = GoldSrcRender::SelectBSPTextureFrame(world, group, {}, 0).binding;
+                key.animationFirst  = group.animation.firstFrame;
+                key.animationCount  = group.animation.frameCount;
+                key.alternateFirst  = group.alternateAnimation.firstFrame;
+                key.alternateCount  = group.alternateAnimation.frameCount;
+                key.surfaceMaterial = surfaceMaterial;
+            }
+
             if (surfaceMaterial == BSPSurfaceMaterial::Water)
             {
-                key.kind            = BSPGeometryKind::Water;
-                key.binding         = GoldSrcRender::SelectBSPTextureFrame(world, world.textureGroups[surfaceGroups[entry.surface]], {}, 0).binding;
-                key.surfaceMaterial = surfaceMaterial;
+                key.kind = BSPGeometryKind::Water;
                 UseOriginalMiptex(source, key);
 
                 const auto kind = static_cast<std::uint32_t>(key.kind);
@@ -242,21 +253,13 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 const auto& surface = world.surfaces[entry.surface];
                 const auto& group   = world.textureGroups[surfaceGroups[entry.surface]];
 
-                //The default animation state, {}, picks the first frame an entity whose frame is 0 shows at time 0.
-                key.kind           = BSPGeometryKind::Surface;
-                key.binding        = GoldSrcRender::SelectBSPTextureFrame(world, group, {}, 0).binding;
-                key.animationFirst = group.animation.firstFrame;
-                key.animationCount = group.animation.frameCount;
-                key.alternateFirst = group.alternateAnimation.firstFrame;
-                key.alternateCount = group.alternateAnimation.frameCount;
-                key.detailBinding  = group.detailBinding;
-                key.scrollWidth    = group.scrollWidth;
-                key.bTexSpecial    = group.bUnlit;
-                key.bLightmapped   = bLightmaps && !group.bUnlit;
+                key.kind          = BSPGeometryKind::Surface;
+                key.detailBinding = group.detailBinding;
+                key.scrollWidth   = group.scrollWidth;
+                key.bTexSpecial   = group.bUnlit;
+                key.bLightmapped  = bLightmaps && !group.bUnlit;
 
-                key.surfaceMaterial = surfaceMaterial;
-
-                const bool bGlass = surfaceMaterial == BSPSurfaceMaterial::None && glass[model].amount && IsBSPGlassMiptex(source, key.miptex);
+                const bool bGlass = glass[model].amount && IsBSPGlassMiptex(source, model, key.miptex);
 
                 if (bGlass)
                 {

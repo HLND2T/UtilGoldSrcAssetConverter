@@ -5353,7 +5353,9 @@ static void TestWaterSurfaces()
 //surface material and glass texture lists, whose materials do not show its light.
 static void TestEmbeddedLightmapNames()
 {
-    constexpr std::size_t s_NameCapacity = 16;
+    constexpr std::size_t  s_NameCapacity = 16;
+    constexpr std::size_t  s_TexInfoBytes = 40;
+    static constexpr float s_LightScale   = 4;
 
     const auto entities = MakeGlassEntity(s_TransAddGlassFields);
 
@@ -5363,13 +5365,24 @@ static void TestEmbeddedLightmapNames()
     const auto    floor2   = std::find_if(texInfos.begin(), texInfos.end(), [](const json& texInfo) { return texInfo[0] == TestBSPFloor2Slot; });
     Require(floor2 != texInfos.end(), "the test map has a texinfo of floor2");
 
-    const auto MakeFile = [&entities](unsigned texInfo) {
+    //The texture of the light has a mapping of its own.
+    const auto trigger = std::find_if(texInfos.begin(), texInfos.end(), [](const json& texInfo) { return texInfo[0] == TestBSPTriggerSlot; });
+    Require(trigger != texInfos.end(), "the test map has a texinfo of trigger");
+    const auto triggerVectors = static_cast<std::size_t>(trigger - texInfos.begin()) * s_TexInfoBytes;
+
+    const auto MakeFile = [&entities, triggerVectors](unsigned texInfo) {
         char szName[s_NameCapacity]{};
         std::snprintf(szName, sizeof(szName), "__rad%05uAb1cD", texInfo);
 
         const auto text       = "{\n\"classname\" \"worldspawn\"\n}\n" + entities;
         auto       lumps      = MakeConverterTestLumps(text.c_str());
         lumps[BSPTextureLump] = MakeConverterTestTextureLump(szName);
+
+        auto& scale = lumps[BSPTexInfoLump];
+        float value{};
+        std::memcpy(&value, scale.data() + triggerVectors, sizeof(value));
+        value *= s_LightScale;
+        std::memcpy(scale.data() + triggerVectors, &value, sizeof(value));
         return AssembleTestBSP(lumps);
     };
     const auto TriggerFaceMaterial = [](const Document& document, const char* szKind) -> const json& {
@@ -5379,15 +5392,69 @@ static void TestEmbeddedLightmapNames()
     const auto file = MakeFile(static_cast<unsigned>(floor2 - texInfos.begin()));
 
     ConversionRun waterRun, glassRun;
-    const auto    water = ConvertAndParse(file, {}, waterRun, BSPLayout::GoldSrc, nullptr, {}, s_WaterSurfaces);
-    Require(TriggerFaceMaterial(water, "water")["extras"]["goldsrc"]["originalTextureName"] == "floor2", "a surface material finds the original texture");
+    const auto    water       = ConvertAndParse(file, {}, waterRun, BSPLayout::GoldSrc, nullptr, {}, s_WaterSurfaces);
+    const auto&   waterExtras = TriggerFaceMaterial(water, "water")["extras"]["goldsrc"];
+    const int     floor2Image = BaseColorTexture(Floor2Material(water, 0));
+    Require(waterExtras["originalTextureName"] == "floor2" && floor2Image >= 0 && waterExtras.value("liquidTexture", s_NoTexture) == floor2Image, "a surface material finds the original texture");
 
-    const auto glass = ConvertAndParse(file, {}, glassRun, BSPLayout::GoldSrc, s_Floor2GlassList);
-    Require(IsGlassMaterial(TriggerFaceMaterial(glass, "surface")) && TriggerFaceMaterial(glass, "surface")["extras"]["goldsrc"]["originalTextureName"] == "floor2", "the glass texture list finds the original texture");
+    //In the test map without the light's texture, the trigger face has the mapping of floor2.
+    const auto GetTexcoords = [](const Document& document, const char* szKind) {
+        const int  mesh  = ModelMesh(document, ConverterTestSharedModel, szKind);
+        const auto faces = MeshFaces(document, mesh);
+        return MapPrimitiveTexcoords(document, document.gltf["meshes"][mesh]["primitives"][faces.find(TestBSPTriggerFace)->second.primitive]);
+    };
+    const auto waterTexcoords = GetTexcoords(water, "water");
+
+    for (const auto& vertex : GetTexcoords(base, "surface"))
+    {
+        const auto found = waterTexcoords.find(vertex.first);
+        Require(found != waterTexcoords.end() && found->second == vertex.second, "water has the texture coordinates of the original texinfo");
+    }
+
+    const auto  glass       = ConvertAndParse(file, {}, glassRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    const auto& glassExtras = TriggerFaceMaterial(glass, "surface")["extras"]["goldsrc"];
+    Require(glassExtras.value("glass", false) && glassExtras["originalTextureName"] == "floor2" && glassExtras.value("glassTexture", s_NoTexture) == BaseColorTexture(Floor2Material(glass, 0)),
+            "the glass texture list finds the original texture");
 
     ConversionRun unknownRun;
     const auto    unknown = ConvertAndParse(MakeFile(static_cast<unsigned>(texInfos.size())), {}, unknownRun, BSPLayout::GoldSrc, s_Floor2GlassList);
     Require(!IsGlassMaterial(TriggerFaceMaterial(unknown, "surface")), "a texinfo the map does not have is no original");
+}
+
+//The name of a listed water face's texture does not choose its liquid, though water names do ("!lava").
+static void TestWaterSurfaceLiquid()
+{
+    constexpr char s_LavaSurfaces[] = R"({"surfaces": [{"model": 1, "texture": "xlava", "material": "water"}]})";
+
+    const auto text       = std::string("{\n\"classname\" \"worldspawn\"\n}\n") + MakeGlassEntity(s_TransAddGlassFields);
+    auto       lumps      = MakeConverterTestLumps(text.c_str());
+    lumps[BSPTextureLump] = MakeConverterTestTextureLump("xlava");
+
+    BSPConversionOptions options;
+    ConversionRun        run;
+    const auto           document = ConvertAndParse(AssembleTestBSP(lumps), options, run, BSPLayout::GoldSrc, nullptr, {}, s_LavaSurfaces);
+    const auto&          water    = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "water"), TestBSPTriggerFace);
+    Require(water["extras"]["goldsrc"]["liquidType"] == "water" && std::fabs(ExtensionProperty(water, "KHR_materials_ior", "ior") - options.waterIOR) < s_UnitTolerance, "listed water is water whatever its texture's name");
+}
+
+//The longest cache key fits the summary: every optional part, on the layout with the longest name.
+static void TestLongestCacheKey()
+{
+    //The capacity before the surface material list, which such a key does not fit.
+    constexpr std::size_t s_EarlierCapacity = 768;
+
+    BSPConversionOptions options;
+    options.autoExposure.bKey                = true;
+    options.autoExposure.key                 = s_TestAutoExposureKey;
+    options.autoExposure.bLimits             = true;
+    options.autoExposure.minEV               = s_TestAutoExposureMinEV;
+    options.autoExposure.maxEV               = s_TestAutoExposureMaxEV;
+    options.autoExposure.bBrightenTime       = true;
+    options.autoExposure.brightenTimeSeconds = s_TestBrightenSeconds;
+    options.autoExposure.bDarkenTime         = true;
+
+    const auto run = Convert(MakeConverterTestBSP(BSPLayout::BlueShift), options, BSPLayout::BlueShift, s_Floor2GlassList, {}, s_MirrorSurfaces);
+    Require(run.result.bSuccess && run.result.cacheKey.size() > s_EarlierCapacity, "a conversion with every optional cache key part succeeds");
 }
 
 //The surface material list keys the cache by its entries alone, and a list that is not valid, or names faces the map does
@@ -5415,6 +5482,7 @@ static void TestSurfaceMaterialLists()
         R"({"surfaces": [{"model": -1, "texture": "floor2", "material": "mirror"}]})",
         R"({"surfaces": [{"model": 1, "texture": "", "material": "mirror"}]})",
         R"({"surfaces": [{"model": 1, "texture": "floor2", "material": "gold"}]})",
+        R"({"surfaces": [{"model": 1, "texture": "floor2\u0000", "material": "mirror"}]})",
         R"({"surfaces": [{"model": 1, "texture": "floor2", "material": "water"}, {"model": 1, "texture": "FLOOR2", "material": "mirror"}]})",
         R"({"surfaces": [{"model": 99, "texture": "floor2", "material": "mirror"}]})",
         R"({"surfaces": [{"model": 2, "texture": "floor2", "material": "mirror"}]})",
@@ -5487,6 +5555,8 @@ int main(int argc, char** argv)
     TestMirrorSurfaces();
     TestWaterSurfaces();
     TestEmbeddedLightmapNames();
+    TestWaterSurfaceLiquid();
+    TestLongestCacheKey();
     TestSurfaceMaterialLists();
     TestSpecialFaceExtents();
     TestTildeTextureName();

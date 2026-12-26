@@ -52,7 +52,7 @@ static bool ParseSurface(const nlohmann::json& surface, BSPSurfaceMaterialTarget
     const auto& materialName = name->get_ref<const std::string&>();
 
     const bool bModel   = modelIndex <= std::numeric_limits<std::uint32_t>::max();
-    const bool bTexture = !textureName.empty() && textureName.size() <= GlassTextureNameLength;
+    const bool bTexture = !textureName.empty() && textureName.size() <= GlassTextureNameLength && textureName.find('\0') == std::string::npos;
 
     if (materialName == s_MirrorName)
         material = BSPSurfaceMaterial::Mirror;

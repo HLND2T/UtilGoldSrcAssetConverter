@@ -577,6 +577,8 @@ embedded light (see "Glass"); the same texture elsewhere keeps its material. An 
   the texture coordinates of the original texinfo. They bound no water volume, and GoldSrc's rules for the water of brush
   entities do not apply to them (see "Water of brush entities").
 
+The render mode of the entity still decides whether a renderer draws the faces at all, as for any other surface.
+
 A list that is not valid, that names a texture of a model twice, or that names one the model draws no face with fails the
 conversion with `InvalidRequest`. The entries are part of the cache key.
 
