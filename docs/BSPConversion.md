@@ -497,6 +497,8 @@ The converter keeps a list of the textures that are glass, `data/GlassTextures.j
 {
   "textures": [
     "chome_glass",
+    "glass_med",
+    "glassblue1",
     "glassblue2"
   ]
 }
@@ -505,7 +507,8 @@ The converter keeps a list of the textures that are glass, `data/GlassTextures.j
 `textures` holds miptex names as the engine reads them, matched whatever the case of their ASCII letters, each of 1 to
 15 bytes; other keys are ignored. Studio model conversions read the same list, matching the names of model textures
 without their `.bmp` (see "Glass" in [MDLConversion.md](MDLConversion.md)): `chome_glass` is the texture of
-`models/glassgibs.mdl`, the shards a breaking pane of glass throws. A caller replaces the list with `BSPConversionRequestView::szGlassTextures`, the JSON
+`models/glassgibs.mdl`, the shards a breaking pane of glass throws. `glass_med` and `glassblue1` are the doors, windows
+and partitions of the Half-Life campaign (HLND2T/HLND2T-DiligentGraphics#2797). A caller replaces the list with `BSPConversionRequestView::szGlassTextures`, the JSON
 text of a list of the same format (the CLI's `--glass-textures <file.json>`), and turns glass off with
 `BSPConversionOptions::bExportGlass` false (the CLI's `--no-glass`). A list that is not valid fails the conversion with
 `InvalidRequest`, even with glass off. Add a texture to the list only once a map shows that it is glass.
