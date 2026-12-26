@@ -239,7 +239,7 @@ diagnostic (see "Glass volumes"). ConverterVersion 45 reads the keys of the entv
 (`model`, `origin`, `angles`, `targetname`, `globalname`, `spawnflags`, `effects`, `frame` and the render keys), as the
 game's `EntvarsKeyvalue` does; `classname`, `angle` and the keys of the lights still compare with case.
 ConverterVersion 46 exports no point or spot light for entities that only instruct the light compiler (see "Entity
-point lights").
+point lights"). ConverterVersion 47 gives ordinary surfaces no specular reflection (see "Materials and textures").
 
 ### Water of brush entities
 
@@ -446,7 +446,10 @@ The primitive's `extras.goldsrc.faces` maps each face to its index range and lig
 ## Materials and textures
 
 Ordinary surfaces use glTF metallic-roughness PBR (metallic 0, roughness 1), which Blender imports as Principled BSDF
-for relighting. Alpha-tested textures retain `alphaMode: MASK` and cutoff 0.5. Sky placeholders alone retain
+for relighting. Since ConverterVersion 47 (HLND2T/HLND2T-DiligentGraphics#2789) they also have `KHR_materials_specular`
+with a `specularFactor` of 0: a glTF nonmetal reflects 4% of the light specularly whatever its roughness, which veils
+dark textures in gray, while GoldSrc's surfaces reflect light diffusely alone. Water, slime, lava and glass keep their
+specular reflection. To make a surface shine, remove the extension or raise the factor in the converted material. Alpha-tested textures retain `alphaMode: MASK` and cutoff 0.5. Sky placeholders alone retain
 `KHR_materials_unlit`. Every material has `extras.goldsrc` with the original GoldSrc surface semantics; `lightmapped`
 and `texSpecial` describe the source BSP, not the exported PBR material's response to scene lights.
 

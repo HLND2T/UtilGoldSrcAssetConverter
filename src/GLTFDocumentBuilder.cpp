@@ -247,6 +247,13 @@ void SetEmissiveStrength(tinygltf::Material& material, double strength)
     material.extensions[EmissiveStrengthExtension] = tinygltf::Value(std::move(extension));
 }
 
+void DisableSpecularReflection(tinygltf::Material& material)
+{
+    tinygltf::Value::Object extension;
+    extension["specularFactor"]            = tinygltf::Value(0.0);
+    material.extensions[SpecularExtension] = tinygltf::Value(std::move(extension));
+}
+
 void AddExtensionUsed(tinygltf::Model& model, const std::string& extension)
 {
     if (std::find(model.extensionsUsed.begin(), model.extensionsUsed.end(), extension) == model.extensionsUsed.end())

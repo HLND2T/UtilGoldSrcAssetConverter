@@ -100,6 +100,13 @@ constexpr char VolumeExtension[] = "KHR_materials_volume";
 //Stores the multiplier separately so the core emissive factor stays in [0, 1].
 void SetEmissiveStrength(tinygltf::Material& material, double strength);
 
+//The extension that scales the specular reflection of a material's nonmetal part.
+constexpr char SpecularExtension[] = "KHR_materials_specular";
+
+//Leaves material the diffuse reflection alone, as GoldSrc lights surfaces: roughness 1 only spreads the 4% of light that
+//a glTF nonmetal reflects specularly, which veils dark textures in gray.
+void DisableSpecularReflection(tinygltf::Material& material);
+
 //Lists extension in the document's extensionsUsed, unless it is there.
 void AddExtensionUsed(tinygltf::Model& model, const std::string& extension);
 
