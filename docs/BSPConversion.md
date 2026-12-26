@@ -240,6 +240,9 @@ diagnostic (see "Glass volumes"). ConverterVersion 45 reads the keys of the entv
 game's `EntvarsKeyvalue` does; `classname`, `angle` and the keys of the lights still compare with case.
 ConverterVersion 46 exports no point or spot light for entities that only instruct the light compiler (see "Entity
 point lights"). ConverterVersion 47 gives ordinary surfaces no specular reflection (see "Materials and textures").
+ConverterVersion 48 and extras schema 15 (`UtilGoldSrcAssetConverterAPI_023`) make mirrors and water of the faces a list
+of the request names, with `BSPConversionRequestView::szSurfaceMaterials` (see "Surface materials"), and find the glass
+textures of faces whose light is embedded in their texture.
 
 ### Water of brush entities
 
@@ -494,6 +497,8 @@ The converter keeps a list of the textures that are glass, `data/GlassTextures.j
 {
   "textures": [
     "chome_glass",
+    "glass_med",
+    "glassblue1",
     "glassblue2"
   ]
 }
@@ -502,7 +507,8 @@ The converter keeps a list of the textures that are glass, `data/GlassTextures.j
 `textures` holds miptex names as the engine reads them, matched whatever the case of their ASCII letters, each of 1 to
 15 bytes; other keys are ignored. Studio model conversions read the same list, matching the names of model textures
 without their `.bmp` (see "Glass" in [MDLConversion.md](MDLConversion.md)): `chome_glass` is the texture of
-`models/glassgibs.mdl`, the shards a breaking pane of glass throws. A caller replaces the list with `BSPConversionRequestView::szGlassTextures`, the JSON
+`models/glassgibs.mdl`, the shards a breaking pane of glass throws. `glass_med` and `glassblue1` are the doors, windows
+and partitions of the Half-Life campaign (HLND2T/HLND2T-DiligentGraphics#2797). A caller replaces the list with `BSPConversionRequestView::szGlassTextures`, the JSON
 text of a list of the same format (the CLI's `--glass-textures <file.json>`), and turns glass off with
 `BSPConversionOptions::bExportGlass` false (the CLI's `--no-glass`). A list that is not valid fails the conversion with
 `InvalidRequest`, even with glass off. Add a texture to the list only once a map shows that it is glass.
@@ -540,6 +546,41 @@ The check samples points: a face over an opening in the solid smaller than the f
 standing within the probe distance of a wall it does not touch, still counts as lying against solid world and moves.
 The move is too small to see, so that costs nothing visible. A list texture starting with `{`, masked with holes that
 alpha testing cuts out, is never glass: blended glass would lose the holes.
+
+HLRAD's `zhlt_embedlightmap` draws the light of a face into a copy of its texture, named `__rad`, the five digits of the
+face's original texinfo and characters of its own. Such a face goes by the name of the original texture, and its glass
+takes the tint of the original.
+
+### Surface materials
+
+Maps draw mirrors and shallow water with ordinary textures on ordinary brush entities, which nothing in the BSP tells
+from a wall: the mirror of hl_c01_a1's washroom is a `func_wall` of `generic027`, and the water in its sink one of
+`water4b` (HLND2T/HLND2T-DiligentGraphics#2797). `BSPConversionRequestView::szSurfaceMaterials` (the CLI's
+`--surface-materials <file.json>`) names such faces of one map:
+
+```json
+{
+  "surfaces": [
+    {"model": 317, "texture": "generic027", "material": "mirror"},
+    {"model": 217, "texture": "water4b", "material": "water"}
+  ]
+}
+```
+
+An entry covers the drawn faces of the BSP model `model` with the miptex `texture`, whatever its case, or its copies with
+embedded light (see "Glass"); the same texture elsewhere keeps its material. An entry takes the place of glass.
+
+- `mirror`: metallic 1 and roughness 0, with the texture as the color it reflects, `_mirror` appended to the name, and
+  `mirror: true` in the extras. A renderer without reflections of the scene shows a metal black, and may draw the texture
+  as an ordinary surface instead.
+- `water`: thin water, as the water options make it, with ripples. The faces move to the water mesh of their model, with
+  the texture coordinates of the original texinfo. They bound no water volume, and GoldSrc's rules for the water of brush
+  entities do not apply to them (see "Water of brush entities").
+
+The render mode of the entity still decides whether a renderer draws the faces at all, as for any other surface.
+
+A list that is not valid, that names a texture of a model twice, or that names one the model draws no face with fails the
+conversion with `InvalidRequest`. The entries are part of the cache key.
 
 ### Glass volumes
 

@@ -1,5 +1,6 @@
 #include "BSPConverterInternal.h"
 #include "BSPGlass.h"
+#include "BSPSurfaceMaterials.h"
 
 #include <algorithm>
 #include <cmath>
@@ -147,6 +148,30 @@ static std::vector<std::uint32_t> MapWaterGroups(const GoldSrcRender::BSPWorld& 
     return groups;
 }
 
+//Adds face, a drawn face its surface material makes water, to the water primitives of its model, with key's material. Its
+//texture coordinates are those of its original texinfo, by which the ripples of all water have the same size.
+static BSPPrimitive& AddSurfaceWaterFace(const BSPConversionSource& source, std::uint32_t face, const BSPRawFace& data, const BSPMaterialKey& key, CBSPMaterialRegistry& materials, std::vector<BSPPrimitive>& primitives, std::map<std::uint32_t, std::size_t>& primitiveIndices, BSPFaceRecord& record)
+{
+    auto& primitive = FindPrimitive(primitives, primitiveIndices, materials.Register(key));
+
+    record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
+
+    const auto firstVertex = primitive.positions.size();
+    ExtractBSPFace(source.reader, face, primitive);
+
+    const auto original = FindOriginalTexInfo(source, GetFaceMiptex(source.reader, data));
+
+    if (original != BSPNoTexInfo)
+    {
+        const auto mapping = ReadTextureMapping(source.reader, original);
+
+        for (auto vertex = firstVertex; vertex < primitive.positions.size(); ++vertex)
+            primitive.texcoords[vertex] = MapFaceTexcoord(mapping, primitive.positions[vertex]);
+    }
+
+    return primitive;
+}
+
 /*
 ====================
 BuildBSPModelGeometry
@@ -199,29 +224,48 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
             BSPPrimitive* pPrimitive  = nullptr;
             std::size_t   firstVertex = 0;
 
+            const auto surfaceMaterial = entry.surface != BSPNoSurface ? FindBSPSurfaceMaterial(source, model, key.miptex) : BSPSurfaceMaterial::None;
+
             if (entry.surface != BSPNoSurface)
+            {
+                const auto& group = world.textureGroups[surfaceGroups[entry.surface]];
+
+                //The default animation state, {}, picks the first frame an entity whose frame is 0 shows at time 0.
+                key.binding         = GoldSrcRender::SelectBSPTextureFrame(world, group, {}, 0).binding;
+                key.animationFirst  = group.animation.firstFrame;
+                key.animationCount  = group.animation.frameCount;
+                key.alternateFirst  = group.alternateAnimation.firstFrame;
+                key.alternateCount  = group.alternateAnimation.frameCount;
+                key.surfaceMaterial = surfaceMaterial;
+            }
+
+            if (surfaceMaterial == BSPSurfaceMaterial::Water)
+            {
+                key.kind = BSPGeometryKind::Water;
+                UseOriginalMiptex(source, key);
+
+                const auto kind = static_cast<std::uint32_t>(key.kind);
+                pPrimitive      = &AddSurfaceWaterFace(source, face, data, key, materials, geometry.primitives[kind], primitiveIndices[kind], record);
+                firstVertex     = pPrimitive->positions.size() - data.edgeCount;
+            }
+            else if (entry.surface != BSPNoSurface)
             {
                 const auto& surface = world.surfaces[entry.surface];
                 const auto& group   = world.textureGroups[surfaceGroups[entry.surface]];
 
-                //The default animation state, {}, picks the first frame an entity whose frame is 0 shows at time 0.
-                key.kind           = BSPGeometryKind::Surface;
-                key.binding        = GoldSrcRender::SelectBSPTextureFrame(world, group, {}, 0).binding;
-                key.animationFirst = group.animation.firstFrame;
-                key.animationCount = group.animation.frameCount;
-                key.alternateFirst = group.alternateAnimation.firstFrame;
-                key.alternateCount = group.alternateAnimation.frameCount;
-                key.detailBinding  = group.detailBinding;
-                key.scrollWidth    = group.scrollWidth;
-                key.bTexSpecial    = group.bUnlit;
-                key.bLightmapped   = bLightmaps && !group.bUnlit;
+                key.kind          = BSPGeometryKind::Surface;
+                key.detailBinding = group.detailBinding;
+                key.scrollWidth   = group.scrollWidth;
+                key.bTexSpecial   = group.bUnlit;
+                key.bLightmapped  = bLightmaps && !group.bUnlit;
 
-                const bool bGlass = glass[model].amount && IsBSPGlassMiptex(source, key.miptex);
+                const bool bGlass = glass[model].amount && IsBSPGlassMiptex(source, model, key.miptex);
 
                 if (bGlass)
                 {
                     key.glassAmount     = glass[model].amount;
                     key.bOccludesLights = false;
+                    UseOriginalMiptex(source, key);
                 }
 
                 pPrimitive = &FindPrimitive(geometry.primitives[static_cast<std::uint32_t>(key.kind)], primitiveIndices[static_cast<std::uint32_t>(key.kind)], materials.Register(key));
@@ -406,6 +450,10 @@ static void SeparateModelWater(const BSPConversionSource& source, const std::vec
 
         for (const auto& record : primitive.faces)
         {
+            //A surface material's water is none of GoldSrc's, whose rules leave it alone.
+            if (record.sourceSurface == BSPNoSurface)
+                continue;
+
             const auto& group = source.world.waterGroups[waterGroups[record.sourceSurface]];
 
             if (staticFloor && group.dist <= *staticFloor)

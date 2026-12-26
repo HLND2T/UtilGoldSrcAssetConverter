@@ -163,6 +163,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPSkyBoxConverter.cpp
   src/BSPFaceGeometryExtractor.cpp
   src/BSPSpatialDataWriter.cpp
+  src/BSPSurfaceMaterials.cpp
   src/BSPTextureConverter.cpp
   src/BSPWaterBodies.cpp
   src/BSPWaterFragments.cpp

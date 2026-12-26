@@ -16,6 +16,7 @@
 //                           [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]
 //                           [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]
 //                           [--glass-textures <file.json> | --no-glass] [--no-glass-volumes]
+//                           [--surface-materials <file.json>]
 //  GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]
 //                           [--source-model <models/...mdl>] [--scale <factor>] [--glass-textures <file.json> | --no-glass]
 //  GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>]
@@ -127,7 +128,7 @@ static const char* const s_MapOptions[] = {"--wad", "--wad-dir", "--gltf", "--bl
                                            "--shadow-proxy-chunk-size", "--water-transmission", "--water-ior", "--water-roughness", "--water-attenuation-color",
                                            "--water-attenuation-distance", "--no-water-volumes", "--no-water-ripples", "--water-normal-map", "--water-ripple-strength", "--baseline-exposure-ev",
                                            "--auto-exposure-key", "--auto-exposure-min-ev", "--auto-exposure-max-ev", "--auto-exposure-brighten-time",
-                                           "--auto-exposure-darken-time", "--no-glass-volumes"};
+                                           "--auto-exposure-darken-time", "--no-glass-volumes", "--surface-materials"};
 
 struct FileCloser
 {
@@ -386,6 +387,7 @@ static void PrintUsage(std::ostream& stream)
               "                                [--auto-exposure-min-ev <EV> --auto-exposure-max-ev <EV>]\n"
               "                                [--auto-exposure-brighten-time <seconds>] [--auto-exposure-darken-time <seconds>]\n"
               "                                [--glass-textures <file.json> | --no-glass] [--no-glass-volumes]\n"
+              "                                [--surface-materials <file.json>]\n"
               "       GoldSrcAssetConverterCLI <model.mdl> [-basedir <directory> [-game <mod>] [-addons] [-nohdmodels]] [-o <directory>]\n"
               "                                [--source-model <models/...mdl>] [--scale <factor>] [--glass-textures <file.json> | --no-glass]\n"
               "       GoldSrcAssetConverterCLI --shadow-proxy rebuild <manifest> [--shadow-proxy-thickness <units>] [--shadow-proxy-chunk-size <units>]\n"
@@ -434,6 +436,8 @@ static void PrintUsage(std::ostream& stream)
               "  --no-glass: export no glass: the faces of translucent brush entities, and the textures of a model, keep the\n"
               "      materials of their textures\n"
               "  --no-glass-volumes: export the closed glass of brush entities as thin glass too, which bends no light\n"
+              "  --surface-materials <file.json>: the faces of the map that are mirrors or water, by their BSP model and texture:\n"
+              "      {\"surfaces\": [{\"model\": 317, \"texture\": \"generic027\", \"material\": \"mirror\"}]}\n"
               "  --shadow-proxy rebuild <manifest>: generate a converted map's shadow proxy again from its world model, keeping a proxy\n"
               "      edited by hand (the thickness and chunk size default to those the manifest records)\n"
               "  --shadow-proxy adopt <manifest>: check <resource>/<resource>.shadow.edited.glb and name it as the map's shadow proxy\n";
@@ -461,6 +465,29 @@ static bool AddDirectoryWADs(const std::filesystem::path& directory, std::vector
     std::sort(directoryWads.begin(), directoryWads.end());
     wadPaths.insert(wadPaths.end(), directoryWads.begin(), directoryWads.end());
 
+    return true;
+}
+
+//Reads the text of a list for a request, whose content the converter checks, with a terminator after it. False with a
+//message on stderr when the file cannot be read, is longer than maxBytes, or holds a terminator, which would end the
+//list early without the converter being able to tell.
+static bool ReadListFile(const std::filesystem::path& path, std::uint32_t maxBytes, std::vector<std::uint8_t>& text)
+{
+    if (!ReadLocalFile(path, text))
+    {
+        std::cerr << "cannot read " << path.u8string() << '\n';
+        return false;
+    }
+
+    const bool bHasNul = std::find(text.begin(), text.end(), 0) != text.end();
+
+    if (bHasNul || text.size() > maxBytes)
+    {
+        std::cerr << path.u8string() << " holds a NUL byte or is longer than " << maxBytes << " bytes\n";
+        return false;
+    }
+
+    text.push_back(0);
     return true;
 }
 
@@ -1601,6 +1628,7 @@ int main(int argc, char** argv)
     float                              shadowProxyChunkSize{};
     bool                               bAutoExposureMinEV{}, bAutoExposureMaxEV{};
     std::filesystem::path              glassTexturesPath;
+    std::filesystem::path              surfaceMaterialsPath;
     std::filesystem::path              waterNormalMapPath;
 
     for (int i = 1; i < argc; ++i)
@@ -1891,6 +1919,8 @@ int main(int argc, char** argv)
             request.options.bExportGlass = false;
         else if (argument == "--no-glass-volumes")
             request.options.bExportGlassVolumes = false;
+        else if (argument == "--surface-materials" && bValue)
+            surfaceMaterialsPath = std::filesystem::u8path(argv[++i]);
         else if (input.empty() && argument[0] != '-')
             input = argument;
         else
@@ -1941,28 +1971,23 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
-    //The converter checks the list's text, which a terminator ends.
     std::vector<std::uint8_t> glassTextures;
+    std::vector<std::uint8_t> surfaceMaterials;
 
     if (!glassTexturesPath.empty())
     {
-        if (!ReadLocalFile(glassTexturesPath, glassTextures))
-        {
-            std::cerr << "cannot read " << glassTexturesPath.u8string() << '\n';
+        if (!ReadListFile(glassTexturesPath, MaxGlassTextureListLength, glassTextures))
             return EXIT_FAILURE;
-        }
 
-        //A terminator inside the file would end the list early, which the converter could not tell.
-        const bool bHasNul = std::find(glassTextures.begin(), glassTextures.end(), 0) != glassTextures.end();
-
-        if (bHasNul || glassTextures.size() > MaxGlassTextureListLength)
-        {
-            std::cerr << glassTexturesPath.u8string() << " holds a NUL byte or is longer than " << MaxGlassTextureListLength << " bytes\n";
-            return EXIT_FAILURE;
-        }
-
-        glassTextures.push_back(0);
         request.szGlassTextures = reinterpret_cast<const char*>(glassTextures.data());
+    }
+
+    if (!surfaceMaterialsPath.empty())
+    {
+        if (!ReadListFile(surfaceMaterialsPath, MaxSurfaceMaterialListLength, surfaceMaterials))
+            return EXIT_FAILURE;
+
+        request.szSurfaceMaterials = reinterpret_cast<const char*>(surfaceMaterials.data());
     }
 
     if (!request.options.bExportWaterRipples && !waterNormalMapPath.empty())

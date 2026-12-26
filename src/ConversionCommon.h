@@ -43,6 +43,9 @@ inline double LinearToSRGB(double value)
     return value <= 0.0031308 ? value * 12.92 : 1.055 * std::pow(value, 1.0 / 2.4) - 0.055;
 }
 
+//text with its ASCII letters in lower case, as texture names compare.
+std::string ToLowerASCII(std::string_view text);
+
 //Channels of an RGB color.
 constexpr std::size_t RGBChannels = 3;
 

@@ -5,11 +5,16 @@ namespace GoldSrcAssetConverter
 //The texture mapping of a face, as ExtractBSPFace maps its corners: its texinfo and its miptex's size.
 BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face)
 {
-    const auto* pMiptex = reader.FindFaceMiptex(face);
+    return ReadTextureMapping(reader, face.texInfo);
+}
 
+BSPFaceTextureMapping ReadTextureMapping(const CBSPFileReader& reader, std::uint32_t texInfo)
+{
     BSPFaceTextureMapping mapping;
-    mapping.texInfo = reader.ReadTexInfo(face.texInfo);
-    mapping.sizes   = {static_cast<double>(pMiptex->width), static_cast<double>(pMiptex->height)};
+    mapping.texInfo = reader.ReadTexInfo(texInfo);
+
+    const auto& miptex = reader.GetMiptexes()[static_cast<std::uint32_t>(mapping.texInfo.miptex)];
+    mapping.sizes      = {static_cast<double>(miptex.width), static_cast<double>(miptex.height)};
 
     return mapping;
 }

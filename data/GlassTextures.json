@@ -1,6 +1,8 @@
 {
   "textures": [
     "chome_glass",
+    "glass_med",
+    "glassblue1",
     "glassblue2"
   ]
 }

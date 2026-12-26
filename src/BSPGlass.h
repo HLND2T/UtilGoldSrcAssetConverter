@@ -17,9 +17,12 @@
 //list (GlassTextures.h) become thin glass.
 namespace GoldSrcAssetConverter
 {
-//Whether miptex (a raw miptex index, NoMiptexIndex without texture lump) is a present texture on the source's glass
-//texture list, and not a masked one (BSPMaskedTexturePrefix), whose holes alpha testing cuts out.
-bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex);
+//Whether the drawn faces of model with the texture miptex (a raw miptex index, NoMiptexIndex without texture lump) are
+//glass where the model is (FindBSPGlassModels): a present texture on the source's glass texture list, which is not a
+//masked one (BSPMaskedTexturePrefix), whose holes alpha testing cuts out, and which the surface material list gives no
+//material of its own (FindBSPSurfaceMaterial). A texture the light compiler made for a face counts as its original
+//(FindOriginalMiptex).
+bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t model, std::uint32_t miptex);
 
 //Units outside a glass face at which IsGlassFaceBuried probes the world's hull 0.
 constexpr double GlassProbeDistance = 1.0;

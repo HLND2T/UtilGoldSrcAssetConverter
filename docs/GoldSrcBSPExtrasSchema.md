@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 14 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 15 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 15 adds the surfaces a list of the request makes mirrors or water (HLND2T/HLND2T-DiligentGraphics#2797):
+`mirror` of their materials, and water materials whose `turbulent` is `false` (see "Material extras").
 
 Version 14 adds `waterRipple` to the materials of transmissive liquids (#2547), which also read the converter's
 built-in water normal map as their `normalTexture` (see "Material extras").
@@ -302,7 +305,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `14` |
+| `schemaVersion` | integer | `15` |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
@@ -313,7 +316,8 @@ Face record columns:
 | `placeholder` | boolean | the base colour is a placeholder, not the texture (sky) |
 | `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the compilers' name convention (`!lava`, `*slime`, …); a water volume's by its bodies' contents |
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
-| `turbulent` | boolean | water: GoldSrc warps the texture |
+| `turbulent` | boolean | water: GoldSrc warps the texture; `false` for the faces a surface material list makes water (see `BSPConversion.md`, "Surface materials"), whose face records have no `sourceSurface` |
+| `mirror` | boolean | `true` for the faces a surface material list makes a mirror, a smooth metal; absent otherwise |
 | `waterSide` | boolean | `true` for the thin water faces of a brush model whose plane is not horizontal, which GoldSrc draws only with `gl_watersides` (see `BSPConversion.md`, "Water of brush entities"); absent otherwise |
 | `waterPlaneDistance` | number | the thin water faces of a brush model not shown only by static props: the distance of their plane as the file stores it, in GoldSrc units of the model's space; a renderer leaves them out of an entity whose bounds' bottom where it is drawn, plus a unit, is at least this (see `BSPConversion.md`, "Water of brush entities"); absent for other faces |
 | `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |

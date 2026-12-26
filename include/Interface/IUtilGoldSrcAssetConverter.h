@@ -384,6 +384,9 @@ constexpr std::uint32_t MaxConversionStringLength = 4096;
 //MDLConversionRequestView::szGlassTextures), without its terminator.
 constexpr std::uint32_t MaxGlassTextureListLength = 65536;
 
+//Bytes of the surface material list of a request (BSPConversionRequestView::szSurfaceMaterials), without its terminator.
+constexpr std::uint32_t MaxSurfaceMaterialListLength = 65536;
+
 //Bytes of the image file of the water normal map of a request (BSPConversionRequestView::pWaterNormalMap).
 constexpr std::uint32_t MaxWaterNormalMapBytes = 16 * 1024 * 1024;
 
@@ -401,7 +404,11 @@ constexpr std::uint32_t MaxWaterNormalMapBytes = 16 * 1024 * 1024;
 //map as a PNG, TGA, BMP or JPEG file of at most MaxWaterNormalMapBytes bytes and GoldSrcRender::MaxTextureDimension
 //texels a side, which the asset holds as an RGB PNG; null with 0 bytes uses the map built into the converter, which is
 //its data/WaterNormal.png. An image that does not decode, or a null pointer with bytes or bytes without pointer, is
-//InvalidRequest, even with options.bExportWaterRipples false. Its texels are part of the texture hash.
+//InvalidRequest, even with options.bExportWaterRipples false. Its texels are part of the texture hash. szSurfaceMaterials
+//is the surface material list of the map, null for none: the JSON text of {"surfaces": [{"model": 317, "texture":
+//"generic027", "material": "mirror"}, ...]}, null-terminated UTF-8 of at most MaxSurfaceMaterialListLength bytes, which
+//makes the drawn faces of a BSP model with a texture a mirror or thin water ("water") (docs/BSPConversion.md, "Surface
+//materials"). A list that is not valid, or an entry no drawn face matches, is InvalidRequest.
 struct BSPConversionRequestView
 {
     GoldSrcRender::BSPAssetView asset;
@@ -414,6 +421,7 @@ struct BSPConversionRequestView
     const char*                 szGlassTextures{};
     const std::uint8_t*         pWaterNormalMap{};
     std::uint32_t               waterNormalMapBytes{};
+    const char*                 szSurfaceMaterials{};
 };
 
 //Counts of the converted asset. Faces count face entries of models: a face listed by two models counts twice. The
@@ -449,7 +457,7 @@ struct ConversionStatistics
 //Capacities of the strings of a summary, terminator included: a lowercase hex SHA-256 digest, the cache key and the
 //error message.
 constexpr std::uint32_t SHA256HexCapacity    = 65;
-constexpr std::uint32_t CacheKeyCapacity     = 768;
+constexpr std::uint32_t CacheKeyCapacity     = 1024;
 constexpr std::uint32_t ErrorMessageCapacity = 1024;
 
 //error is ConversionError::None on success, when every file has been written to the output sink. szErrorMessage is
@@ -693,6 +701,6 @@ public:
     virtual GoldSrcAssetConverter::ShadowProxySummary UpdateShadowProxy(const GoldSrcAssetConverter::ShadowProxyRequestView& request) noexcept = 0;
 };
 
-#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_022"
+#    define UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION "UtilGoldSrcAssetConverterAPI_023"
 
 #endif

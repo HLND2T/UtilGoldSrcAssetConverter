@@ -110,6 +110,7 @@ struct ConversionRequest
     const char*          szGlassTextures{};
     const std::uint8_t*  pWaterNormalMap{};
     std::uint32_t        waterNormalMapBytes{};
+    const char*          szSurfaceMaterials{};
 };
 
 //The image file of a request's water normal map (BSPConversionRequestView::pWaterNormalMap); none by default.
@@ -234,6 +235,7 @@ static ConversionResult ConvertRequest(const ConversionRequest& request)
     view.szGlassTextures     = request.szGlassTextures;
     view.pWaterNormalMap     = request.pWaterNormalMap;
     view.waterNormalMapBytes = request.waterNormalMapBytes;
+    view.szSurfaceMaterials  = request.szSurfaceMaterials;
 
     const auto summary = ConvertBSP(view);
 
@@ -268,7 +270,7 @@ static const std::vector<std::uint8_t>& TestWAD()
 
 constexpr std::uint8_t s_ResolvedTexel = 128;
 
-static ConversionRun Convert(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr, TestWaterNormalMap waterNormalMap = {})
+static ConversionRun Convert(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr, TestWaterNormalMap waterNormalMap = {}, const char* szSurfaceMaterials = nullptr)
 {
     static const std::vector<std::uint8_t> rgba(TestBSPTextureSize * TestBSPTextureSize * GoldSrcRender::RGBABytes, s_ResolvedTexel);
 
@@ -284,6 +286,7 @@ static ConversionRun Convert(const std::vector<std::uint8_t>& file, const BSPCon
     request.szGlassTextures     = szGlassTextures;
     request.pWaterNormalMap     = waterNormalMap.pFile;
     request.waterNormalMapBytes = waterNormalMap.bytes;
+    request.szSurfaceMaterials  = szSurfaceMaterials;
 
     request.textureResolver = [&run](const TextureRequest& textureRequest, ResolvedTexture& texture) {
         run.requested.push_back(textureRequest.szName);
@@ -434,9 +437,9 @@ static void RequireValidDocument(const Document& document)
     }
 }
 
-static Document ConvertAndParse(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, ConversionRun& run, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr, TestWaterNormalMap waterNormalMap = {})
+static Document ConvertAndParse(const std::vector<std::uint8_t>& file, const BSPConversionOptions& options, ConversionRun& run, BSPLayout layout = BSPLayout::GoldSrc, const char* szGlassTextures = nullptr, TestWaterNormalMap waterNormalMap = {}, const char* szSurfaceMaterials = nullptr)
 {
-    run = Convert(file, options, layout, szGlassTextures, waterNormalMap);
+    run = Convert(file, options, layout, szGlassTextures, waterNormalMap, szSurfaceMaterials);
     Require(run.result.bSuccess && run.result.error == ConversionError::None, "the test BSP converts");
 
     auto document = ParseGLB(run.result.data);
@@ -5301,6 +5304,199 @@ static void TestInvalidGlassLists()
     }
 }
 
+//Surface material tests (docs/BSPConversion.md, "Surface materials"): lists for the shared model, which its glass
+//entity draws translucent.
+constexpr char s_MirrorSurfaces[]        = R"({"surfaces": [{"model": 1, "texture": "FLOOR2", "material": "mirror"}]})";
+constexpr char s_WaterSurfaces[]         = R"({"surfaces": [{"model": 1, "texture": "floor2", "material": "water"}]})";
+constexpr char s_MirrorAndWaterList[]    = R"({"surfaces": [{"model": 1, "texture": "floor2", "material": "mirror"}, {"model": 1, "texture": "{grate", "material": "water"}]})";
+constexpr char s_ReorderedSurfacesList[] = R"({"surfaces": [{"model": 1, "texture": "{GRATE", "material": "water"}, {"model": 1, "texture": "floor2", "material": "mirror"}]})";
+
+//A listed mirror is a smooth metal of its texture, and the same texture elsewhere keeps its material. It is a mirror
+//rather than glass where both lists name its texture.
+static void TestMirrorSurfaces()
+{
+    const auto file = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
+
+    ConversionRun run;
+    const auto    document = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, s_Floor2GlassList, {}, s_MirrorSurfaces);
+    const auto&   mirror   = Floor2Material(document, ConverterTestSharedModel);
+    const auto&   pbr      = mirror["pbrMetallicRoughness"];
+
+    //glTF's default metallicFactor is 1.
+    Require(mirror["name"] == "floor2_mirror" && mirror["extras"]["goldsrc"].value("mirror", false) && !IsGlassMaterial(mirror), "a listed face is a mirror, not glass");
+    Require(pbr.value("metallicFactor", 1.0) == 1 && pbr.value("roughnessFactor", 1.0) == 0 && BaseColorTexture(mirror) >= 0 && !mirror.contains("extensions"), "a mirror is a smooth metal of its texture");
+
+    const auto& world = Floor2Material(document, 0);
+    Require(!world["extras"]["goldsrc"].contains("mirror") && world["pbrMetallicRoughness"].value("metallicFactor", 1.0) == 0, "the world keeps the material of the same texture");
+}
+
+//A listed water face moves to the water mesh of its model as thin rippling water, which neither joins a water volume nor
+//follows GoldSrc's rules of brush water.
+static void TestWaterSurfaces()
+{
+    const auto file = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
+
+    ConversionRun plainRun, run;
+    ConvertAndParse(file, {}, plainRun);
+    const auto  document = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, nullptr, {}, s_WaterSurfaces);
+    const auto& water    = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "water"), TestBSPFloor2Face);
+    const auto& goldsrc  = water["extras"]["goldsrc"];
+
+    Require(MeshFaces(document, ModelMesh(document, ConverterTestSharedModel, "surface")).count(TestBSPFloor2Face) == 0, "a water face leaves the surfaces of its model");
+    Require(goldsrc["surfaceType"] == "water" && goldsrc["liquidType"] == "water" && goldsrc["turbulent"] == false && goldsrc.contains("waterRipple"), "a listed face is rippling water");
+    Require(ExtensionProperty(water, "KHR_materials_transmission", "transmissionFactor") == 1 && !water["extensions"].contains("KHR_materials_volume") && water.value("doubleSided", false), "listed water is thin");
+    Require(!goldsrc.contains("waterPlaneDistance") && !goldsrc.contains("waterSide"), "listed water is not sorted by its plane");
+    Require(run.result.statistics.waterBodyCount == plainRun.result.statistics.waterBodyCount && run.result.statistics.waterFaceCount > plainRun.result.statistics.waterFaceCount, "listed water bounds no water body");
+}
+
+//A texture HLRAD made for a face, "__rad" and the number of its original texinfo, goes by the name of the original in the
+//surface material and glass texture lists, whose materials do not show its light.
+static void TestEmbeddedLightmapNames()
+{
+    constexpr std::size_t  s_NameCapacity = 16;
+    constexpr std::size_t  s_TexInfoBytes = 40;
+    static constexpr float s_LightScale   = 4;
+
+    const auto entities = MakeGlassEntity(s_TransAddGlassFields);
+
+    ConversionRun baseRun;
+    const auto    base     = ConvertAndParse(MakeBSPWithGlassEntities(entities), {}, baseRun);
+    const auto    texInfos = base.Goldsrc()["texInfos"];
+    const auto    floor2   = std::find_if(texInfos.begin(), texInfos.end(), [](const json& texInfo) { return texInfo[0] == TestBSPFloor2Slot; });
+    Require(floor2 != texInfos.end(), "the test map has a texinfo of floor2");
+
+    //The texture of the light has a mapping of its own.
+    const auto trigger = std::find_if(texInfos.begin(), texInfos.end(), [](const json& texInfo) { return texInfo[0] == TestBSPTriggerSlot; });
+    Require(trigger != texInfos.end(), "the test map has a texinfo of trigger");
+    const auto triggerVectors = static_cast<std::size_t>(trigger - texInfos.begin()) * s_TexInfoBytes;
+
+    const auto MakeFile = [&entities, triggerVectors](unsigned texInfo) {
+        char szName[s_NameCapacity]{};
+        std::snprintf(szName, sizeof(szName), "__rad%05uAb1cD", texInfo);
+
+        const auto text       = "{\n\"classname\" \"worldspawn\"\n}\n" + entities;
+        auto       lumps      = MakeConverterTestLumps(text.c_str());
+        lumps[BSPTextureLump] = MakeConverterTestTextureLump(szName);
+
+        auto& scale = lumps[BSPTexInfoLump];
+        float value{};
+        std::memcpy(&value, scale.data() + triggerVectors, sizeof(value));
+        value *= s_LightScale;
+        std::memcpy(scale.data() + triggerVectors, &value, sizeof(value));
+        return AssembleTestBSP(lumps);
+    };
+    const auto TriggerFaceMaterial = [](const Document& document, const char* szKind) -> const json& {
+        return FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, szKind), TestBSPTriggerFace);
+    };
+
+    const auto file = MakeFile(static_cast<unsigned>(floor2 - texInfos.begin()));
+
+    ConversionRun waterRun, glassRun;
+    const auto    water       = ConvertAndParse(file, {}, waterRun, BSPLayout::GoldSrc, nullptr, {}, s_WaterSurfaces);
+    const auto&   waterExtras = TriggerFaceMaterial(water, "water")["extras"]["goldsrc"];
+    const int     floor2Image = BaseColorTexture(Floor2Material(water, 0));
+    Require(waterExtras["originalTextureName"] == "floor2" && floor2Image >= 0 && waterExtras.value("liquidTexture", s_NoTexture) == floor2Image, "a surface material finds the original texture");
+
+    //In the test map without the light's texture, the trigger face has the mapping of floor2.
+    const auto GetTexcoords = [](const Document& document, const char* szKind) {
+        const int  mesh  = ModelMesh(document, ConverterTestSharedModel, szKind);
+        const auto faces = MeshFaces(document, mesh);
+        return MapPrimitiveTexcoords(document, document.gltf["meshes"][mesh]["primitives"][faces.find(TestBSPTriggerFace)->second.primitive]);
+    };
+    const auto waterTexcoords = GetTexcoords(water, "water");
+
+    for (const auto& vertex : GetTexcoords(base, "surface"))
+    {
+        const auto found = waterTexcoords.find(vertex.first);
+        Require(found != waterTexcoords.end() && found->second == vertex.second, "water has the texture coordinates of the original texinfo");
+    }
+
+    const auto  glass       = ConvertAndParse(file, {}, glassRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    const auto& glassExtras = TriggerFaceMaterial(glass, "surface")["extras"]["goldsrc"];
+    Require(glassExtras.value("glass", false) && glassExtras["originalTextureName"] == "floor2" && glassExtras.value("glassTexture", s_NoTexture) == BaseColorTexture(Floor2Material(glass, 0)),
+            "the glass texture list finds the original texture");
+
+    ConversionRun unknownRun;
+    const auto    unknown = ConvertAndParse(MakeFile(static_cast<unsigned>(texInfos.size())), {}, unknownRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    Require(!IsGlassMaterial(TriggerFaceMaterial(unknown, "surface")), "a texinfo the map does not have is no original");
+}
+
+//The name of a listed water face's texture does not choose its liquid, though water names do ("!lava").
+static void TestWaterSurfaceLiquid()
+{
+    constexpr char s_LavaSurfaces[] = R"({"surfaces": [{"model": 1, "texture": "xlava", "material": "water"}]})";
+
+    const auto text       = std::string("{\n\"classname\" \"worldspawn\"\n}\n") + MakeGlassEntity(s_TransAddGlassFields);
+    auto       lumps      = MakeConverterTestLumps(text.c_str());
+    lumps[BSPTextureLump] = MakeConverterTestTextureLump("xlava");
+
+    BSPConversionOptions options;
+    ConversionRun        run;
+    const auto           document = ConvertAndParse(AssembleTestBSP(lumps), options, run, BSPLayout::GoldSrc, nullptr, {}, s_LavaSurfaces);
+    const auto&          water    = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "water"), TestBSPTriggerFace);
+    Require(water["extras"]["goldsrc"]["liquidType"] == "water" && std::fabs(ExtensionProperty(water, "KHR_materials_ior", "ior") - options.waterIOR) < s_UnitTolerance, "listed water is water whatever its texture's name");
+}
+
+//The longest cache key fits the summary: every optional part, on the layout with the longest name.
+static void TestLongestCacheKey()
+{
+    //The capacity before the surface material list, which such a key does not fit.
+    constexpr std::size_t s_EarlierCapacity = 768;
+
+    BSPConversionOptions options;
+    options.autoExposure.bKey                = true;
+    options.autoExposure.key                 = s_TestAutoExposureKey;
+    options.autoExposure.bLimits             = true;
+    options.autoExposure.minEV               = s_TestAutoExposureMinEV;
+    options.autoExposure.maxEV               = s_TestAutoExposureMaxEV;
+    options.autoExposure.bBrightenTime       = true;
+    options.autoExposure.brightenTimeSeconds = s_TestBrightenSeconds;
+    options.autoExposure.bDarkenTime         = true;
+
+    const auto run = Convert(MakeConverterTestBSP(BSPLayout::BlueShift), options, BSPLayout::BlueShift, s_Floor2GlassList, {}, s_MirrorSurfaces);
+    Require(run.result.bSuccess && run.result.cacheKey.size() > s_EarlierCapacity, "a conversion with every optional cache key part succeeds");
+}
+
+//The surface material list keys the cache by its entries alone, and a list that is not valid, or names faces the map does
+//not have, is refused.
+static void TestSurfaceMaterialLists()
+{
+    const auto file = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
+
+    const auto GetCacheKey = [&file](const char* szSurfaceMaterials) {
+        const auto run = Convert(file, {}, BSPLayout::GoldSrc, nullptr, {}, szSurfaceMaterials);
+        Require(run.result.bSuccess, "a valid surface material list converts");
+        return run.result.cacheKey;
+    };
+
+    Require(GetCacheKey(nullptr) == GetCacheKey(R"({"surfaces": []})"), "an empty list is none");
+    Require(GetCacheKey(s_MirrorAndWaterList) == GetCacheKey(s_ReorderedSurfacesList), "the order and case of a list do not key the cache");
+    Require(GetCacheKey(nullptr) != GetCacheKey(s_MirrorSurfaces) && GetCacheKey(s_MirrorSurfaces) != GetCacheKey(s_WaterSurfaces), "the entries of a list key the cache");
+
+    const std::string tooLong(MaxSurfaceMaterialListLength + 1, ' ');
+    const char* const invalidLists[] = {
+        "not json",
+        "[]",
+        R"({"faces": []})",
+        R"({"surfaces": [{"texture": "floor2", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": -1, "texture": "floor2", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": 1, "texture": "", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": 1, "texture": "floor2", "material": "gold"}]})",
+        R"({"surfaces": [{"model": 1, "texture": "floor2\u0000", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": 1, "texture": "floor2", "material": "water"}, {"model": 1, "texture": "FLOOR2", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": 99, "texture": "floor2", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": 2, "texture": "floor2", "material": "mirror"}]})",
+        R"({"surfaces": [{"model": 3, "texture": "!water", "material": "water"}]})",
+        tooLong.c_str(),
+    };
+
+    for (const auto* szList : invalidLists)
+    {
+        const auto run = Convert(file, {}, BSPLayout::GoldSrc, nullptr, {}, szList);
+        Require(!run.result.bSuccess && run.result.error == ConversionError::InvalidRequest && run.result.externalFiles.empty(), "an invalid surface material list is refused");
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1)
@@ -5356,6 +5552,12 @@ int main(int argc, char** argv)
     TestGlassCacheKey();
     TestGlassAmounts();
     TestInvalidGlassLists();
+    TestMirrorSurfaces();
+    TestWaterSurfaces();
+    TestEmbeddedLightmapNames();
+    TestWaterSurfaceLiquid();
+    TestLongestCacheKey();
+    TestSurfaceMaterialLists();
     TestSpecialFaceExtents();
     TestTildeTextureName();
     TestDefaultSpatialDataOff();

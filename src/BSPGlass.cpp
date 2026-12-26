@@ -1,4 +1,5 @@
 #include "BSPGlass.h"
+#include "BSPSurfaceMaterials.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,13 +30,17 @@ static std::uint32_t GetEntityGlassAmount(const BSPEntity& entity)
     return static_cast<std::uint32_t>(std::clamp(std::ceil(amount), 1.0, static_cast<double>(MaxRenderAmount)));
 }
 
-bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t miptex)
+bool IsBSPGlassMiptex(const BSPConversionSource& source, std::uint32_t model, std::uint32_t miptex)
 {
+    if (FindBSPSurfaceMaterial(source, model, miptex) != BSPSurfaceMaterial::None)
+        return false;
+
     const auto& miptexes = source.reader.GetMiptexes();
-    const bool  bMiptex  = miptex < miptexes.size() && miptexes[miptex].bPresent;
+    const auto  original = FindOriginalMiptex(source, miptex);
+    const bool  bMiptex  = original < miptexes.size() && miptexes[original].bPresent;
 
     //A masked texture's holes are cut out by alpha testing, which glass, drawn blended, would lose.
-    return bMiptex && miptexes[miptex].name[0] != BSPMaskedTexturePrefix && IsGlassTextureName(source.glassTextures, miptexes[miptex].name);
+    return bMiptex && miptexes[original].name[0] != BSPMaskedTexturePrefix && IsGlassTextureName(source.glassTextures, miptexes[original].name);
 }
 
 bool IsGlassFaceBuried(const BSPPointHull& hull, const std::vector<Vector3>& polygon, const Vector3& normal, const std::vector<Vector3d>& origins)
@@ -200,7 +205,7 @@ static void FindBuriedGlassFaces(const BSPConversionSource& source, const BSPPoi
         const auto data = source.reader.ReadFace(face);
 
         const bool bDrawn = world.faces[submodel.firstFaceEntry + i].surface != BSPNoSurface;
-        const bool bGlass = bDrawn && bTextures && IsBSPGlassMiptex(source, static_cast<std::uint32_t>(source.reader.ReadTexInfo(data.texInfo).miptex));
+        const bool bGlass = bDrawn && bTextures && IsBSPGlassMiptex(source, model, static_cast<std::uint32_t>(source.reader.ReadTexInfo(data.texInfo).miptex));
 
         if (!bGlass)
             continue;
