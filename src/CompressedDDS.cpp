@@ -14,11 +14,15 @@ namespace GoldSrcAssetConverter
 constexpr char          s_Magic[]                = {'D', 'D', 'S', ' '};
 constexpr std::uint32_t s_HeaderSize             = 124;
 constexpr std::size_t   s_HeaderSizeOffset       = 4;
+constexpr std::size_t   s_FlagsOffset            = 8;
 constexpr std::size_t   s_HeightOffset           = 12;
 constexpr std::size_t   s_WidthOffset            = 16;
+constexpr std::size_t   s_LinearSizeOffset       = 20;
 constexpr std::size_t   s_MipCountOffset         = 28;
+constexpr std::size_t   s_PixelFormatSizeOffset  = 76;
 constexpr std::size_t   s_PixelFormatFlagsOffset = 80;
 constexpr std::size_t   s_FourCCOffset           = 84;
+constexpr std::size_t   s_CapsOffset             = 108;
 constexpr std::size_t   s_Caps2Offset            = 112;
 constexpr std::size_t   s_HeaderEnd              = 128;
 constexpr std::size_t   s_FormatOffset           = 128;
@@ -26,7 +30,12 @@ constexpr std::size_t   s_DimensionOffset        = 132;
 constexpr std::size_t   s_MiscFlagOffset         = 136;
 constexpr std::size_t   s_ArraySizeOffset        = 140;
 constexpr std::size_t   s_ExtendedHeaderEnd      = 148;
+constexpr std::uint32_t s_PixelFormatSize        = 32;
 constexpr std::uint32_t s_PixelFormatFourCC      = 0x4;
+constexpr std::uint32_t s_CompressedFlags        = 0x81007; //Caps, height, width, pixel format and linear size.
+constexpr std::uint32_t s_MipCountFlag           = 0x20000;
+constexpr std::uint32_t s_CapsTexture            = 0x1000;
+constexpr std::uint32_t s_CapsMipmaps            = 0x400008; //Complex and mipmap.
 constexpr std::uint32_t s_Caps2CubeMap           = 0x200;
 constexpr std::uint32_t s_Caps2Volume            = 0x200000;
 constexpr std::uint32_t s_DimensionTexture2D     = 3;
@@ -56,6 +65,9 @@ constexpr BlockFormat s_BlockFormats[] = {
     {83, s_NoFormat, {'B', 'C', '5', 'U'}, 16}, //BC5
     {98, 99, {}, 16},                           //BC7
 };
+
+//The last of them.
+constexpr const BlockFormat& s_BC7Format = s_BlockFormats[std::size(s_BlockFormats) - 1];
 
 static std::uint32_t ReadUInt32(const std::uint8_t* pBytes)
 {
@@ -188,5 +200,33 @@ bool MakeCompressedDDS(const std::uint8_t* pFile, std::size_t bytes, TextureEnco
     dds = std::move(file);
 
     return true;
+}
+
+std::vector<std::uint8_t> MakeBC7DDS(std::uint32_t width, std::uint32_t height, std::uint32_t mipCount, TextureEncoding encoding, const std::vector<std::uint8_t>& blocks)
+{
+    const bool bMipmapped = mipCount > 1;
+    const auto linearSize = static_cast<std::uint32_t>(GetMipLevelBytes(width, height, s_SingleImage, s_BC7Format.blockBytes));
+
+    std::vector<std::uint8_t> file;
+    file.reserve(s_ExtendedHeaderEnd + blocks.size());
+    file.resize(s_ExtendedHeaderEnd);
+
+    std::copy_n(s_Magic, sizeof(s_Magic), file.begin());
+    WriteUInt32(s_HeaderSize, file.data() + s_HeaderSizeOffset);
+    WriteUInt32(bMipmapped ? s_CompressedFlags | s_MipCountFlag : s_CompressedFlags, file.data() + s_FlagsOffset);
+    WriteUInt32(height, file.data() + s_HeightOffset);
+    WriteUInt32(width, file.data() + s_WidthOffset);
+    WriteUInt32(linearSize, file.data() + s_LinearSizeOffset);
+    WriteUInt32(mipCount, file.data() + s_MipCountOffset);
+    WriteUInt32(s_PixelFormatSize, file.data() + s_PixelFormatSizeOffset);
+    WriteUInt32(s_PixelFormatFourCC, file.data() + s_PixelFormatFlagsOffset);
+    std::copy_n(s_ExtendedHeaderFourCC, s_FourCCBytes, file.begin() + s_FourCCOffset);
+    WriteUInt32(bMipmapped ? s_CapsTexture | s_CapsMipmaps : s_CapsTexture, file.data() + s_CapsOffset);
+    WriteUInt32(encoding == TextureEncoding::SRGB ? s_BC7Format.sRGBFormat : s_BC7Format.linearFormat, file.data() + s_FormatOffset);
+    WriteUInt32(s_DimensionTexture2D, file.data() + s_DimensionOffset);
+    WriteUInt32(s_SingleImage, file.data() + s_ArraySizeOffset);
+    file.insert(file.end(), blocks.begin(), blocks.end());
+
+    return file;
 }
 } // namespace GoldSrcAssetConverter

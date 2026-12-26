@@ -3,6 +3,7 @@
 //poses the skeleton at random, skins the GLB's vertices through the skin it finds by the extras.goldsrc mapping, and
 //compares every triangle with the model's own, posed as GoldSrc poses it. Every converted file is also written to the
 //output directory given on the command line for the glTF-Validator test.
+#include "BC7Encoder.h"
 #include "GLBTestReader.h"
 #include "GlassTextures.h"
 #include "GoldSrcAssetConverterCore.h"
@@ -11,6 +12,7 @@
 #include "PNGEncoder.h"
 #include "PNGTestReader.h"
 #include "SHA256.h"
+#include "TextureMips.h"
 
 #include <nlohmann/json.hpp>
 
@@ -28,6 +30,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace GoldSrcConverterTest;
@@ -2503,6 +2506,445 @@ static void TestGlassReflectionTextures()
     Require(!IsGlassWith(s_GlassWordTextureName, MDLTextureAdditive, false), "without glass, no texture becomes glass");
 }
 
+//The size of the images the converter encodes in these tests, the smallest it does, and the levels and bytes of their
+//BC7 blocks: 16 for every 4 by 4 texels, and at least one block a level.
+constexpr std::uint32_t s_EncodedSize     = 256;
+constexpr std::uint32_t s_EncodedLevels   = 9;
+constexpr std::uint32_t s_BlockSize       = 4;
+constexpr std::uint8_t  s_EncodedAlphaMin = 128;
+
+//An opaque or, with bAlpha, translucent image of smooth gradients with a little noise, as painted textures have. Whole
+//numbers only: every platform makes the same one.
+static DecodedImage MakeGradientImage(std::uint32_t width, std::uint32_t height, bool bAlpha)
+{
+    constexpr std::uint32_t s_NoiseFactor = 2654435761u;
+    constexpr unsigned      s_NoiseShift  = 29;
+    constexpr std::uint32_t s_ColorRange  = 240;
+
+    DecodedImage image;
+    image.width  = width;
+    image.height = height;
+
+    for (std::uint32_t y = 0; y < height; ++y)
+    {
+        for (std::uint32_t x = 0; x < width; ++x)
+        {
+            const auto noise = (y * width + x) * s_NoiseFactor >> s_NoiseShift;
+            const auto red   = x * s_ColorRange / width + noise;
+            const auto green = y * s_ColorRange / height + noise;
+            const auto blue  = (x + y) * s_ColorRange / (width + height) + noise;
+            const auto alpha = bAlpha ? x * s_ColorRange / width : s_TestOpaqueAlpha;
+
+            for (const auto channel : {red, green, blue, alpha})
+                image.texels.push_back(static_cast<std::uint8_t>(channel));
+        }
+    }
+
+    return image;
+}
+
+static std::vector<std::uint8_t> EncodeTestPNG(const DecodedImage& image)
+{
+    return EncodeTestPNG(image.texels, image.width, image.height);
+}
+
+static std::vector<std::uint8_t> EncodeTestTGA(const DecodedImage& image)
+{
+    return EncodeTestTGA(image.texels, image.width, image.height);
+}
+
+//The texels of a level of a BC7 file, decoded by FreeImage from a file of that level alone.
+static DecodedImage DecodeBC7Level(const std::vector<std::uint8_t>& dds, std::uint32_t level)
+{
+    auto width  = ReadUInt32(dds, s_DDSWidthOffset);
+    auto height = ReadUInt32(dds, s_DDSHeightOffset);
+    auto offset = s_DDSExtendedEnd;
+
+    const auto GetBytes = [&] {
+        return std::size_t((width + s_BlockSize - 1) / s_BlockSize) * ((height + s_BlockSize - 1) / s_BlockSize) * s_LargeBlockBytes;
+    };
+
+    for (std::uint32_t i = 0; i < level; ++i)
+    {
+        offset += GetBytes();
+        width  = std::max(width / 2, 1u);
+        height = std::max(height / 2, 1u);
+    }
+
+    std::vector<std::uint8_t> single(dds.begin(), dds.begin() + s_DDSExtendedEnd);
+    PatchUInt32(single, s_DDSWidthOffset, width);
+    PatchUInt32(single, s_DDSHeightOffset, height);
+    PatchUInt32(single, s_DDSMipOffset, 1);
+    single.insert(single.end(), dds.begin() + offset, dds.begin() + offset + GetBytes());
+
+    DecodedImage image;
+    Require(GoldSrcAssetConverter::DecodeImage(single.data(), single.size(), image) && image.width == width && image.height == height, "a level of an encoded image decodes");
+
+    return image;
+}
+
+//The peak signal-to-noise ratio of actual to expected, over every channel.
+static double GetPSNR(const DecodedImage& expected, const DecodedImage& actual)
+{
+    constexpr double s_Peak       = 255;
+    constexpr double s_DecibelBel = 10;
+    constexpr double s_MinError   = 1e-6;
+
+    Require(expected.texels.size() == actual.texels.size(), "images of one size compare");
+
+    double sum = 0;
+
+    for (std::size_t i = 0; i < expected.texels.size(); ++i)
+    {
+        const auto difference = double(expected.texels[i]) - actual.texels[i];
+        sum += difference * difference;
+    }
+
+    return s_DecibelBel * std::log10(s_Peak * s_Peak / std::max(sum / static_cast<double>(expected.texels.size()), s_MinError));
+}
+
+//The part of the texels of image that pass the alpha test.
+static double GetAlphaCoverage(const DecodedImage& image)
+{
+    std::size_t passing = 0;
+
+    for (std::size_t i = s_AlphaChannel; i < image.texels.size(); i += GoldSrcRender::RGBABytes)
+        passing += image.texels[i] >= s_EncodedAlphaMin;
+
+    return static_cast<double>(passing * GoldSrcRender::RGBABytes) / static_cast<double>(image.texels.size());
+}
+
+//An image with holes: scattered opaque texels, two in five, the others transparent; and the level that shows whether
+//averaging has thinned them out.
+constexpr std::uint32_t s_LeavesLevel = 3;
+
+static DecodedImage MakeLeavesImage()
+{
+    constexpr std::uint32_t s_LeavesSeed   = 2796;
+    constexpr std::uint32_t s_LeavesPeriod = 5;
+    constexpr std::uint32_t s_LeavesFilled = 2;
+
+    auto         image = MakeGradientImage(s_EncodedSize, s_EncodedSize, false);
+    std::mt19937 random(s_LeavesSeed);
+
+    for (std::size_t i = s_AlphaChannel; i < image.texels.size(); i += GoldSrcRender::RGBABytes)
+        image.texels[i] = random() % s_LeavesPeriod < s_LeavesFilled ? s_TestOpaqueAlpha : 0;
+
+    return image;
+}
+
+//Mip levels: colors are averaged as light and data as it is, every size is halved rounding down with each texel of an
+//odd size counted, and a masked image keeps its coverage.
+static void TestSmallerMipLevels()
+{
+    constexpr std::uint8_t  s_AverageLight = 188;
+    constexpr std::uint8_t  s_AverageData  = 128;
+    constexpr std::uint32_t s_Width        = 12;
+    constexpr std::uint32_t s_Height       = 4;
+
+    DecodedImage checkers;
+    checkers.width = checkers.height = 2;
+    checkers.texels                  = {255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255};
+
+    const auto light = MakeSmallerMipLevels(checkers, TextureEncoding::SRGB, false);
+    const auto data  = MakeSmallerMipLevels(checkers, TextureEncoding::Linear, false);
+    Require(light.size() == 1 && light[0].texels == std::vector<std::uint8_t>({s_AverageLight, s_AverageLight, s_AverageLight, s_AverageData}), "colors average as light, alpha as it is");
+    Require(data.size() == 1 && data[0].texels == std::vector<std::uint8_t>(GoldSrcRender::RGBABytes, s_AverageData), "data averages as it is");
+
+    const auto                                                 levels = MakeSmallerMipLevels(MakeGradientImage(s_Width, s_Height, false), TextureEncoding::Linear, false);
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>> sizes{{6, 2}, {3, 1}, {1, 1}};
+    Require(levels.size() == sizes.size(), "levels down to one texel");
+
+    for (std::size_t i = 0; i < sizes.size(); ++i)
+        Require(levels[i].width == sizes[i].first && levels[i].height == sizes[i].second, "every level has half the size of the one before");
+
+    //A third of a row of three lights the texel it becomes, wherever it is.
+    constexpr std::uint8_t s_Third = 85;
+
+    for (std::size_t lit = 0; lit < s_PositionComponents; ++lit)
+    {
+        DecodedImage row;
+        row.width  = s_PositionComponents;
+        row.height = 1;
+        row.texels.resize(s_PositionComponents * GoldSrcRender::RGBABytes);
+        std::fill_n(row.texels.begin() + lit * GoldSrcRender::RGBABytes, GoldSrcRender::RGBABytes, s_TestOpaqueAlpha);
+
+        Require(MakeSmallerMipLevels(row, TextureEncoding::Linear, false)[0].texels == std::vector<std::uint8_t>(GoldSrcRender::RGBABytes, s_Third), "every texel of an odd size counts alike");
+    }
+
+    //Halving five texels, each new one covers two and a half: (0 + 50 + 100 / 2) / 2.5 and (100 / 2 + 150 + 200) / 2.5.
+    constexpr std::uint8_t s_FiveTexels[]   = {0, 50, 100, 150, 200};
+    constexpr std::uint8_t s_FiveAverages[] = {40, 160};
+
+    DecodedImage five;
+    five.width  = static_cast<std::uint32_t>(std::size(s_FiveTexels));
+    five.height = 1;
+
+    for (const auto texel : s_FiveTexels)
+        five.texels.insert(five.texels.end(), GoldSrcRender::RGBABytes, texel);
+
+    std::vector<std::uint8_t> averages;
+
+    for (const auto average : s_FiveAverages)
+        averages.insert(averages.end(), GoldSrcRender::RGBABytes, average);
+
+    Require(MakeSmallerMipLevels(five, TextureEncoding::Linear, false)[0].texels == averages, "a texel split between two counts for its part in each");
+
+    //One texel in four is opaque. The averages of the left three quarters and of the right one, 63.75 and 64.25, both
+    //round to 64, but only those of the right one pass.
+    constexpr std::uint32_t s_FaintSize  = 8;
+    constexpr std::uint32_t s_FaintStart = 6;
+    constexpr std::uint8_t  s_FaintAlpha = 2;
+    constexpr double        s_OneInFour  = 0.25;
+
+    auto faint = MakeGradientImage(s_FaintSize, s_FaintSize, false);
+
+    for (std::uint32_t y = 0; y < s_FaintSize; ++y)
+    {
+        for (std::uint32_t x = 0; x < s_FaintSize; ++x)
+        {
+            const bool bOpaque = x % 2 == 0 && y % 2 == 0;
+            const bool bFaint  = x % 2 == 1 && y % 2 == 1 && x >= s_FaintStart;
+
+            faint.texels[(y * s_FaintSize + x) * GoldSrcRender::RGBABytes + s_AlphaChannel] = bOpaque ? s_TestOpaqueAlpha : (bFaint ? s_FaintAlpha : 0);
+        }
+    }
+
+    Require(GetAlphaCoverage(faint) == s_OneInFour && GetAlphaCoverage(MakeSmallerMipLevels(faint, TextureEncoding::SRGB, true)[0]) == s_OneInFour, "alphas that round alike are told apart");
+
+    //Averaging alone thins out scattered leaves.
+    constexpr double      s_CoverageError = 0.13;
+    constexpr double      s_ThinCoverage  = 0.1;
+    constexpr std::size_t s_CheckedLevels = 5;
+
+    const auto leaves       = MakeLeavesImage();
+    const auto coverage     = GetAlphaCoverage(leaves);
+    const auto plainLevels  = MakeSmallerMipLevels(leaves, TextureEncoding::SRGB, false);
+    const auto maskedLevels = MakeSmallerMipLevels(leaves, TextureEncoding::SRGB, true);
+    Require(GetAlphaCoverage(plainLevels[s_LeavesLevel - 1]) < s_ThinCoverage, "averaged leaves thin out");
+
+    for (std::size_t i = 0; i < s_CheckedLevels; ++i)
+        Require(std::abs(GetAlphaCoverage(maskedLevels[i]) - coverage) < s_CoverageError, "the levels of a masked image keep its coverage");
+}
+
+//The DDS image of a texture of gltf, -1 without one.
+static int GetTextureDDS(const json& gltf, const json& textureInfo)
+{
+    const auto& texture = gltf["textures"][textureInfo["index"].get<int>()];
+
+    return texture.contains("extensions") ? texture["extensions"]["MSFT_texture_dds"]["source"].get<int>() : -1;
+}
+
+//The file of an external image of the test model's package.
+static const std::vector<std::uint8_t>& FindExternalFile(const MDLRun& run, const json& gltf, int image)
+{
+    const auto path  = "models/test/test_model/" + gltf["images"][image]["uri"].get<std::string>();
+    const auto pFile = std::find_if(run.files.begin(), run.files.end(), [&path](const ConvertedFile& candidate) { return candidate.path == path; });
+    Require(pFile != run.files.end(), "an external image is written where the GLB names it");
+
+    return pFile->bytes;
+}
+
+//The external images a package writes: every file but the GLB and the manifest.
+static std::size_t GetExternalImageCount(const MDLRun& run)
+{
+    return run.files.size() - s_ConvertedFileCount;
+}
+
+//The images of a material file that are no DDS files: each stays embedded as PNG and is also written as BC7, with mip
+//levels, colors as sRGB and the other maps as data, once for all the textures that name it. The digests of the files
+//hold on every platform.
+static void TestEncodedImages()
+{
+    //A block of the smallest levels covers most of the image's gradients, more than its two colors blend.
+    constexpr double        s_MinPSNR      = 38;
+    constexpr double        s_MinSmallPSNR = 20;
+    constexpr std::uint32_t s_SmallLevel   = 3;
+
+    const auto file     = MakePlainTestMDL();
+    const auto replace  = MakeGradientImage(s_EncodedSize, s_EncodedSize, true);
+    const auto normal   = MakeGradientImage(s_EncodedSize, s_EncodedSize, false);
+    const auto specular = MakeGradientImage(s_EncodedSize * 2, s_EncodedSize, false);
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/a.png"]   = EncodeTestPNG(replace);
+    reader.m_Files["models/test/a_n.tga"] = EncodeTestTGA(normal);
+    reader.m_Files["models/test/a_s.png"] = EncodeTestPNG(specular);
+    reader.m_Files["models/test/a_p.png"] = EncodeTestPNG(normal);
+
+    const std::string text =
+        "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n\"replacetexture\" \"models/test/a.png\"\n\"normaltexture\" \"models/test/a_n.tga\"\n"
+        "\"parallaxtexture\" \"models/test/a_p.png\"\n\"speculartexture\" \"models/test/a_s.png\"\n}\n"
+        "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"replacetexture\" \"models/test/a.png\"\n}\n";
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    const auto  run       = ConvertModel(request);
+    const auto  package   = ReadPackage(run, "mdl_encoded_images.glb");
+    const auto& gltf      = package.document.gltf;
+    const auto& textures  = package.Goldsrc()["textures"];
+    const auto& first     = gltf["materials"][textures[0]["material"].get<int>()];
+    const auto& second    = gltf["materials"][textures[1]["material"].get<int>()];
+    const auto& goldsrc   = first["extras"]["goldsrc"];
+    const auto& baseColor = first["pbrMetallicRoughness"]["baseColorTexture"];
+
+    Require(run.diagnostics.empty(), "the images load without diagnostics");
+    Require(GetExternalImageCount(run) == 3 && package.manifest["externalImages"].size() == 3, "an image named twice is written once");
+    Require(GetTextureDDS(gltf, baseColor) == GetTextureDDS(gltf, second["pbrMetallicRoughness"]["baseColorTexture"]), "both textures name it");
+    Require(!goldsrc["parallaxMap"].contains("ddsImage"), "a parallax map is not encoded");
+
+    int width{}, height{};
+    Require(DecodeTexture(package.document, baseColor["index"].get<int>(), width, height) == replace.texels, "the PNG image stays");
+
+    struct EncodedMap
+    {
+        int                 image;
+        const DecodedImage& source;
+        std::uint32_t       format;
+        std::uint32_t       levels;
+        const char*         szSHA256;
+    };
+
+    const EncodedMap maps[] = {
+        {GetTextureDDS(gltf, baseColor), replace, s_DXGIBC7SRGB, s_EncodedLevels, "b416b66cfffbbf58bc4f4966b79e1245c1223fe87cc6a85c361ea7b8865f292f"},
+        {GetTextureDDS(gltf, first["normalTexture"]), normal, s_DXGIBC7, s_EncodedLevels, "b352f445513084eff989bc8c27bff7af643df8b6b5067ecee4c03651d5a55b62"},
+        {goldsrc["specularMap"]["ddsImage"].get<int>(), specular, s_DXGIBC7, s_EncodedLevels + 1, "03a2ee103debbc304b8f8f13f1449c231976d052b4eddb74045eb172b9943502"},
+    };
+
+    for (const auto& map : maps)
+    {
+        const auto& dds      = FindExternalFile(run, gltf, map.image);
+        const auto  encoding = map.format == s_DXGIBC7SRGB ? TextureEncoding::SRGB : TextureEncoding::Linear;
+        Require(ReadUInt32(dds, s_DDSFormatOffset) == map.format && ReadUInt32(dds, s_DDSMipOffset) == map.levels, "the format of the map's use, with every mip level");
+
+        auto expected = MakeSmallerMipLevels(map.source, encoding, false);
+        expected.insert(expected.begin(), map.source);
+        Require(expected.size() == map.levels, "levels down to one texel");
+
+        for (std::uint32_t level = 0; level < map.levels; ++level)
+            Require(GetPSNR(expected[level], DecodeBC7Level(dds, level)) > (level < s_SmallLevel ? s_MinPSNR : s_MinSmallPSNR), "the encoded levels are close to the image's");
+
+        const auto digest = HashBytes(dds);
+        if (digest != map.szSHA256)
+            std::cerr << "encoded image digest: " << digest << "\n";
+        Require(digest == map.szSHA256, "the same file on every platform");
+    }
+}
+
+constexpr char s_ReplacedTextureName[] = "panel";
+
+//Converts the plain test model with a material file of one entity for a texture, textureName, whose replacement is image and whose
+//other lines are entity.
+static MDLRun ConvertReplacement(const DecodedImage& image, const std::string& entity, const std::string& textureName = s_ReplacedTextureName)
+{
+    auto file = MakePlainTestMDL();
+    PatchTextureName(file, 0, textureName);
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/a.png"] = EncodeTestPNG(image);
+
+    const std::string text = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"" + textureName + "\"\n" + entity + "}\n";
+
+    TestRequest request;
+    request.pModel          = &file.bytes;
+    request.pMaterialFile   = &text;
+    request.pFileReader     = &reader;
+    request.szGlassTextures = s_GlassTexturesList;
+
+    return ConvertModel(request);
+}
+
+constexpr char s_ReplaceLine[] = "\"replacetexture\" \"models/test/a.png\"\n";
+
+//The external images of the test model when both its textures have the same replacement, one of them drawn alpha
+//tested, and entity in their entities.
+static std::size_t GetSharedReplacementCount(const std::string& entity)
+{
+    const auto file = MakePlainTestMDL();
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/a.png"] = EncodeTestPNG(MakeLeavesImage());
+
+    const std::string text = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n" + entity + s_ReplaceLine +
+        "}\n{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_b\"\n\"flags\" \"STUDIO_NF_MASKED\"\n" + entity + s_ReplaceLine + "}\n";
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = &text;
+    request.pFileReader   = &reader;
+
+    return GetExternalImageCount(ConvertModel(request));
+}
+
+//The flags of a texture reach its encoded image: without mipmapping it has one level, and one drawn alpha tested keeps
+//its coverage where a blended one does not.
+static void TestEncodedImageSettings()
+{
+    const auto unmipmapped = ConvertReplacement(MakeGradientImage(s_EncodedSize, s_EncodedSize, false), std::string("\"flags\" \"STUDIO_NF_NOMIPS\"\n") + s_ReplaceLine);
+    Require(GetExternalImageCount(unmipmapped) == 1, "an unmipmapped replacement is encoded");
+    Require(ReadUInt32(unmipmapped.files[1].bytes, s_DDSMipOffset) == 1 && unmipmapped.files[1].bytes.size() == s_DDSExtendedEnd + s_EncodedSize * s_EncodedSize, "it has one level");
+
+    constexpr double s_KeptCoverage = 0.25;
+    constexpr double s_ThinCoverage = 0.15;
+
+    const auto GetLeavesCoverage = [&](const std::string& flags) {
+        const auto run = ConvertReplacement(MakeLeavesImage(), flags + s_ReplaceLine);
+        Require(GetExternalImageCount(run) == 1, "a replacement with holes is encoded");
+
+        return GetAlphaCoverage(DecodeBC7Level(run.files[1].bytes, s_LeavesLevel));
+    };
+
+    Require(GetLeavesCoverage("\"flags\" \"STUDIO_NF_MASKED\"\n") > s_KeptCoverage, "leaves drawn alpha tested stay");
+    Require(GetLeavesCoverage("\"flags\" \"STUDIO_NF_MASKED\"\n\"flags\" \"STUDIO_NF_ALPHA\"\n") < s_ThinCoverage, "the alpha of blended ones is averaged");
+
+    Require(GetSharedReplacementCount("") == 2, "alpha tested and other textures need different mip levels");
+    Require(GetSharedReplacementCount("\"flags\" \"STUDIO_NF_NOMIPS\"\n") == 1, "without mip levels they share an image");
+}
+
+//Images that only stay PNG: sizes that are no multiple of the blocks' or too small, and texels that are converted or
+//hold colors and data. The maps of glass, but for its base color, are left out as those of DDS files are.
+static void TestImagesNotEncoded()
+{
+    const auto image = MakeGradientImage(s_EncodedSize, s_EncodedSize, false);
+
+    const auto IsEncoded = [&](const DecodedImage& replacement, const std::string& entity, const std::string& textureName) {
+        return GetExternalImageCount(ConvertReplacement(replacement, entity, textureName)) != 0;
+    };
+
+    Require(IsEncoded(image, s_ReplaceLine, s_ReplacedTextureName), "the image of these tests is encoded");
+    Require(!IsEncoded(MakeGradientImage(s_EncodedSize + 2, s_EncodedSize, false), s_ReplaceLine, s_ReplacedTextureName), "a width that is no multiple of 4");
+    Require(!IsEncoded(MakeGradientImage(s_EncodedSize, s_EncodedSize + 1, false), s_ReplaceLine, s_ReplacedTextureName), "a height that is no multiple of 4");
+    Require(!IsEncoded(MakeGradientImage(s_EncodedSize, s_EncodedSize - s_BlockSize, false), s_ReplaceLine, s_ReplacedTextureName), "a small image");
+    Require(!IsEncoded(image, std::string("\"flags\" \"STUDIO_NF_ADDITIVE\"\n") + s_ReplaceLine, s_ReplacedTextureName), "an additive replacement");
+    Require(!IsEncoded(image, s_ReplaceLine, "Packed_D0_N1"), "a packed replacement");
+    Require(!IsEncoded(image, "\"normaltexture\" \"models/test/a.png\"\n", s_GlassTextureName), "the normal map of glass");
+    Require(IsEncoded(image, s_ReplaceLine, s_GlassTextureName), "the base color of glass");
+}
+
+//The engine converts models on several threads at once.
+static void TestConcurrentEncoding()
+{
+    constexpr std::size_t s_Threads = 4;
+
+    const auto             image = MakeGradientImage(s_EncodedSize, s_EncodedSize, true);
+    const BC7EncodeOptions options{TextureEncoding::SRGB, true, false};
+    const auto             expected = EncodeBC7DDS(image, options);
+
+    std::vector<std::vector<std::uint8_t>> files(s_Threads);
+    std::vector<std::thread>               threads;
+
+    for (auto& file : files)
+        threads.emplace_back([&] { file = EncodeBC7DDS(image, options); });
+
+    for (auto& thread : threads)
+        thread.join();
+
+    Require(std::all_of(files.begin(), files.end(), [&](const std::vector<std::uint8_t>& file) { return file == expected; }), "conversions on several threads give the same files");
+}
+
 //The cache key computed without converting: for each kind of request, the cache key, digests and versions of the
 //conversion, the same files read in the same order, and the diagnostics the conversion gives before it builds the
 //package; a request the conversion rejects before that is rejected with the same error.
@@ -2977,6 +3419,11 @@ int main(int argc, char** argv)
     TestDDSImages();
     TestDDSImageEdges();
     TestDDSPixels();
+    TestSmallerMipLevels();
+    TestEncodedImages();
+    TestEncodedImageSettings();
+    TestImagesNotEncoded();
+    TestConcurrentEncoding();
     TestBlendedMaterials();
     TestFullbrightMaterials();
     TestAdditiveMaterials();

@@ -64,6 +64,9 @@ additive textures on the glass texture list untinted (see "Glass"). The schema v
 `StudioConverterVersion` 13 gives materials no specular reflection, but for glass and textures with a base specular or a
 specular map (see "Materials"). The schema versions stay.
 
+`StudioConverterVersion` 14 encodes the other images of a material file as BC7 DDS files (see "Encoded images"). The
+schema versions stay: a DDS image is named and listed as a copied one is, but several textures may name one file.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -324,9 +327,9 @@ The largest mip level of a DDS file is decoded: uncompressed RGB and BC1 to BC7,
 BC5. The values are taken as stored, as the engine samples them, whatever color space the file names. BC6H holds
 floats, which are cut at 1.
 
-A DDS file is also written beside the GLB, for renderers that sample its blocks and mip levels directly. The base color
+A DDS file is also copied beside the GLB, for renderers that sample its blocks and mip levels directly. The base color
 and normal textures name it with `MSFT_texture_dds`, whose fallback `source` stays the embedded PNG image; the
-parallax and specular maps name it as `ddsImage`. Its blocks are the source file's. Its header names the sRGB format
+parallax and specular maps name it as `ddsImage`. The copy's blocks are the source file's. Its header names the sRGB format
 for a base color map and the linear one for the other maps, since the engine reads both kinds alike and files name
 either. The manifest lists the files with their digests in `externalImages`. There is none, only the PNG image, for:
 
@@ -337,6 +340,29 @@ either. The manifest lists the files with their digests in `externalImages`. The
 - the maps of a glass texture other than its base color, which its material leaves out.
 
 As in the engine, a file that is not one 2D image (a cube map, a volume or an array) does not decode.
+
+### Encoded images
+
+A replacement, normal or specular map that is no DDS file (TGA, PNG, BMP or JPEG) is encoded as a BC7 DDS file, named and
+listed as the copies above are, while its PNG image stays embedded for renderers that cannot use the file. In video
+memory it takes a quarter of the PNG image's RGBA8 texels; the package grows by about 1.33 bytes a texel.
+Textures that name the same path with the same use share one file.
+
+- **Which.** Images whose width and height are multiples of 4 and that have at least 256 x 256 texels. As for DDS files,
+  additive replacements, the images of `Packed_` textures and the maps of glass other than its base color are left out;
+  so are parallax maps, which no renderer is known to sample. A DDS file without a copy is not encoded either.
+- **Values.** The base color is written as sRGB, its error weighed as it is seen; normal and specular maps as linear
+  data, every channel counting alike. Normal maps are BC7 rather than BC5, which would drop their Z.
+- **Mip levels.** Each level averages the area its texels cover, colors as linear light, down to 1 x 1. An image the
+  material file does not mipmap has one level.
+- **Alpha tested images.** The alpha of every level of a masked texture (`alphaMode` `MASK`) is scaled so that as large a
+  part of it passes the cutoff as of the image itself. The PNG image, whose levels a renderer averages, loses more of
+  such a texture with distance: this difference is intended.
+- **Encoder.** [bc7enc](https://github.com/richgel999/bc7enc_rdo) at its fastest refinement level with up to all 64
+  partitions, on the calling thread; the engine converts several models at once instead. On one laptop core, a
+  1024 x 1024 color texture takes about 0.5 seconds with its mip levels, 2048 x 2048 about 2 and 4096 x 4096 about 8.
+  On the textures measured the result was above 55 dB PSNR; higher levels gained 0.2 to 1.4 dB for 1.4 to 4 times the time.
+- **Determinism.** The same input gives the same file on every platform.
 
 ## Packed textures
 
@@ -497,6 +523,9 @@ const auto key = pConverter->ComputeMDLCacheKey(request);
   converter does not decode, not decoding or truncated, the last request that loads, Latin-1 paths, the dependencies
   in the manifest and the cache key, a replace scale giving an unusable extent, a file with a syntax error and a
   request without file reader.
+- **Encoded images.** PNG and TGA images made in code: format, levels, the error of every level as FreeImage decodes it
+  and the digests of the files; the averages and coverage of mip levels; the images left out; encoding on several
+  threads.
 - **DDS images.** BC1, BC7 and BC6H files, with and without the extended header, built in code: the texels of the
   embedded images, the copies' blocks and formats, and the manifest's records; files cut in their mip levels or of a
   size that is no multiple of 4 give no copy, and one cut in its largest level does not decode.

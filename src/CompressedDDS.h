@@ -31,6 +31,10 @@ bool IsSingleImageDDS(const std::uint8_t* pFile, std::size_t bytes);
 //- a size that is not a multiple of the blocks', which graphics APIs reject;
 //- a file that ends before the last mip level its header names.
 bool MakeCompressedDDS(const std::uint8_t* pFile, std::size_t bytes, TextureEncoding encoding, std::vector<std::uint8_t>& dds);
+
+//Makes a DDS file of the BC7 blocks of mipCount levels of an image of width by height texels, largest first, under a
+//header naming the sRGB or the linear format.
+std::vector<std::uint8_t> MakeBC7DDS(std::uint32_t width, std::uint32_t height, std::uint32_t mipCount, TextureEncoding encoding, const std::vector<std::uint8_t>& blocks);
 } // namespace GoldSrcAssetConverter
 
 #endif

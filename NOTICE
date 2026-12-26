@@ -16,6 +16,17 @@ command line tool and the DLL tests compile interface.cpp; the command line tool
 includes filesystem.h.
 
 ------------------------------------------------------------------------------
+bc7enc (thirdparty/bc7enc)
+------------------------------------------------------------------------------
+
+bc7enc.cpp and bc7enc.h are the BC7 encoder of bc7enc_rdo
+(https://github.com/richgel999/bc7enc_rdo), unmodified, at commit
+b9438627eef73a1157e84201b6fa6eb2ffd6d9f0, used under the MIT License,
+Copyright (c) 2020-2021 Richard Geldreich, Jr. Its LICENSE file is beside them;
+the parts of it about bc7e.ispc and LodePNG concern files that are not included.
+The converter is compiled with it.
+
+------------------------------------------------------------------------------
 Texture light table (src/HalfLifeTextureLights.h)
 ------------------------------------------------------------------------------
 
