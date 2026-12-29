@@ -418,6 +418,14 @@ static bool ReadExternalFile(std::vector<unsigned char>* pBytes, std::string* pE
     return true;
 }
 
+//Nothing is written while a document is read, but tinygltf refuses all callbacks, and reads from the disk instead, when one
+//of them is missing.
+static bool RefuseExternalFileWrite(std::string* pError, const std::string&, const std::vector<unsigned char>&, void*)
+{
+    *pError = "the package is only read";
+    return false;
+}
+
 //Whether tinygltf kept every primitive of the document's meshes: it leaves out one it cannot parse and still loads.
 static bool HasEveryPrimitive(const std::vector<std::uint8_t>& file, const tinygltf::Model& model)
 {
@@ -460,6 +468,7 @@ bool LoadGLTFDocument(const std::vector<std::uint8_t>& file, const std::string& 
     files.FileExists     = ExternalFileExists;
     files.ExpandFilePath = ExpandExternalFilePath;
     files.ReadWholeFile  = ReadExternalFile;
+    files.WriteWholeFile = RefuseExternalFileWrite;
     files.user_data      = const_cast<ExternalFiles*>(&externalFiles);
     loader.SetFsCallbacks(files);
     loader.SetURICallbacks({nullptr, DecodeGLTFURI, nullptr});

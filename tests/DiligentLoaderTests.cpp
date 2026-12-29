@@ -156,7 +156,7 @@ static void TestWaterMaterial(const std::filesystem::path& path)
         if (!material.Transmission)
             continue;
 
-        Require(std::fabs(material.Transmission->Factor - s_TransmissionFactor) < s_Tolerance && std::fabs(material.Transmission->IOR - s_WaterIOR) < s_Tolerance,
+        Require(std::fabs(material.Transmission->Factor - s_TransmissionFactor) < s_Tolerance && std::fabs(material.Attribs.IOR - s_WaterIOR) < s_Tolerance,
                 "the water material loads its transmission factor and IOR");
 
         //Transmission is tinted by the base color, which the converter keeps white for a transmissive liquid.
