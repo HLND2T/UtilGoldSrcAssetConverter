@@ -196,6 +196,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/ShadowProxyHull.cpp
   src/ShadowProxyPackage.cpp
   src/ShadowProxyTriangleTree.cpp
+  src/StudioDoubleSidedOcclusion.cpp
   src/TextureMips.cpp
   src/TinyGLTF.cpp
   thirdparty/bc7enc/bc7enc.cpp)

@@ -67,6 +67,10 @@ specular map (see "Materials"). The schema versions stay.
 `StudioConverterVersion` 14 encodes the other images of a material file as BC7 DDS files (see "Encoded images"). The
 schema versions stay: a DDS image is named and listed as a copied one is, but several textures may name one file.
 
+`StudioConverterVersion` 15 marks the materials that occlude light with both faces (see "Double-sided occlusion"). The
+extras schema stays 3: `doubleSidedOcclusion` is a new field, whose absence means what it did. Convert the models of
+players and of the weapons they carry again to pick it up.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -248,6 +252,28 @@ The glass material, the texture's name with `_glass` appended, takes the place o
 
 A renderer draws a part's glass whatever render mode the entity has, while it leaves the part's other materials to its
 render mode (see the renderer's documentation).
+
+### Double-sided occlusion
+
+A first person view may hide the player's body, and the weapon it carries, from its camera only, so that they keep
+casting shadows. The surfaces they cover show then, also where a foot sinks into the ground: a shadow ray from there
+starts within the foot, meets only back faces, which a single sided material lets through, and the ground is lit
+(HLND2T/HLND2T-DiligentGraphics#2960). `extras.goldsrc.doubleSidedOcclusion` true tells renderers that such rays stop at the back faces too.
+The material still shows one side, and `doubleSided` stays false.
+
+The converter sets it on a material when all of this holds:
+
+- The model is `models/player.mdl`, is below `models/player/`, or has a file name that starts with `p_`, whatever the
+  case: by the naming of the games, a player or a weapon a player carries. A model with another name that a mod attaches
+  to a player is not recognized, and light still passes through its back faces.
+- The material is opaque and single sided: its texture is not glass, and its flags after the material file have none of
+  `MDLTextureAdditive`, `MDLTextureAlpha`, `MDLTextureMasked` and `MDLTextureDoubleFace`.
+- The surface is closed: at most 10% of the triangles that any skin family draws with the texture lie in sheets.
+  Triangles without area do not count.
+  Triangles of a submodel that share corners in the bind pose, whatever their meshes, form a piece, and a piece is a
+  sheet when at least 25% of the edges of its triangles belong to one triangle alone. Eyes and teeth in front of or
+  within a face are such sheets, and their back faces would shadow it; the open neck of a body or a sleeve is not enough
+  to make it one.
 
 ### Fullbright and additive textures
 
