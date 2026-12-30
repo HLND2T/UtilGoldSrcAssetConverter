@@ -1305,7 +1305,106 @@ static void TestTextureModel()
     Require(ConvertModel(request).summary.error == ConversionError::InvalidRequest, "a T.mdl is not a main model");
 }
 
-//Diagnostics of what is converted without being exact.
+//The corners of a square of two triangles, extent from its center to its sides, height above the origin: a sheet.
+static std::vector<Vector3> MakeSheet(float extent, float height)
+{
+    return {{-extent, -extent, height}, {extent, extent, height}, {extent, -extent, height}, {-extent, -extent, height}, {-extent, extent, height}, {extent, extent, height}};
+}
+
+static std::vector<Vector3> JoinCorners(std::vector<Vector3> corners, const std::vector<Vector3>& others)
+{
+    corners.insert(corners.end(), others.begin(), others.end());
+
+    return corners;
+}
+
+//The names of the materials a conversion of model marks, whose mark is always true.
+static std::set<std::string> FindDoubleSidedOccluders(const std::vector<std::uint8_t>& model, const char* szSourceModelPath)
+{
+    TestRequest request;
+    request.pModel            = &model;
+    request.szSourceModelPath = szSourceModelPath;
+
+    const auto run = ConvertModel(request);
+    Require(run.summary.error == ConversionError::None && !run.files.empty(), "the model converts");
+
+    const auto            document = ParseGLB(run.files.front().bytes);
+    std::set<std::string> names;
+
+    for (const auto& material : document.gltf["materials"])
+    {
+        const auto& goldsrc = material["extras"]["goldsrc"];
+
+        if (!goldsrc.contains("doubleSidedOcclusion"))
+            continue;
+
+        Require(goldsrc["doubleSidedOcclusion"] == true && !material.value("doubleSided", false), "a marked material still draws one side");
+        names.insert(material["name"].get<std::string>());
+    }
+
+    return names;
+}
+
+//The opaque, single sided materials of the closed surfaces of a player or a carried weapon occlude light with both faces:
+//those of a cube, also one whose sides two textures share, or whose few triangles in a sheet are lost among it, but not
+//those of a sheet or of a cube with too large a sheet beside it, nor materials that are not opaque or draw both sides.
+static void TestDoubleSidedOcclusion()
+{
+    constexpr float BodyExtent   = 10;
+    constexpr float SplitExtent  = 8;
+    constexpr float MixedExtent  = 6;
+    constexpr float MostlyExtent = 4;
+    constexpr float InnerExtent  = 3;
+    constexpr float OtherExtent  = 2;
+    constexpr float SheetHeight  = 20;
+    constexpr float SheetStep    = 1;
+
+    const auto split = TestMDLCube(SplitExtent, false);
+    const auto half  = split.begin() + static_cast<std::ptrdiff_t>(split.size() / 2);
+
+    //A sheet of 2 triangles beside a cube of 12 is a seventh of them, beside two cubes a thirteenth.
+    const auto mixed  = JoinCorners(TestMDLCube(MixedExtent, false), MakeSheet(OtherExtent, SheetHeight + SheetStep));
+    const auto mostly = JoinCorners(JoinCorners(TestMDLCube(MostlyExtent, false), TestMDLCube(InnerExtent, false)), MakeSheet(OtherExtent, SheetHeight + 2 * SheetStep));
+
+    TestMDLGeometry geometry;
+    geometry.textures = {{"body.bmp", 0, false}, {"upper.bmp", 0, false}, {"lower.bmp", 0, false}, {"eyes.bmp", 0, false}, {"mixed.bmp", 0, false}, {"mostly.bmp", 0, false}, {"masked.bmp", MDLTextureMasked, false}, {"alpha.bmp", MDLTextureAlpha, false}, {"additive.bmp", MDLTextureAdditive, false}, {"cape.bmp", MDLTextureDoubleFace, false}, {"skin2.bmp", 0, false}};
+
+    TestMDLMeshes meshes = {
+        {TestMDLCube(BodyExtent, false), 0},
+        {{split.begin(), half}, 1},
+        {{half, split.end()}, 2},
+        {MakeSheet(OtherExtent, SheetHeight), 3},
+        {mixed, 4},
+        {mostly, 5}};
+
+    //Cubes of their own, inside the others.
+    constexpr std::int32_t FirstOtherTexture = 6;
+    constexpr std::int32_t OtherTextures     = 4;
+
+    for (std::int32_t i = 0; i < OtherTextures; ++i)
+        meshes.push_back({TestMDLCube(OtherExtent - static_cast<float>(i) / OtherTextures, false), FirstOtherTexture + i});
+
+    //The second skin family draws the body with another texture of another size, by a scaled material.
+    constexpr std::uint32_t WideTextureIndex = 10;
+    geometry.bodyParts                       = {{meshes}};
+    geometry.skinFamilies                    = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, {WideTextureIndex, 1, 2, 3, 4, 5, 6, 7, 8, 9}};
+
+    auto       file     = MakeTestMDLGeometry(geometry);
+    const auto textures = ReadUInt32(file, TestMDLTextureIndexOffset);
+    PatchUInt32(file, textures + WideTextureIndex * TestMDLTextureBytes + s_TextureHeightOffset, TestMDLTextureSize / 2);
+
+    const auto marked = FindDoubleSidedOccluders(file, "models/player/test/Test.mdl");
+
+    const std::set<std::string> expected = {"body.bmp", "upper.bmp", "lower.bmp", "mostly.bmp", "skin2.bmp", "skin2.bmp@4x4"};
+    Require(expected == marked, "the closed, opaque, single sided materials of a player are marked");
+
+    for (const auto* szPath : {"models/player.mdl", "Models/Player/test.mdl", "models/P_test.mdl", "models/custom/p_test.mdl"})
+        Require(expected == FindDoubleSidedOccluders(file, szPath), "a first person body holds the model");
+
+    for (const auto* szPath : {"models/test.mdl", "models/v_test.mdl", "models/w_test.mdl", "models/players/test.mdl", "models/cap_test.mdl"})
+        Require(FindDoubleSidedOccluders(file, szPath).empty(), "no first person body holds the model");
+}
+
 //An outline shell, the second mesh of a model with one submodel, leaves only its record.
 static void TestOutlineShells()
 {
@@ -3436,6 +3535,7 @@ int main(int argc, char** argv)
     TestTextureModel();
     TestDiagnostics();
     TestOutlineShells();
+    TestDoubleSidedOcclusion();
     TestInvalidRequests();
     TestEmptySkinTable();
     TestDeterminism();

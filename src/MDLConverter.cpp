@@ -13,6 +13,7 @@
 #include "GoldSrcRenderMDLVertexFrames.h"
 #include "MDLMaterialFile.h"
 #include "PNGEncoder.h"
+#include "StudioDoubleSidedOcclusion.h"
 
 #include <nlohmann/json.hpp>
 
@@ -353,6 +354,7 @@ struct StudioMap
 //specular when the material file sets one. The primitives that draw it with its own material have TEXCOORD_0 normalized
 //by the size of its base color map; every other map is sampled at those coordinates scaled to its own size. A glass
 //texture (see IsStudioGlassTexture) has the base color factor its transmission tints light by (see MakeGlassMaterial).
+//sheets counts the triangles that any skin family draws it on, once for each mesh (see CountSheetTriangles).
 struct StudioTextureMaterial
 {
     std::uint32_t                                  flags{};
@@ -364,6 +366,7 @@ struct StudioTextureMaterial
     Vector2                                        baseSpecular;
     std::optional<std::array<double, RGBChannels>> glassTint;
     int                                            material{-1};
+    StudioSheetCount                               sheets;
 };
 
 //A copy of a texture's material that samples its maps at scaled texture coordinates (see ResolveFamilyMaterial): the
@@ -1141,6 +1144,30 @@ struct StudioPrimitive
     std::vector<std::uint32_t> indices;
 };
 
+//The triangles of primitives over the positions of frames, each numbered by its primitive.
+static std::vector<StudioOcclusionTriangle> CollectOcclusionTriangles(const std::vector<StudioPrimitive>& primitives, const GoldSrcRender::MDLSubmodelFrames& frames)
+{
+    std::vector<StudioOcclusionTriangle> triangles;
+
+    for (std::size_t i = 0; i < primitives.size(); ++i)
+    {
+        const auto& indices = primitives[i].indices;
+
+        for (std::size_t first = 0; first + s_TriangleVertices <= indices.size(); first += s_TriangleVertices)
+        {
+            StudioOcclusionTriangle triangle;
+            triangle.draw = static_cast<std::uint32_t>(i);
+
+            for (std::size_t j = 0; j < s_TriangleVertices; ++j)
+                triangle.positions[j] = frames.vertices[indices[first + j]].position;
+
+            triangles.push_back(triangle);
+        }
+    }
+
+    return triangles;
+}
+
 //The families of the model's skin table. A header without skin references has no table, whatever family count it
 //stores: GoldSrcRender::ValidateMDLFile leaves that count unbounded, and GoldSrc reads no family of it.
 static std::uint32_t CountSkinFamilies(const MDLModel& model)
@@ -1221,6 +1248,75 @@ static std::map<int, std::vector<std::uint32_t>> CollectFamilyMaterials(const MD
     }
 
     return skinsByMaterial;
+}
+
+//The textures the skin families draw the mesh of skinRef with, each once.
+static std::set<std::uint32_t> CollectFamilyTextures(const MDLModel& model, std::int32_t skinRef)
+{
+    std::set<std::uint32_t> textures;
+
+    for (std::uint32_t skin = 0; skin < CountSkinFamilies(model); ++skin)
+    {
+        const auto texture = GoldSrcRender::ResolveMDLTexture(model, skin, skinRef);
+
+        if (texture >= 0)
+            textures.insert(static_cast<std::uint32_t>(texture));
+    }
+
+    return textures;
+}
+
+//Adds the triangles of primitives, those of one submodel, to the counts of the textures that draw them.
+static void AddSheetCounts(const MDLModel& model, const std::vector<StudioPrimitive>& primitives, const GoldSrcRender::MDLSubmodelFrames& frames, StudioMaterials& materials)
+{
+    const auto counts = CountSheetTriangles(CollectOcclusionTriangles(primitives, frames), primitives.size());
+
+    for (std::size_t i = 0; i < primitives.size(); ++i)
+    {
+        for (const auto texture : CollectFamilyTextures(model, primitives[i].skinRef))
+        {
+            auto& sheets = materials.textures[texture].sheets;
+            sheets.triangles += counts[i].triangles;
+            sheets.sheetTriangles += counts[i].sheetTriangles;
+        }
+    }
+}
+
+//Whether the material of a texture is opaque and culls its back faces, which glass, blended, masked and double sided ones
+//do not.
+static bool IsOpaqueSingleSided(const StudioTextureMaterial& textureMaterial)
+{
+    constexpr auto s_OtherFlags = GoldSrcRender::MDLTextureAdditive | GoldSrcRender::MDLTextureAlpha | GoldSrcRender::MDLTextureMasked | GoldSrcRender::MDLTextureDoubleFace;
+
+    return !textureMaterial.glassTint && !(textureMaterial.flags & s_OtherFlags);
+}
+
+static void SetDoubleSidedOcclusion(tinygltf::Material& material)
+{
+    auto& goldsrc = material.extras.Get<tinygltf::Value::Object>().at("goldsrc").Get<tinygltf::Value::Object>();
+
+    goldsrc["doubleSidedOcclusion"] = tinygltf::Value(true);
+}
+
+//Marks the materials that occlude light with both faces, scaled copies included: the opaque, single sided ones of closed
+//surfaces, once AddMeshes has counted their triangles.
+static void MarkDoubleSidedOcclusion(const StudioMaterials& materials, tinygltf::Model& gltf)
+{
+    const auto IsMarked = [](const StudioTextureMaterial& textureMaterial) {
+        return IsOpaqueSingleSided(textureMaterial) && IsClosedSurface(textureMaterial.sheets);
+    };
+
+    for (const auto& textureMaterial : materials.textures)
+    {
+        if (IsMarked(textureMaterial))
+            SetDoubleSidedOcclusion(gltf.materials[static_cast<std::size_t>(textureMaterial.material)]);
+    }
+
+    for (const auto& [key, material] : materials.scaledMaterials)
+    {
+        if (IsMarked(materials.textures[key.texture]))
+            SetDoubleSidedOcclusion(gltf.materials[static_cast<std::size_t>(material)]);
+    }
 }
 
 //Writes the KHR_materials_variants mappings of a primitive: a mapping per material its families draw it with, other
@@ -1501,6 +1597,8 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
 
                 primitiveRecords.push_back(std::move(record));
             }
+
+            AddSheetCounts(model, primitives, frames, materials);
 
             int meshIndex{-1};
 
@@ -2031,6 +2129,9 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
 
     if (counts.status != GoldSrcRender::MDLFrameStatus::Success)
         return Fail(result, ConversionError::InvalidMDL, GetStudioGeometryErrorMessage(counts.status));
+
+    if (IsPlayerBodyModel(paths.sourceModel))
+        MarkDoubleSidedOcclusion(materials, gltf);
 
     int  rootNode{};
     auto boneNodes = AddSkeletonNodes(skeleton, request.options.scaleFactor, gltf, rootNode);
