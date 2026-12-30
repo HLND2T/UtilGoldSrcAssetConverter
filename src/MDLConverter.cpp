@@ -397,7 +397,8 @@ struct EncodedImageKey
 
 //How every texture of the texture header is drawn, in texture order, the textures' extras.goldsrc records, the copies
 //of materials that sample their maps at scaled texture coordinates, the DDS images encoded, which textures naming the
-//same file share, and the samplers of mipmapped and unmipmapped images (-1 until added).
+//same file share, the samplers of mipmapped and unmipmapped images (-1 until added), and whether the model may have
+//materials that occlude light with both faces (see IsPlayerBodyModel).
 struct StudioMaterials
 {
     std::vector<StudioTextureMaterial> textures;
@@ -406,6 +407,7 @@ struct StudioMaterials
     std::map<EncodedImageKey, int>     encodedImages;
     int                                mipmappedSampler{-1};
     int                                unmipmappedSampler{-1};
+    bool                               bPlayerBody{};
 };
 
 //The sampler of mipmapped or unmipmapped images, added the first time it is asked for. GoldSrc repeats studio textures
@@ -1273,6 +1275,9 @@ static void AddSheetCounts(const MDLModel& model, const std::vector<StudioPrimit
 
     for (std::size_t i = 0; i < primitives.size(); ++i)
     {
+        if (!counts[i].triangles)
+            continue;
+
         for (const auto texture : CollectFamilyTextures(model, primitives[i].skinRef))
         {
             auto& sheets = materials.textures[texture].sheets;
@@ -1598,7 +1603,8 @@ static StudioSubmodelMeshes AddMeshes(const MDLModel& model, const MDLSkeleton& 
                 primitiveRecords.push_back(std::move(record));
             }
 
-            AddSheetCounts(model, primitives, frames, materials);
+            if (materials.bPlayerBody)
+                AddSheetCounts(model, primitives, frames, materials);
 
             int meshIndex{-1};
 
@@ -2122,6 +2128,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     //Without glass, no texture is on the list.
 
     StudioMaterials materials;
+    materials.bPlayerBody = IsPlayerBodyModel(paths.sourceModel);
     AddMaterials(asset, model, materialFile, request.options.bExportGlass, sources.glassTextures, document, diagnostics, materials);
 
     StudioGeometryCounts counts;
@@ -2130,7 +2137,7 @@ static void ConvertMDLInternal(const MDLConversionRequestView& request, CConvers
     if (counts.status != GoldSrcRender::MDLFrameStatus::Success)
         return Fail(result, ConversionError::InvalidMDL, GetStudioGeometryErrorMessage(counts.status));
 
-    if (IsPlayerBodyModel(paths.sourceModel))
+    if (materials.bPlayerBody)
         MarkDoubleSidedOcclusion(materials, gltf);
 
     int  rootNode{};

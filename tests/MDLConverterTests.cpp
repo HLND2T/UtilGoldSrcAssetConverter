@@ -1359,8 +1359,18 @@ static void TestDoubleSidedOcclusion()
     constexpr float SheetHeight  = 20;
     constexpr float SheetStep    = 1;
 
-    const auto split = TestMDLCube(SplitExtent, false);
+    //The halves of a cube, one beside the other by less than the distance that joins corners.
+    constexpr float SeamWidth = 0.0006f;
+
+    auto       split = TestMDLCube(SplitExtent, false);
     const auto half  = split.begin() + static_cast<std::ptrdiff_t>(split.size() / 2);
+
+    for (auto corner = half; corner != split.end(); ++corner)
+        corner->x -= SeamWidth;
+
+    //Two triangles whose corners lie on a line, which show from no side.
+    const std::vector<Vector3> lines = {{0, 0, -SheetHeight}, {1, 0, -SheetHeight}, {3, 0, -SheetHeight}, {0, 1, -SheetHeight}, {1, 1, -SheetHeight}, {3, 1, -SheetHeight}};
+    const auto                 body  = JoinCorners(TestMDLCube(BodyExtent, false), lines);
 
     //A sheet of 2 triangles beside a cube of 12 is a seventh of them, beside two cubes a thirteenth.
     const auto mixed  = JoinCorners(TestMDLCube(MixedExtent, false), MakeSheet(OtherExtent, SheetHeight + SheetStep));
@@ -1370,7 +1380,7 @@ static void TestDoubleSidedOcclusion()
     geometry.textures = {{"body.bmp", 0, false}, {"upper.bmp", 0, false}, {"lower.bmp", 0, false}, {"eyes.bmp", 0, false}, {"mixed.bmp", 0, false}, {"mostly.bmp", 0, false}, {"masked.bmp", MDLTextureMasked, false}, {"alpha.bmp", MDLTextureAlpha, false}, {"additive.bmp", MDLTextureAdditive, false}, {"cape.bmp", MDLTextureDoubleFace, false}, {"skin2.bmp", 0, false}};
 
     TestMDLMeshes meshes = {
-        {TestMDLCube(BodyExtent, false), 0},
+        {body, 0},
         {{split.begin(), half}, 1},
         {{half, split.end()}, 2},
         {MakeSheet(OtherExtent, SheetHeight), 3},

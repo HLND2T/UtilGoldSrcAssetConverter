@@ -264,10 +264,12 @@ The material still shows one side, and `doubleSided` stays false.
 The converter sets it on a material when all of this holds:
 
 - The model is `models/player.mdl`, is below `models/player/`, or has a file name that starts with `p_`, whatever the
-  case. No view hides other models so.
+  case: by the naming of the games, a player or a weapon a player carries. A model with another name that a mod attaches
+  to a player is not recognized, and light still passes through its back faces.
 - The material is opaque and single sided: its texture is not glass, and its flags after the material file have none of
   `MDLTextureAdditive`, `MDLTextureAlpha`, `MDLTextureMasked` and `MDLTextureDoubleFace`.
 - The surface is closed: at most 10% of the triangles that any skin family draws with the texture lie in sheets.
+  Triangles without area do not count.
   Triangles of a submodel that share corners in the bind pose, whatever their meshes, form a piece, and a piece is a
   sheet when at least 25% of the edges of its triangles belong to one triangle alone. Eyes and teeth in front of or
   within a face are such sheets, and their back faces would shadow it; the open neck of a body or a sleeve is not enough
