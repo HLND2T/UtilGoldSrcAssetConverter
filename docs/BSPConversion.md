@@ -89,7 +89,7 @@ BSP_Root                      rotation -90° about x, scale = scaleFactor
   a brush entity under `Brush_Entities`; every other entity, including external models (`.mdl`, `.spr`) and invalid
   inline references, is a point entity under `Point_Entities`. Node names are `ent_<4-digit index>_<classname>`; the
   stable identity is `extras.goldsrc.entityIndex`, never the name.
-- Each model has up to three meshes, one per geometry kind (`Geometry`, `Sky`, `Water`), created once. Every brush
+- Each model has up to four meshes, one per geometry kind (`Geometry`, `Sky`, `Water`, `Glass`), created once. Every brush
   entity showing the model gets child nodes referencing the same meshes; meshes are never duplicated.
 - A submodel no entity shows keeps its meshes in the document, outside the scene, and is reported as
   `UnreferencedSubmodel`. Its entry in `extras.goldsrc.models` lists its meshes and an empty `entities`.
@@ -424,7 +424,7 @@ Every face entry of every model ends in exactly one place, so nothing is lost or
 
 | Face | Where it goes |
 | --- | --- |
-| Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, vertices copied from the world arrays |
+| Drawn by `BuildBSPWorld` | the model's `Geometry` mesh, or its `Glass` mesh when the face is glass and the model has other surfaces too (see "Glass"), vertices copied from the world arrays |
 | Turbulent (`!`/`*` texture) | the model's `Water` mesh, rebuilt as a fan from the face's edges, not subdivided; materials are double sided instead of the bridge's reversed fans |
 | Turbulent, of a brush model an entity shows | the model's `Water` mesh, in a material of its own with the distance of its plane, a side material when not horizontal; for a model shown only by static props, the model's `omittedWaterFaces` when at the bottom of their bounds, or a side material of its own (see "Water of brush entities") |
 | Turbulent, on a water volume's surface | the volume's surface primitive in the model's `Water` mesh, its triangles the volume's; one facing into the water, or buried in the volume's bodies against solid, sky or other water, goes to the volume's `omittedFaces` instead (see "Water volumes") |
@@ -535,7 +535,9 @@ Since ConverterVersion 50 (extras schema 17, HLND2T/HLND2T-DiligentGraphics#3022
 surfaces has its glass in a mesh of its own, `Model_<n>_Glass` (`meshes.glass` of `models[]`), beside `Model_<n>_Geometry`
 under the same entity nodes: Cycles turns the shadow of an object off as a whole, so that a bake could not leave glass
 alone out of the shadows, as the eight glass doors of de_nuke need. A model of glass alone keeps it in
-`Model_<n>_Geometry`.
+`Model_<n>_Geometry`. When glass stood before a caster in the old mesh, the caster's primitive index and with it the
+`casterDigest` change: a shadow proxy edited by hand for such a map has to be adopted again (see
+[ShadowProxy.md](ShadowProxy.md), "Staleness").
 
 The same texture elsewhere, on the world or on a brush entity drawn opaque, keeps its material. A model shown by
 entities of different amounts takes the largest; a renderer draws the glass whatever amount above 0 an entity has at

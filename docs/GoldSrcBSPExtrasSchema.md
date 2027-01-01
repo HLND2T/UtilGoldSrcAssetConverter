@@ -72,7 +72,7 @@ General rules:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
 | `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
@@ -211,7 +211,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `entityIndex` | integer | the entity's index in the lump: its stable identity (node names are not) |
 | `renderFlags` | integer | rendering ownership bits; `STATIC_PROP = 0x1` makes this inline entity subtree package-owned, independent of runtime entities; zero or absent keeps runtime ownership |
 | `classname` | string | the `classname` value (last occurrence), `""` when absent |
@@ -266,7 +266,7 @@ converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `lightStyle` | integer | the entity's `style` as `atoi` reads it, 0 to 255; `0` when absent or out of range |
 | `targetname` | string | the entity's `targetname`, when it has a non-empty one |
 | `angularSize` | number | directional light children only: full sun angular diameter in degrees, finite in `[0, 180]`; default `2`, configurable through `environmentLightAngularSizeDegrees` / `--environment-light-angular-size`. Zero requests the hard-shadow limit |
@@ -286,7 +286,7 @@ Assets converted before schema 4 have no value; consumers retain their previous 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `bspModelIndex` | integer | the model the primitive belongs to |
 | `geometryKind` | string | `"surface"`, `"sky"`, `"water"` or `"glass"`, the key of the primitive's mesh in `meshes` |
 | `faceCount` | integer | number of faces in the primitive |
@@ -312,7 +312,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `15` |
+| `schemaVersion` | integer | the version of this schema |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
