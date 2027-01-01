@@ -10,6 +10,7 @@
 #include "PNGEncoder.h"
 #include "PNGTestReader.h"
 #include "ShadowProxy.h"
+#include "TextureLights.h"
 #include "GLBTestReader.h"
 #include "TinyGLTF.h"
 
@@ -1412,26 +1413,138 @@ static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
     return MakeBSPWithTextures({{TestBSPFloorSlot, szName}});
 }
 
-//SDK hl_lights.rad entries match the stored miptex name, ignoring case and preserving '~'.
+//The average linear color of the texture of the floor, whose pixels the test file embeds.
+static std::array<double, RGBChannels> FloorTextureAverage()
+{
+    constexpr std::uint8_t    s_OpaqueAlpha = 255;
+    std::vector<std::uint8_t> texels;
+
+    for (std::uint32_t i = 0; i < TestBSPFloorWidth * TestBSPTextureSize; ++i)
+    {
+        const auto color = ConverterTestPaletteColor(ConverterTestTexel(i));
+        texels.insert(texels.end(), color.begin(), color.begin() + RGBChannels);
+        texels.push_back(s_OpaqueAlpha);
+    }
+
+    return AverageLinearColor(texels);
+}
+
+//The emission the floor has with the texture light rawName of the built-in list, at the default multipliers.
+static std::array<double, RGBChannels> ExpectedFloorEmission(const char* szRawName)
+{
+    TextureLightList list;
+    std::string      error;
+    Require(ParseTextureLightList(GetBuiltInTextureLights(), "converter_test", list, error), "the built-in texture light list is valid");
+
+    const auto* pLight = FindTextureLight(list, szRawName);
+    Require(pLight != nullptr, "the built-in texture light list has the light");
+
+    const auto average = FloorTextureAverage();
+    return MakeTextureLightEmission(*pLight, &average, BSPConversionOptions().emissiveScale);
+}
+
+static double EmissiveStrength(const json& material)
+{
+    return material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>();
+}
+
+static bool IsNear(double expected, double actual)
+{
+    return std::fabs(expected - actual) <= s_UnitTolerance * std::max(1.0, std::fabs(expected));
+}
+
+static void TestTextureLightList()
+{
+    constexpr char s_List[] = R"({"comment": 1, "lights": {"~Lamp": [255, 200, 100, 50000], "tube": [10, 20, 30, 40]},
+        "maps": {"Night": {"~LAMP": null, "tube": [1, 2, 3, 4], "sign": [5, 6, 7, 8]}, "day": {"tube": null}}})";
+
+    TextureLightList list;
+    std::string      error;
+    Require(ParseTextureLightList(s_List, "other", list, error) && !list.bMapEntries && list.lights.size() == 2, "a map without entries has the common lights");
+
+    const auto* pLamp = FindTextureLight(list, "~lAMP");
+    Require(pLamp && pLamp->color == std::array<double, RGBChannels>{255, 200, 100} && pLamp->intensity == 50000, "a light is found whatever the case of its name");
+    Require(!FindTextureLight(list, "~lamp2") && !FindTextureLight(list, "~lam"), "only whole names match");
+
+    Require(ParseTextureLightList(s_List, "nIGHT", list, error) && list.bMapEntries, "the entries of a map apply whatever the case of its name");
+    Require(!FindTextureLight(list, "~lamp"), "null takes a light away from a map");
+    Require(FindTextureLight(list, "tube") && FindTextureLight(list, "tube")->intensity == 4 && FindTextureLight(list, "sign"), "a map replaces and adds lights");
+
+    const char* invalidLists[] = {
+        "",
+        "[]",
+        "{}",
+        R"({"lights": []})",
+        R"({"lights": {"": [1, 2, 3, 4]}})",
+        R"({"lights": {"sixteen_bytes_xx": [1, 2, 3, 4]}})",
+        R"({"lights": {"a": null}})",
+        R"({"lights": {"a": [1, 2, 3]}})",
+        R"({"lights": {"a": [1, 2, "3", 4]}})",
+        R"({"lights": {"a": [1, 2, -3, 4]}})",
+        R"({"lights": {"a": [1, 2, 256, 4]}})",
+        R"({"lights": {}, "maps": []})",
+        R"({"lights": {}, "maps": {"day": [1]}})",
+        R"({"lights": {}, "maps": {"day": {"a": [1]}}})"};
+
+    for (const auto* szList : invalidLists)
+    {
+        error.clear();
+        Require(!ParseTextureLightList(szList, "other", list, error) && !error.empty(), "an invalid texture light list is refused with a message, whichever map the bad entry is for");
+    }
+}
+
+//The emission makes up for the hue of the texture it multiplies and keeps its brightness.
+static void TestTextureLightEmission()
+{
+    using Color = std::array<double, RGBChannels>;
+
+    constexpr double   s_Scale = 2;
+    const TextureLight light{{255, 127.5, 51}, 510};
+    const Color        plain{4, 2, 0.8};
+
+    const auto RequireColor = [](const Color& expected, const Color& actual, const char* szMessage) {
+        for (std::size_t channel = 0; channel < expected.size(); ++channel)
+            Require(IsNear(expected[channel], actual[channel]), szMessage);
+    };
+
+    RequireColor(plain, MakeTextureLightEmission(light, nullptr, s_Scale), "without the texture the emission is the light's");
+
+    const Color gray{0.25, 0.25, 0.25};
+    RequireColor(plain, MakeTextureLightEmission(light, &gray, s_Scale), "a gray texture changes no hue");
+
+    const Color black{};
+    RequireColor(plain, MakeTextureLightEmission(light, &black, s_Scale), "a black texture is left alone");
+
+    const Color  yellow{0.8, 0.6, 0.2};
+    const auto   emission = MakeTextureLightEmission(light, &yellow, s_Scale);
+    const double emitted  = emission[0] * yellow[0];
+    Require(IsNear(emitted * plain[1] / plain[0], emission[1] * yellow[1]) && IsNear(emitted * plain[2] / plain[0], emission[2] * yellow[2]), "on average the face emits the light's color");
+
+    const auto Luminance = [&](const Color& color) {
+        return 0.2126 * color[0] * yellow[0] + 0.7152 * color[1] * yellow[1] + 0.0722 * color[2] * yellow[2];
+    };
+    Require(IsNear(Luminance(plain), Luminance(emission)), "the brightness stays that of the texture");
+
+    const Color red{1, 0, 0};
+    for (const auto channel : MakeTextureLightEmission(light, &red, s_Scale))
+        Require(std::isfinite(channel) && channel <= plain[0] * MaxTextureLightColorGain, "a channel the texture lacks is raised by a limited factor");
+}
+
+//Entries of the texture light list match the stored miptex name, ignoring case and preserving '~'.
 static void TestTextureLights()
 {
-    constexpr std::size_t s_ColorComponents = 3;
     struct TextureLightCase
     {
         const char* szName;
-        double      color[s_ColorComponents];
         bool        bEmissive;
     };
 
     const TextureLightCase cases[] = {
-        {"+0~lIgHt2a", {255, 251, 129}, true},
-        {"~LiGhT3a", {190, 20, 20}, true},
-        {"~tRn_Lt1", {247, 255, 156}, true},
-        {"rEd", {255, 0, 0}, true},
-        {"+0~LIGHT2AX", {}, false}};
-    constexpr double s_RADIntensity         = 2000;
-    constexpr double s_RADScale             = 255;
-    constexpr double s_DefaultEmissiveScale = 8;
+        {"+0~lIgHt2a", true},
+        {"~LiGhT3a", true},
+        {"~tRn_Lt1", true},
+        {"rEd", true},
+        {"+0~LIGHT2AX", false}};
     for (const auto& test : cases)
     {
         ConversionRun run;
@@ -1448,10 +1561,13 @@ static void TestTextureLights()
         Require(!extensions.contains("KHR_materials_unlit") && extensions.contains("KHR_materials_emissive_strength"), "texture lights retain PBR and use HDR emission");
         Require(material["emissiveTexture"]["index"] == material["pbrMetallicRoughness"]["baseColorTexture"]["index"] && material["emissiveTexture"].value("texCoord", 0) == 0, "emission reuses the base image and texture UVs");
 
-        for (std::size_t channel = 0; channel < std::size(test.color); ++channel)
-            Require(std::fabs(test.color[channel] / s_RADScale - material["emissiveFactor"][channel].get<double>()) < s_UnitTolerance, "RAD color is normalized without clamping the intensity");
+        const auto expected = ExpectedFloorEmission(test.szName);
+        const auto factor   = material["emissiveFactor"].get<std::vector<double>>();
+        Require(*std::max_element(factor.begin(), factor.end()) == 1, "the emissive factor stays in glTF's range and its strength holds the rest");
 
-        Require(std::fabs(s_DefaultEmissiveScale * s_RADIntensity / s_RADScale - extensions["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>()) < s_UnitTolerance, "default emission uses eight times the normalized RAD intensity");
+        for (std::size_t channel = 0; channel < expected.size(); ++channel)
+            Require(IsNear(expected[channel], factor[channel] * EmissiveStrength(material)), "the material has the emission of its light");
+
         const auto used = document.gltf.value("extensionsUsed", std::vector<std::string>{});
         Require(std::count(used.begin(), used.end(), "KHR_materials_emissive_strength") == 1, "the emission extension is declared once");
 
@@ -1684,13 +1800,13 @@ static void TestAreaLightFitting()
 
 static void TestEmissiveScale()
 {
-    constexpr float  s_DefaultScale        = 8;
-    constexpr double s_NormalizedIntensity = 2000.0 / 255;
-    const auto       file                  = MakeBSPWithFloorTexture("+0~LIGHT2A");
-    const auto       baseline              = Convert(file, {});
+    constexpr float s_DefaultScale = 8;
+    const auto      file           = MakeBSPWithFloorTexture("+0~LIGHT2A");
+    const auto      baseline       = Convert(file, {});
     Require(baseline.result.bSuccess, "the texture light fixture converts");
     const auto  baselineDocument = ParseGLB(baseline.result.data);
     const auto& baselineMaterial = FaceMaterial(baselineDocument, ModelMesh(baselineDocument, 0, "surface"), 0);
+    const auto  baselineStrength = EmissiveStrength(baselineMaterial);
     const float scales[]         = {0, 1, 0.5f, 4};
 
     BSPConversionOptions options;
@@ -1716,7 +1832,7 @@ static void TestEmissiveScale()
         else
         {
             Require(baselineMaterial["emissiveFactor"] == material["emissiveFactor"], "the multiplier preserves the emission color");
-            Require(std::fabs(scale * s_NormalizedIntensity - material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>()) < s_UnitTolerance, "custom and fractional emission multipliers are applied");
+            Require(IsNear(scale / s_DefaultScale * baselineStrength, EmissiveStrength(material)), "custom and fractional emission multipliers are applied");
         }
 
         const auto& grate = FaceMaterial(document, surface, TestBSPGrateSlot);
@@ -1748,9 +1864,7 @@ static void TestEmissiveScale()
         ConversionRun run;
         const auto    document = ConvertAndParse(file, options, run);
         const auto&   material = FaceMaterial(document, ModelMesh(document, 0, "surface"), 0);
-        const double  expected = s_DefaultScale * relative.pointLightUnits * s_NormalizedIntensity;
-        const double  actual   = material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].get<double>();
-        Require(std::fabs(expected - actual) < s_UnitTolerance * expected, "texture lights follow the point light multiplier, 0 counting as 1");
+        Require(IsNear(relative.pointLightUnits * baselineStrength, EmissiveStrength(material)), "texture lights follow the point light multiplier, 0 counting as 1");
     }
 
     constexpr float s_LargeScale     = 1e20f;
@@ -5721,6 +5835,8 @@ int main(int argc, char** argv)
     TestNegligibleEntityRotation();
     TestLightmaps();
     TestPBRMaterials();
+    TestTextureLightList();
+    TestTextureLightEmission();
     TestTextureLights();
     TestEmissiveScale();
     TestAreaLightExport();

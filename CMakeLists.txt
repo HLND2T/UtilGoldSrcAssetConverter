@@ -197,6 +197,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/ShadowProxyPackage.cpp
   src/ShadowProxyTriangleTree.cpp
   src/StudioDoubleSidedOcclusion.cpp
+  src/TextureLights.cpp
   src/TextureMips.cpp
   src/TinyGLTF.cpp
   thirdparty/bc7enc/bc7enc.cpp)
@@ -215,6 +216,15 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${UTILGOLDSRCASS
 file(READ "${UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES}" UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES_TEXT)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/BuiltInGlassTextures.inc"
   CONTENT "R\"glass(${UTILGOLDSRCASSETCONVERTER_GLASS_TEXTURES_TEXT})glass\"\n" @ONLY)
+
+# The texture light list built into the converter (docs/BSPConversion.md, "Texture lights"): data/TextureLights.json, like
+# the glass texture list, but with a literal for each line, as MSVC takes literals of up to 16380 bytes.
+set(UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS "${CMAKE_CURRENT_SOURCE_DIR}/data/TextureLights.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS}")
+file(READ "${UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS}" UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS_TEXT)
+string(REPLACE "\n" ")lights\"\nR\"lights(" UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS_TEXT "${UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS_TEXT}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/BuiltInTextureLights.inc"
+  CONTENT "R\"lights(${UTILGOLDSRCASSETCONVERTER_TEXTURE_LIGHTS_TEXT})lights\"\n" @ONLY)
 
 # The water normal map built into the converter (docs/BSPConversion.md, "Water ripples"): the bytes of
 # data/WaterNormal.png as an array initializer, 16 to a line, regenerated whenever the file changes.
@@ -454,7 +464,7 @@ if(UTILGOLDSRCASSETCONVERTER_BUILD_TESTS)
   if(DILIGENT_LIBRARIES AND DILIGENT_INCLUDE_DIRS)
     add_executable(UtilGoldSrcAssetConverterDiligentLoaderTests tests/DiligentLoaderTests.cpp)
     target_compile_features(UtilGoldSrcAssetConverterDiligentLoaderTests PRIVATE cxx_std_20)
-    target_include_directories(UtilGoldSrcAssetConverterDiligentLoaderTests PRIVATE ${DILIGENT_INCLUDE_DIRS})
+    target_include_directories(UtilGoldSrcAssetConverterDiligentLoaderTests PRIVATE ${DILIGENT_INCLUDE_DIRS} ${NLOHMANN_JSON_INCLUDE_DIRS})
     target_link_directories(UtilGoldSrcAssetConverterDiligentLoaderTests PRIVATE ${DILIGENT_LIBRARY_DIRS})
     target_link_libraries(UtilGoldSrcAssetConverterDiligentLoaderTests PRIVATE ${DILIGENT_LIBRARIES})
     if(WIN32)

@@ -27,12 +27,14 @@ the parts of it about bc7e.ispc and LodePNG concern files that are not included.
 The converter is compiled with it.
 
 ------------------------------------------------------------------------------
-Texture light table (src/HalfLifeTextureLights.h)
+Texture light list (data/TextureLights.json)
 ------------------------------------------------------------------------------
 
-The colors and intensities of the Half-Life texture lights are the values of
+Colors and intensities of texture lights of Half-Life and Counter-Strike, built
+into the converter as data: the values of the lights.rad of Valve's map
+compilers and of cs_cbble.rad of early Counter-Strike versions, some of
 mapping/compilers/hl_lights.rad ("lights.rad for hl.wad", by Hezus) from the
-Sven Co-op SDK, compiled into the converter as data.
+Sven Co-op SDK, and values measured from the lightmaps of the games' maps.
 
 ------------------------------------------------------------------------------
 Water normal map (data/WaterNormal.png)

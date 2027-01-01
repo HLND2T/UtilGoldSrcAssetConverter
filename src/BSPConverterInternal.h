@@ -14,6 +14,7 @@
 #    include "GLTFDocumentBuilder.h"
 #    include "ImageDecoder.h"
 #    include "SHA256.h"
+#    include "TextureLights.h"
 #    include "Vector3d.h"
 
 #    include <nlohmann/json.hpp>
@@ -237,6 +238,7 @@ struct BSPConversionSource
     std::vector<BSPEntity>                     entities;
     std::vector<BSPEntityInfo>                 entityInfos;
     std::set<std::string>                      glassTextures;    //the lowercased glass texture names (ParseGlassTextureList)
+    TextureLightList                           textureLights;    //the texture lights of the map (ParseTextureLightList)
     BSPSurfaceMaterials                        surfaceMaterials; //the request's surface material list (ParseBSPSurfaceMaterials)
     DecodedImage                               waterNormalMap;   //the request's or the built-in water normal map (DecodeWaterNormalMap)
 };
@@ -530,9 +532,9 @@ nlohmann::json MakeLightExtras(const BSPConversionSource& source, std::uint32_t 
 nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint32_t model, BSPGeometryKind kind, const BSPPrimitive& primitive);
 nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMaterialKey& key, CBSPTextureConverter& textures);
 
-//The linear emission of a miptex slot that is a texture light: its emissiveFactor times its emissiveStrength
-//(AddTextureLight). Black for another.
-std::array<double, 3> GetMiptexEmission(const BSPConversionSource& source, std::uint32_t slot);
+//The linear emission of a miptex slot that is a texture light (TextureLights.h): its material's emissiveFactor times its
+//emissiveStrength. Black for another. textures must have converted the slot, whose average color the emission needs.
+std::array<double, 3> GetMiptexEmission(const BSPConversionSource& source, std::uint32_t slot, const CBSPTextureConverter& textures);
 
 //A frame of an animated material that emits light: its glTF texture and its emission (GetMiptexEmission).
 struct BSPEmissiveFrame

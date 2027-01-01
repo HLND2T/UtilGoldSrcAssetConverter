@@ -398,7 +398,7 @@ static void AddFrameLists(const BSPConversionSource& source, const GoldSrcRender
 
         slots.push_back(MakeIndex(slot, NoMiptexIndex));
         frameTextures.push_back(slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot));
-        emissions.push_back(bTextureLights ? GetMiptexEmission(source, slot) : std::array<double, 3>{});
+        emissions.push_back(bTextureLights ? GetMiptexEmission(source, slot, textures) : std::array<double, 3>{});
     }
 
     output[names.szSlots]     = std::move(slots);
