@@ -4,8 +4,12 @@
 #include "DiligentTools/AssetLoader/interface/GLTFLoader.hpp"
 #include "DiligentTools/TextureLoader/interface/TextureLoader.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -209,6 +213,23 @@ static void TestDirectionalLight(const std::filesystem::path& path)
     Require(std::fabs(s_CosPitch - directionX) < s_Tolerance && std::fabs(s_SinPitch + directionY) < s_Tolerance && std::fabs(directionZ) < s_Tolerance, "the directional light points along the converted sky vector");
 }
 
+//The JSON of the GLB at path: its first chunk, after the file header and the chunk's own header.
+static nlohmann::json ReadGLBDocument(const std::filesystem::path& path)
+{
+    constexpr std::size_t s_LengthOffset = 12;
+    constexpr std::size_t s_JSONOffset   = 20;
+
+    std::ifstream           file(path, std::ios::binary);
+    const std::vector<char> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    Require(bytes.size() > s_JSONOffset, "the GLB has a chunk");
+
+    std::uint32_t length{};
+    std::memcpy(&length, bytes.data() + s_LengthOffset, sizeof(length));
+    Require(length <= bytes.size() - s_JSONOffset, "the JSON chunk lies in the file");
+
+    return nlohmann::json::parse(bytes.begin() + s_JSONOffset, bytes.begin() + s_JSONOffset + length);
+}
+
 static void TestTextureLight(const std::filesystem::path& path)
 {
     const auto            fileName = path.string();
@@ -218,13 +239,8 @@ static void TestTextureLight(const std::filesystem::path& path)
     const auto  emissiveAttribute = model.GetTextureAttributeIndex(GLTF::EmissiveTextureName);
     Require(emissiveAttribute >= 0, "the loader has an emissive texture attribute");
 
-    //The test floor uses SDK +0~LIGHT2A: RGB (255,251,129), intensity 2000.
-    constexpr float s_RADScale             = 255;
-    constexpr float s_RADIntensity         = 2000;
-    constexpr float s_RADGreen             = 251;
-    constexpr float s_RADBlue              = 129;
-    constexpr float s_DefaultEmissiveScale = 8;
-    bool            bFound{};
+    const auto document = ReadGLBDocument(path);
+    bool       bFound{};
 
     for (const auto& material : model.Materials)
     {
@@ -233,10 +249,17 @@ static void TestTextureLight(const std::filesystem::path& path)
 
         const auto& factor = material.Attribs.EmissiveFactor;
         Require(material.Attribs.Workflow == GLTF::Material::PBR_WORKFLOW_METALL_ROUGH, "emitting surfaces remain PBR");
-        Require(std::fabs(s_DefaultEmissiveScale * s_RADIntensity / s_RADScale - factor.x) < s_Tolerance &&
-                    std::fabs(s_DefaultEmissiveScale * s_RADGreen * s_RADIntensity / (s_RADScale * s_RADScale) - factor.y) < s_Tolerance &&
-                    std::fabs(s_DefaultEmissiveScale * s_RADBlue * s_RADIntensity / (s_RADScale * s_RADScale) - factor.z) < s_Tolerance,
-                "the loader preserves HDR emission color and strength");
+        const auto& source   = document["materials"][static_cast<std::size_t>(&material - model.Materials.data())];
+        const float strength = source["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"];
+        Require(strength > 1, "the light is brighter than glTF's emissive factor can tell");
+
+        const float loaded[] = {factor.x, factor.y, factor.z};
+        for (std::size_t channel = 0; channel < std::size(loaded); ++channel)
+        {
+            const float expected = source["emissiveFactor"][channel].get<float>() * strength;
+            Require(std::fabs(expected - loaded[channel]) <= s_Tolerance * strength, "the loader preserves HDR emission color and strength");
+        }
+
         bFound = true;
     }
 

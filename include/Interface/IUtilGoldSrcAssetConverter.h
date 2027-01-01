@@ -97,8 +97,9 @@ struct BSPConversionOptions
     float scaleFactor{1.0f};
 
     //Multiplier of normalized RAD texture light intensity relative to pointLightIntensityScale, so that texture lights
-    //follow the point lights' units: the emissive strength is RAD intensity / 255 * emissiveScale *
-    //pointLightIntensityScale, a pointLightIntensityScale of 0 counting as 1. Finite and nonnegative; 0 disables texture
+    //follow the point lights' units: the emission is RAD color / 255 * RAD intensity / 255 * emissiveScale *
+    //pointLightIntensityScale, with the hue of the texture made up for, a pointLightIntensityScale of 0 counting as 1
+    //(docs/BSPConversion.md, "Texture lights"). Finite and nonnegative; 0 disables texture
     //emission. The resulting emissive strengths must fit in a float. This does not affect base colors or lightmap
     //metadata.
     float emissiveScale{8.0f};

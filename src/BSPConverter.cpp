@@ -3,7 +3,6 @@
 #include "BSPGlassVolume.h"
 #include "BSPSurfaceMaterials.h"
 #include "CoordinateConverter.h"
-#include "HalfLifeTextureLights.h"
 #include "PNGEncoder.h"
 #include "ShadowProxy.h"
 #include "ShadowProxyHull.h"
@@ -34,9 +33,6 @@ static const double   s_MissingPlaceholderColor[s_ColorComponents] = {1.0, 0.0, 
 
 //Alpha tested texels are those whose alpha is below this; '{' textures only have alpha 0 or 1.
 constexpr double s_AlphaCutoff = 0.5;
-
-//RAD's RGB and intensity normalization before the caller's emissive multiplier.
-constexpr double s_RADNormalization = 255;
 
 //GoldSrc's default "_light" brightness and RGB normalization of light entities, used as a relighting starting point.
 constexpr double      s_DefaultLightBrightness = 300;
@@ -453,18 +449,6 @@ static bool ValidateOptions(const BSPConversionOptions& options, std::string& er
         return false;
     }
 
-    for (const auto& table : s_TextureLightTables)
-    {
-        for (std::size_t i = 0; i < table.lightCount; ++i)
-        {
-            if (table.pLights[i].intensity / s_RADNormalization * GetTextureLightScale(options) > std::numeric_limits<float>::max())
-            {
-                error = "the emissive scale times the point light intensity scale is too large for float texture light strengths";
-                return false;
-            }
-        }
-    }
-
     return true;
 }
 
@@ -744,73 +728,37 @@ static std::string MakeMaterialName(const BSPConversionSource& source, const BSP
     return name;
 }
 
-static bool TextureLightNameMatches(const std::string& name, const char* szLightName)
+std::array<double, 3> GetMiptexEmission(const BSPConversionSource& source, std::uint32_t slot, const CBSPTextureConverter& textures)
 {
-    const std::string_view lightName(szLightName);
-
-    if (name.size() != lightName.size())
-        return false;
-
-    for (std::size_t i = 0; i < name.size(); ++i)
-    {
-        if (std::tolower(static_cast<unsigned char>(name[i])) != std::tolower(static_cast<unsigned char>(lightName[i])))
-            return false;
-    }
-
-    return true;
-}
-
-//The first texture light of s_TextureLightTables whose name is the stored miptex name, or null.
-static const BSPTextureLightDefinition* FindTextureLight(const std::string& rawName)
-{
-    for (const auto& table : s_TextureLightTables)
-    {
-        for (std::size_t i = 0; i < table.lightCount; ++i)
-        {
-            if (TextureLightNameMatches(rawName, table.pLights[i].szName))
-                return &table.pLights[i];
-        }
-    }
-
-    return nullptr;
-}
-
-//RAD colors are linear radiosity coefficients. Normalize RGB and intensity separately by 255; the resulting
-//emission is texture * (RGB / 255) * (intensity / 255) * textureLightScale (see GetTextureLightScale). This is not an
-//HLRAD unit match. Use glTF HDR emission on a PBR surface so path tracers can light nearby geometry; never mark
-//emitters as unlit.
-//GetMiptexEmission gives the same emission for the frames of an animated material.
-static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& miptex, double textureLightScale)
-{
-    const auto* pLight = textureLightScale != 0 ? FindTextureLight(miptex.rawName) : nullptr;
+    const auto&           miptexes = source.reader.GetMiptexes();
+    const bool            bMiptex  = slot < miptexes.size() && miptexes[slot].bPresent;
+    const auto*           pLight   = bMiptex ? FindTextureLight(source.textureLights, miptexes[slot].rawName) : nullptr;
+    std::array<double, 3> emission{};
 
     if (pLight)
+        emission = MakeTextureLightEmission(*pLight, textures.GetMiptexLinearAverage(slot), GetTextureLightScale(source.pRequest->options));
+
+    return emission;
+}
+
+//Makes the material of a texture light emit emission (GetMiptexEmission) through its base color texture; black leaves it
+//as it is. HDR emission on a PBR surface lets path tracers light nearby geometry; never mark emitters as unlit. The
+//factor's largest channel is 1, and the strength holds the rest.
+static void AddTextureLight(tinygltf::Material& material, const std::array<double, 3>& emission)
+{
+    const double strength = *std::max_element(emission.begin(), emission.end());
+
+    if (strength > 0)
     {
         material.emissiveTexture.index    = material.pbrMetallicRoughness.baseColorTexture.index;
         material.emissiveTexture.texCoord = 0;
         material.emissiveFactor.clear();
 
-        for (const auto color : pLight->color)
-            material.emissiveFactor.push_back(color / s_RADNormalization);
+        for (const auto channel : emission)
+            material.emissiveFactor.push_back(channel / strength);
 
-        SetEmissiveStrength(material, pLight->intensity / s_RADNormalization * textureLightScale);
+        SetEmissiveStrength(material, strength);
     }
-}
-
-std::array<double, 3> GetMiptexEmission(const BSPConversionSource& source, std::uint32_t slot)
-{
-    const auto&           miptexes = source.reader.GetMiptexes();
-    const double          scale    = GetTextureLightScale(source.pRequest->options);
-    const auto*           pLight   = scale != 0 && slot < miptexes.size() && miptexes[slot].bPresent ? FindTextureLight(miptexes[slot].rawName) : nullptr;
-    std::array<double, 3> emission{};
-
-    if (pLight)
-    {
-        for (std::size_t channel = 0; channel < emission.size(); ++channel)
-            emission[channel] = pLight->color[channel] / s_RADNormalization * (pLight->intensity / s_RADNormalization * scale);
-    }
-
-    return emission;
 }
 
 //A material name no earlier material has: name, or name with the first free suffix _2, _3 and so on. A shadow proxy
@@ -1001,7 +949,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             }
 
             if (key.kind == BSPGeometryKind::Surface)
-                AddTextureLight(material, source.reader.GetMiptexes()[slot], GetTextureLightScale(options));
+                AddTextureLight(material, GetMiptexEmission(source, slot, textures));
 
             bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
         }
@@ -2197,6 +2145,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     if (!ParseGlassTextureList(request.szGlassTextures ? request.szGlassTextures : GetBuiltInGlassTextures(), source.glassTextures, error))
         return Fail(result, ConversionError::InvalidRequest, error);
 
+    if (!ParseTextureLightList(GetBuiltInTextureLights(), resourceName, source.textureLights, error))
+        return Fail(result, ConversionError::InternalError, error);
+
+    if (!TextureLightsFitFloat(source.textureLights, GetTextureLightScale(request.options)))
+        return Fail(result, ConversionError::InvalidRequest, "the emissive scale times the point light intensity scale is too large for float texture light strengths");
+
     if (!ValidRequestString(request.szSurfaceMaterials, MaxSurfaceMaterialListLength))
         return Fail(result, ConversionError::InvalidRequest, "the surface material list is longer than " + std::to_string(MaxSurfaceMaterialListLength) + " bytes");
 
@@ -2351,7 +2305,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //only.
     const auto sourceDigest  = sourceHash.FinishHex();
     const auto textureDigest = textures.FinishHash();
-    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ";glass=" + MakeGlassKey(source) + ";surfaces=" + MakeBSPSurfaceMaterialsKey(source.surfaceMaterials) + ":layout=" + GetSourceFormat(request.asset.layout);
+    const auto cacheKey      = "bsp:" + sourceDigest + ":" + textureDigest + ":converter" + std::to_string(ConverterVersion) + ":schema" + std::to_string(ExtrasSchemaVersion) + ":" + MakeOptionsKey(request.options) + ";textureLights=" + (source.textureLights.bMapEntries ? ToLowerASCII(resourceName) : std::string()) + ";glass=" + MakeGlassKey(source) + ";surfaces=" + MakeBSPSurfaceMaterialsKey(source.surfaceMaterials) + ":layout=" + GetSourceFormat(request.asset.layout);
 
     if (sourceDigest.size() >= SHA256HexCapacity || textureDigest.size() >= SHA256HexCapacity || cacheKey.size() >= CacheKeyCapacity)
         return Fail(result, ConversionError::InternalError, "the digests or the cache key do not fit the summary");

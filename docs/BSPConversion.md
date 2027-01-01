@@ -246,7 +246,9 @@ of the request names, with `BSPConversionRequestView::szSurfaceMaterials` (see "
 textures of faces whose light is embedded in their texture. ConverterVersion 49 and extras schema 16 write the emission
 of every frame of animated textures, the area lights of the frames not shown at first (see "Adjacent LTC area light
 descriptors") and the whole sequence of randomly tiling textures. ConverterVersion 50 and extras schema 17 give the
-glass of a model with other surfaces a mesh of its own (see "Glass").
+glass of a model with other surfaces a mesh of its own (see "Glass"). ConverterVersion 51 takes the texture lights from
+a data file, with the intensities maps were compiled with and entries for single maps, and makes up for the hue of
+their textures (see "Texture lights").
 
 ### Water of brush entities
 
@@ -460,22 +462,60 @@ specular reflection. To make a surface shine, remove the extension or raise the 
 `KHR_materials_unlit`. Every material has `extras.goldsrc` with the original GoldSrc surface semantics; `lightmapped`
 and `texSpecial` describe the source BSP, not the exported PBR material's response to scene lights.
 
-The converter embeds the Half-Life texture light definitions from Sven Co-op SDK's
-`mapping/compilers/hl_lights.rad` ("lights.rad for hl.wad", by Hezus). Ordinary surfaces whose **stored** miptex name
-matches an entry, ignoring case, reuse their base texture and `TEXCOORD_0` as `emissiveTexture`. Stored names retain
-`~`, before the engine blanks the third character. RGB is divided by 255 for `emissiveFactor`, and
-`KHR_materials_emissive_strength.emissiveStrength` is `intensity / 255 * options.emissiveScale *
-options.pointLightIntensityScale`, a point light multiplier of 0 counting as 1. `emissiveScale` defaults to **8**
-(reference intensity 2000 gives about 62.745 at the default point light multiplier): at 8 times the point light
-multiplier, de_piranesi's lamps light the walls around them in RTXPT as in Legacy (HLND2T/HLND2T-DiligentGraphics#2513),
-and c1a0, converted with 8 at point light multiplier 1, keeps the same ratio. These are linear multipliers of the sRGB-decoded texture. They remain PBR surfaces and can illuminate nearby
-geometry in path tracers such as Cycles. Unlisted and unresolved textures have no emission; sky and water are not
-texture lights. This table needs no SDK installation and does not read external `.rad` files or map-specific overrides.
+### Texture lights
 
-Counter-Strike maps are also lit by textures `hl_lights.rad` does not list, whose compile values are not published.
-ConverterVersion 35 adds a second built-in table, looked up after the Half-Life one, with `~trn_lt1` (de_piranesi's
-sign and poster lights, HLND2T/HLND2T-DiligentGraphics#2513): its color is that of the lightmaps its own faces
-received, 247 255 156, and its intensity 2000, as the Half-Life entries.
+GoldSrc's light compiler lets the faces of some textures emit light: a `lights.rad` file gives each such texture a color
+and an intensity. The converter embeds such a list, `data/TextureLights.json`:
+
+```json
+{
+  "lights": {
+    "emerglight": [255, 200, 100, 50000]
+  },
+  "maps": {
+    "cs_estate": {"~light4a": [200, 200, 255, 11000]},
+    "cs_747": {"white": null}
+  }
+}
+```
+
+`lights` maps a **stored** miptex name, with the `~` the engine blanks after loading, to red, green, blue (0 to 255) and
+intensity, as a line of `lights.rad` does. `maps` replaces, adds or, with `null`, takes away lights of the map of that
+name, the resource name without directory or extension. Names of textures and maps compare without case. The
+cache key names the map when it has entries. The list needs no SDK and no external `.rad` file.
+
+Ordinary surfaces whose texture has a light reuse their base texture and `TEXCOORD_0` as `emissiveTexture`. They remain
+PBR surfaces and light nearby geometry in path tracers such as Cycles. Unlisted and unresolved textures have no emission;
+sky, water and glass are no texture lights. The linear emission of a light is
+
+`color / 255 * intensity / 255 * emissiveScale * pointLightIntensityScale`,
+
+a point light multiplier of 0 counting as 1, and multiplies the texture's texels. The light compiler gives the face the
+light's color whatever the texture shows, so each channel is divided by the texture's average linear color, and all
+by one factor that keeps the luminance the texture gives: a yellow lamp does not tint its yellow light twice. A channel is
+raised by at most 16 times. `emissiveFactor` is the emission with a largest channel of 1, and
+`KHR_materials_emissive_strength.emissiveStrength` holds the rest. Before ConverterVersion 51 `emissiveFactor` was the
+light's color and its texture's hue was not made up for. `emissiveScale` defaults to **8**: at 8 times the point
+light multiplier, de_piranesi's lamps light the walls around them in RTXPT as in Legacy
+(HLND2T/HLND2T-DiligentGraphics#2513).
+
+Where the values come from (HLND2T/HLND2T-DiligentGraphics#3028):
+
+- Most lights with published values have those of Valve's `lights.rad`, and some those of `cs_cbble.rad`, which early
+  versions of Counter-Strike shipped. Up to ConverterVersion 50 all had an intensity of 2000, from Sven Co-op SDK's
+  `hl_lights.rad`, where Valve's range from 30 to 60000. Sven Co-op's own maps fit Valve's values too.
+- The others were measured in the maps. The light compiler adds a texture light's own light to the lightmap of its face,
+  which is therefore even and mostly saturated. Maps are mostly compiled with a gamma of 0.5, so the color is the square
+  of that lightmap. The intensity follows from the lightmaps around the lamp: their squares are proportional to the
+  intensity times the solid angle of the lamp, weighted by the cosines at both ends and with the world blocking light.
+  With the lights of known intensity as the scale, the lamps of the Half-Life and Counter-Strike maps mostly come
+  out within a factor of two of `lights.rad`.
+- A light that could not be measured keeps the 2000 of `hl_lights.rad`.
+- `maps` holds the official maps that differ: lamps whose lightmap shows that they do not shine there, have another color, or
+  have an intensity further off than a factor of two. Textures only some maps use as a light are listed there alone.
+
+Measure a new light the same way before adding it. A bright lightmap alone does not show that a texture emits: the sun or a
+light entity beside it also saturates it, but not evenly over the face.
 
 `BSPConversionOptions::emissiveScale` is a finite nonnegative float, relative to `pointLightIntensityScale` since
 ConverterVersion 36: a map whose point lights are calibrated in physical units, thousands of times the default,
