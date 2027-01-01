@@ -49,6 +49,11 @@ bool AreGlassPiecesMeeting(const BSPPrimitive& primitive);
 //stays thin is unchanged, and a GlassVolumeDegraded Info diagnostic with the reason. Does nothing when the options
 //export no glass volumes.
 void AddBSPGlassVolumes(const BSPConversionSource& source, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics);
+
+//Moves the glass primitives of every model whose BSPGeometryKind::Surface holds other surfaces too to
+//BSPGeometryKind::Glass, in their order: Cycles turns shadows off per object, and glass shadows no light. A model of glass
+//alone keeps it in Surface. Runs after AddBSPGlassVolumes, which looks for glass in Surface.
+void SeparateMixedGlass(const CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 } // namespace GoldSrcAssetConverter
 
 #endif

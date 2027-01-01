@@ -34,15 +34,22 @@ namespace GoldSrcAssetConverter
 {
 using GoldSrcRender::BSPNoSurface;
 
-//The kind of geometry a primitive holds. Each kind of each model is a glTF mesh of its own.
+//The kind of geometry a primitive holds. Each kind of each model is a glTF mesh of its own. Glass is the glass of a model
+//that has other surfaces too (SeparateMixedGlass); no BSPMaterialKey has this kind: glass faces are Surface to materials.
 enum class BSPGeometryKind : std::uint32_t
 {
     Surface,
     Sky,
-    Water
+    Water,
+    Glass
 };
 
-constexpr std::uint32_t BSPGeometryKindCount = 3;
+constexpr std::uint32_t BSPGeometryKindCount = 4;
+
+//A glTF mesh for each kind, -1 for none.
+using BSPGeometryKindMeshes = std::array<int, BSPGeometryKindCount>;
+
+constexpr BSPGeometryKindMeshes BSPNoGeometryKindMeshes{-1, -1, -1, -1};
 
 const char* GetGeometryKindName(BSPGeometryKind kind);
 
@@ -213,7 +220,7 @@ struct BSPModelGeometry
     std::vector<std::uint32_t> omittedWaterFaces;
 
     //glTF mesh of each kind, -1 for kinds without primitives.
-    std::array<int, BSPGeometryKindCount> meshes{-1, -1, -1};
+    BSPGeometryKindMeshes meshes{BSPNoGeometryKindMeshes};
 
     //The water volume groups with bodies in the model, in group order.
     std::vector<BSPModelWaterVolume> waterVolumes;

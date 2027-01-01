@@ -45,7 +45,7 @@ constexpr std::uint32_t s_MaskedDigestKind = 1;
 //The meshes of a BSP model by kind, extras.goldsrc.models[].meshes, -1 for none.
 struct BSPModelMeshes
 {
-    std::array<int, BSPGeometryKindCount> meshes{-1, -1, -1};
+    BSPGeometryKindMeshes meshes{BSPNoGeometryKindMeshes};
 
     int Get(BSPGeometryKind kind) const
     {
@@ -302,8 +302,8 @@ static std::vector<ShadowFaceRange> ReadFaceRanges(const tinygltf::Primitive& pr
     return ranges;
 }
 
-//The meshes of every BSP model, from the asset's models table; false when it is missing or names a mesh the document
-//does not have.
+//The meshes of every BSP model, from the asset's models table, where packages before extras schema 17 have no glass; false
+//when it is missing or names a mesh the document does not have.
 static bool ReadModelMeshes(const tinygltf::Model& world, const tinygltf::Value& goldsrc, std::vector<BSPModelMeshes>& models, std::string& error)
 {
     const auto& table = GetExtrasMember(goldsrc, "models");
@@ -455,6 +455,7 @@ bool CShadowCasterReader::Read(std::string& error)
         ShadowCasterGroup group;
         group.group = model;
 
+        //Glass shadows no light, whichever mesh it is in (ClassifyPrimitive).
         for (std::uint32_t kind = 0; kind < BSPGeometryKindCount; ++kind)
         {
             const auto geometryKind = static_cast<BSPGeometryKind>(kind);

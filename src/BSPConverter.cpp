@@ -135,6 +135,8 @@ const char* GetGeometryKindName(BSPGeometryKind kind)
             return "sky";
         case BSPGeometryKind::Water:
             return "water";
+        case BSPGeometryKind::Glass:
+            return "glass";
         case BSPGeometryKind::Surface:
             break;
     }
@@ -151,6 +153,8 @@ static const char* GetGeometryKindNodeName(BSPGeometryKind kind)
             return "Sky";
         case BSPGeometryKind::Water:
             return "Water";
+        case BSPGeometryKind::Glass:
+            return "Glass";
         case BSPGeometryKind::Surface:
             break;
     }
@@ -2256,6 +2260,7 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     std::vector<BSPModelGeometry> models;
     BuildBSPModelGeometry(source, atlas, lightHolders, glass, materials, models);
     AddBSPGlassVolumes(source, glass, materials, models, diagnostics);
+    SeparateMixedGlass(materials, models);
 
     auto& statistics = result.statistics;
     CountFaces(models, statistics, diagnostics);

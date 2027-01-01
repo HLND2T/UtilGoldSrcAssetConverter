@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -658,6 +659,28 @@ void AddBSPGlassVolumes(const BSPConversionSource& source, const std::vector<BSP
                 diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::GlassVolumeDegraded, message);
             }
         }
+    }
+}
+
+void SeparateMixedGlass(const CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+{
+    const auto IsOtherSurface = [&materials](const BSPPrimitive& primitive) {
+        return !IsGlassPrimitive(materials, primitive);
+    };
+
+    for (auto& geometry : models)
+    {
+        auto& surfaces = geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Surface)];
+        auto& glass    = geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Glass)];
+
+        const auto firstGlass = std::stable_partition(surfaces.begin(), surfaces.end(), IsOtherSurface);
+        const bool bMixed     = firstGlass != surfaces.begin() && firstGlass != surfaces.end();
+
+        if (!bMixed)
+            continue;
+
+        glass.assign(std::make_move_iterator(firstGlass), std::make_move_iterator(surfaces.end()));
+        surfaces.erase(firstGlass, surfaces.end());
     }
 }
 } // namespace GoldSrcAssetConverter

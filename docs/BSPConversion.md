@@ -77,7 +77,8 @@ BSP_Root                      rotation -90° about x, scale = scaleFactor
 ├── Brush_Entities
 │   └── ent_0012_func_door    TRS of the entity, entity extras
 │       ├── Model_3_Geometry  mesh of model 3 (shared)
-│       └── Model_3_Water
+│       ├── Model_3_Water
+│       └── Model_3_Glass     its glass, when it has other surfaces too (see "Glass")
 ├── Point_Entities
 │   └── ent_0005_info_player_start   TRS of the entity, entity extras
 └── Sky_Box                   mesh Sky_Box: the sky box images, with bExportSkyBoxGeometry (see "Sky box")
@@ -244,7 +245,8 @@ ConverterVersion 48 and extras schema 15 (`UtilGoldSrcAssetConverterAPI_023`) ma
 of the request names, with `BSPConversionRequestView::szSurfaceMaterials` (see "Surface materials"), and find the glass
 textures of faces whose light is embedded in their texture. ConverterVersion 49 and extras schema 16 write the emission
 of every frame of animated textures, the area lights of the frames not shown at first (see "Adjacent LTC area light
-descriptors") and the whole sequence of randomly tiling textures.
+descriptors") and the whole sequence of randomly tiling textures. ConverterVersion 50 and extras schema 17 give the
+glass of a model with other surfaces a mesh of its own (see "Glass").
 
 ### Water of brush entities
 
@@ -528,6 +530,12 @@ and at most 255. Its drawn faces whose texture is on the list take a material of
   extras name it (`glassTexture`). de_piranesi's glass lets about 78 % of the light through, tinted blue.
 - The extras say `glass: true`, `glassAmount` and `occludesLights: false`: renderers leave glass out of shadow rays,
   and the shadow proxy leaves it out of its casters (see "Brush entities that hold point lights").
+
+Since ConverterVersion 50 (extras schema 17, HLND2T/HLND2T-DiligentGraphics#3022) a model with both glass and other
+surfaces has its glass in a mesh of its own, `Model_<n>_Glass` (`meshes.glass` of `models[]`), beside `Model_<n>_Geometry`
+under the same entity nodes: Cycles turns the shadow of an object off as a whole, so that a bake could not leave glass
+alone out of the shadows, as the eight glass doors of de_nuke need. A model of glass alone keeps it in
+`Model_<n>_Geometry`.
 
 The same texture elsewhere, on the world or on a brush entity drawn opaque, keeps its material. A model shown by
 entities of different amounts takes the largest; a renderer draws the glass whatever amount above 0 an entity has at
