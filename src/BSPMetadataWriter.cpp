@@ -384,8 +384,8 @@ constexpr BSPFrameListNames s_AlternateFrameLists = {"alternateFrames", "alterna
 constexpr BSPFrameListNames s_SequenceFrameLists  = {"sequenceFrames", "sequenceFrameTextures", "sequenceFrameEmissions"};
 
 //Writes the frames of animation, a run of BSPWorld::textureFrames, in order to the lists names of output: their miptex
-//indices, glTF textures and emissions.
-static void AddFrameLists(const BSPConversionSource& source, const GoldSrcRender::BSPTextureAnimation& animation, const BSPFrameListNames& names, CBSPTextureConverter& textures, nlohmann::json& output)
+//indices, glTF textures and emissions, which are black unless bTextureLights.
+static void AddFrameLists(const BSPConversionSource& source, const GoldSrcRender::BSPTextureAnimation& animation, const BSPFrameListNames& names, bool bTextureLights, CBSPTextureConverter& textures, nlohmann::json& output)
 {
     auto slots         = nlohmann::json::array();
     auto frameTextures = nlohmann::json::array();
@@ -398,7 +398,7 @@ static void AddFrameLists(const BSPConversionSource& source, const GoldSrcRender
 
         slots.push_back(MakeIndex(slot, NoMiptexIndex));
         frameTextures.push_back(slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot));
-        emissions.push_back(GetMiptexEmission(source, slot));
+        emissions.push_back(bTextureLights ? GetMiptexEmission(source, slot) : std::array<double, 3>{});
     }
 
     output[names.szSlots]     = std::move(slots);
@@ -413,13 +413,16 @@ static nlohmann::json MakeAnimationExtras(const BSPConversionSource& source, con
     animation["framesPerSecond"] = GoldSrcRender::BSPTextureAnimationRate;
     animation["randomTiling"]    = bRandomTiling;
 
-    AddFrameLists(source, {key.animationFirst, key.animationCount}, s_FrameLists, textures, animation);
-    AddFrameLists(source, {key.alternateFirst, key.alternateCount}, s_AlternateFrameLists, textures, animation);
+    //Glass emits no light, whatever its texture.
+    const bool bTextureLights = !key.glassAmount;
+
+    AddFrameLists(source, {key.animationFirst, key.animationCount}, s_FrameLists, bTextureLights, textures, animation);
+    AddFrameLists(source, {key.alternateFirst, key.alternateCount}, s_AlternateFrameLists, bTextureLights, textures, animation);
 
     //frames holds the whole sequence of the other textures.
     if (bRandomTiling)
     {
-        AddFrameLists(source, key.sequence, s_SequenceFrameLists, textures, animation);
+        AddFrameLists(source, key.sequence, s_SequenceFrameLists, bTextureLights, textures, animation);
         animation["sequenceFrame"] = key.sequenceFrame;
     }
 

@@ -351,7 +351,7 @@ in `sky.faceOrder`) and `missingTexture` (the face has no image and is black); n
 | `alternateFrames`, `alternateFrameTextures` | integer[] | the other sequence, `+a`…`+j` for `+0`…`+9`, an entity's `frame` toggles to; the same as `frames` without one |
 | `sequenceFrames`, `sequenceFrameTextures` | integer[] | with `randomTiling` only: the whole sequence of the texture, through which Sven Co-op's `EF_FRAMEANIMTEXTURES` steps |
 | `sequenceFrame` | integer | with `randomTiling` only: the index in `sequenceFrames` of the texture itself, `miptexIndex`, from which the steps count |
-| `frameEmissions`, `alternateFrameEmissions`, `sequenceFrameEmissions` | number[3][] | for each frame of the lists above, the linear RGB emission the material has while it shows the frame: `emissiveFactor` times `emissiveStrength`, multiplied by the frame's texture; zeros for a frame that is no texture light |
+| `frameEmissions`, `alternateFrameEmissions`, `sequenceFrameEmissions` | number[3][] | for each frame of the lists above, the linear RGB emission the material has while it shows the frame: `emissiveFactor` times `emissiveStrength`, multiplied by the frame's texture; zeros for a frame that is no texture light, and for every frame of glass |
 
 The material's own `emissiveFactor` and `emissiveTexture` are those of the frame shown at time 0. A lamp whose `+a` frame
 is dark emits no light while an entity shows that frame.

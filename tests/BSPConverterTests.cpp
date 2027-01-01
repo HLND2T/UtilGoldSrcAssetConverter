@@ -1391,11 +1391,10 @@ static void TestPBRMaterials()
 }
 
 //The converter test file with the miptexes of slots renamed; those of the floor and the grate keep their embedded pixels.
-static std::vector<std::uint8_t> MakeBSPWithTextures(std::initializer_list<std::pair<std::uint32_t, const char*>> names)
+static std::vector<std::uint8_t> MakeBSPWithTextures(std::initializer_list<std::pair<std::uint32_t, const char*>> names, BSPTestLumps lumps = MakeConverterTestLumps())
 {
     constexpr std::size_t s_NameBytes   = 16;
     constexpr std::size_t s_MiptexTable = sizeof(std::int32_t);
-    auto                  lumps         = MakeConverterTestLumps();
     auto&                 lump          = lumps[BSPTextureLump];
 
     for (const auto& [slot, szName] : names)
@@ -5104,6 +5103,8 @@ constexpr char s_LowerFloor2GlassList[] = R"({"textures": ["floor2", "floor2"], 
 constexpr char s_WallGlassList[]        = R"({"textures": ["wall"]})";
 constexpr char s_GrateGlassList[]       = R"({"textures": ["{grate", "floor2"]})";
 
+constexpr char s_LampGlassList[] = R"({"textures": ["+0BUTTONLITE"]})";
+
 //Two lists whose names, joined line by line, read the same: one name holding a line break, and its two halves.
 constexpr char s_JoinedNameGlassList[] = R"({"textures": ["ab\ncd"]})";
 constexpr char s_SplitNameGlassList[]  = R"({"textures": ["ab", "cd"]})";
@@ -5114,6 +5115,23 @@ constexpr std::uint32_t s_GlassTestAmount       = 64;
 
 //The {grate face of the shared model, the first of its faces.
 constexpr std::uint32_t s_SharedModelGrateFace = TestBSPSubmodelFirstFace;
+
+//Glass emits no light, and neither do the frames of its texture, although they are texture lights.
+static void TestGlassLamp()
+{
+    const auto entities = "{\n\"classname\" \"worldspawn\"\n}\n" + MakeGlassEntity(s_TransAddGlassFields);
+    const auto file     = MakeBSPWithTextures({{TestBSPFloor2Slot, "+0BUTTONLITE"}, {TestBSPGrateSlot, "+ABUTTONLITE"}}, MakeConverterTestLumps(entities.c_str()));
+
+    ConversionRun run;
+    const auto    document  = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, s_LampGlassList);
+    const auto&   glass     = Floor2Material(document, ConverterTestSharedModel);
+    const auto&   animation = glass["extras"]["goldsrc"]["animation"];
+    const auto    dark      = json::parse("[[0.0,0.0,0.0]]");
+
+    Require(IsGlassMaterial(glass), "a listed lamp texture is glass");
+    Require(!glass.contains("emissiveTexture"), "a lamp texture on glass emits nothing");
+    Require(animation["frameEmissions"] == dark && animation["alternateFrameEmissions"] == dark, "the frames of glass emit nothing");
+}
 
 //The material of a listed texture of a translucent brush model is smooth thin glass, tinted toward its texture, that
 //shadows no light; the world and the unlisted textures of the model keep their materials, and so does a masked texture,
@@ -5650,6 +5668,7 @@ int main(int argc, char** argv)
     TestWaterNormalMapOverride();
     TestLiquidMaterials();
     TestGlassMaterial();
+    TestGlassLamp();
     TestGlassVolumeMaterial();
     TestGlassCacheKey();
     TestGlassAmounts();
