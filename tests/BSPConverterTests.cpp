@@ -5087,9 +5087,16 @@ static std::string MakeGlassEntity(const std::string& fields)
     return "{\n\"classname\" \"func_breakable\"\n\"model\" \"*1\"\n" + fields + "}\n";
 }
 
+//The mesh of the glass of a glass model: the one of its glass alone when it has other surfaces too.
+static int GlassMesh(const Document& document, std::uint32_t model)
+{
+    const auto mesh = ModelMesh(document, model, "glass");
+    return mesh >= 0 ? mesh : ModelMesh(document, model, "surface");
+}
+
 static const json& Floor2Material(const Document& document, std::uint32_t model)
 {
-    return FaceMaterial(document, ModelMesh(document, model, "surface"), TestBSPFloor2Face);
+    return FaceMaterial(document, GlassMesh(document, model), TestBSPFloor2Face);
 }
 
 static bool IsGlassMaterial(const json& material)
@@ -5180,6 +5187,71 @@ static void TestGlassMaterial()
     const auto&   grate          = FaceMaterial(maskedDocument, ModelMesh(maskedDocument, ConverterTestSharedModel, "surface"), s_SharedModelGrateFace);
     Require(!IsGlassMaterial(grate) && grate["alphaMode"] == "MASK", "a listed masked texture keeps its alpha tested material");
     Require(IsGlassMaterial(Floor2Material(maskedDocument, ConverterTestSharedModel)), "the other listed texture of the same model is glass");
+}
+
+//The glass of a model with other surfaces has a mesh of its own, which every entity showing the model has a node of; the
+//model keeps its faces. Without glass there is no such mesh.
+static void TestMixedGlassMesh()
+{
+    const auto entity = MakeGlassEntity(s_TransAddGlassFields);
+    const auto file   = MakeBSPWithGlassEntities(entity + entity);
+
+    //The records of the faces of meshes by face, but for where their indices start in their primitive.
+    const auto FaceRecords = [](const Document& document, std::initializer_list<int> meshes) {
+        constexpr std::size_t         s_FirstIndexColumn = 1;
+        std::map<std::uint32_t, json> records;
+
+        for (const auto mesh : meshes)
+        {
+            for (auto [face, location] : MeshFaces(document, mesh))
+            {
+                location.record.erase(s_FirstIndexColumn);
+                Require(records.emplace(face, location.record).second, "a face is in one mesh");
+            }
+        }
+
+        return records;
+    };
+
+    ConversionRun run;
+    const auto    document = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, s_Floor2GlassList);
+    const auto    surface  = ModelMesh(document, ConverterTestSharedModel, "surface");
+    const auto    glass    = ModelMesh(document, ConverterTestSharedModel, "glass");
+    Require(surface >= 0 && glass >= 0 && document.gltf["meshes"][glass]["name"] == "Model_1_Glass", "the glass of a mixed model has a mesh of its own");
+
+    for (const auto mesh : {surface, glass})
+    {
+        for (const auto& primitive : document.gltf["meshes"][mesh]["primitives"])
+        {
+            const auto& material = document.gltf["materials"][primitive["material"].get<std::size_t>()];
+            Require(IsGlassMaterial(material) == (mesh == glass), "glass and other surfaces share no mesh");
+            Require(primitive["extras"]["goldsrc"]["geometryKind"] == (mesh == glass ? "glass" : "surface"), "a primitive names the kind of its mesh");
+            Require(material["extras"]["goldsrc"]["surfaceType"] == "regular", "glass stays a regular surface to its material");
+        }
+    }
+
+    BSPConversionOptions opaqueOptions;
+    opaqueOptions.bExportGlass = false;
+    ConversionRun opaqueRun;
+    const auto    opaque = ConvertAndParse(file, opaqueOptions, opaqueRun, BSPLayout::GoldSrc, s_Floor2GlassList);
+    Require(ModelMesh(opaque, ConverterTestSharedModel, "glass") == -1, "a model without glass has no glass mesh");
+    Require(FaceRecords(opaque, {ModelMesh(opaque, ConverterTestSharedModel, "surface")}) == FaceRecords(document, {surface, glass}), "the two meshes have the faces of the model");
+
+    for (const std::uint32_t index : {1u, 2u})
+    {
+        const auto&   entityNode = document.gltf["nodes"][FindEntityNode(document, index)];
+        std::set<int> shown;
+
+        for (const auto& child : entityNode["children"])
+        {
+            const auto& node       = document.gltf["nodes"][child.get<std::size_t>()];
+            const bool  bTransform = node.contains("matrix") || node.contains("translation") || node.contains("rotation") || node.contains("scale");
+            Require(!bTransform, "the mesh nodes stand where their entity does");
+            shown.insert(node["mesh"].get<int>());
+        }
+
+        Require(shown == std::set<int>{surface, glass}, "every entity showing the model shows both its meshes");
+    }
 }
 
 //The closed box of glass of the volume test (AddGlassBox): [0, s_GlassBoxSide]^2 in x and y, and s_GlassBoxThickness high
@@ -5273,8 +5345,10 @@ static void AddGlassBox(BSPTestLumps& lumps)
 //The material of the first face of the glass box.
 static const json& GlassBoxMaterial(const Document& document)
 {
-    const auto& mesh  = ModelMesh(document, ConverterTestUnusedModel, "surface");
-    const auto  faces = MeshFaces(document, mesh);
+    const auto& mesh = ModelMesh(document, ConverterTestUnusedModel, "surface");
+    Require(ModelMesh(document, ConverterTestUnusedModel, "glass") == -1, "a model of glass alone keeps it among its surfaces");
+
+    const auto faces = MeshFaces(document, mesh);
     Require(faces.size() == s_GlassBoxFaces, "the glass box keeps its faces");
 
     return FaceMaterial(document, mesh, faces.begin()->first);
@@ -5530,7 +5604,7 @@ static void TestEmbeddedLightmapNames()
     }
 
     const auto  glass       = ConvertAndParse(file, {}, glassRun, BSPLayout::GoldSrc, s_Floor2GlassList);
-    const auto& glassExtras = TriggerFaceMaterial(glass, "surface")["extras"]["goldsrc"];
+    const auto& glassExtras = TriggerFaceMaterial(glass, "glass")["extras"]["goldsrc"];
     Require(glassExtras.value("glass", false) && glassExtras["originalTextureName"] == "floor2" && glassExtras.value("glassTexture", s_NoTexture) == BaseColorTexture(Floor2Material(glass, 0)),
             "the glass texture list finds the original texture");
 
@@ -5668,6 +5742,7 @@ int main(int argc, char** argv)
     TestWaterNormalMapOverride();
     TestLiquidMaterials();
     TestGlassMaterial();
+    TestMixedGlassMesh();
     TestGlassLamp();
     TestGlassVolumeMaterial();
     TestGlassCacheKey();

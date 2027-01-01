@@ -1,9 +1,13 @@
 # `extras.goldsrc` schema
 
-Version 16 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 17 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 17 adds `meshes.glass` of `models[]`, the glass of a model that has other surfaces too, which was in
+`meshes.surface` before (HLND2T/HLND2T-DiligentGraphics#3022; see "`models[]`"), and the `geometryKind` `"glass"` of its
+primitives.
 
 Version 16 adds to `animation` of the materials the emission of each frame (HLND2T/HLND2T-DiligentGraphics#3030) and,
 for randomly tiling textures, the whole sequence (HLND2T/HLND2T-DiligentGraphics#3029; see "Material extras").
@@ -68,7 +72,7 @@ General rules:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `converterVersion` | integer | `ConverterVersion` of the converter that wrote the file |
 | `assetType` | string | `"BSP"` |
 | `sourceFormat` | string | the layout: `"BSP30"`, `"BSP30_BlueShift"` (entity and plane lumps swapped) or `"BSP30_SvEngine"` (Sven Co-op's extents and water bounds) |
@@ -96,7 +100,7 @@ General rules:
 | `origin` | vector | `dmodel_t.origin`, written by compilers for origin brushes; not applied (entities are placed by their `origin` key, as the engine does) |
 | `firstFace`, `faceCount` | integer | the model's face range |
 | `entities` | integer[] | indices of the entities whose node shows the model; empty for an unreferenced submodel |
-| `meshes` | object | `{"surface": m, "sky": m, "water": m}`, glTF mesh indices or `-1`; meshes of an unreferenced submodel are outside the scene |
+| `meshes` | object | `{"surface": m, "sky": m, "water": m, "glass": m}`, glTF mesh indices or `-1`. `glass` (from version 17) is the glass of a model that has other surfaces too; the glass of a model of glass alone is in `surface`. Meshes of an unreferenced submodel are outside the scene |
 | `degenerateFaces` | integer[] | faces with no area: fewer than 3 edges, or (ConverterVersion 22) collinear corners; omitted when empty |
 | `unexportedFaces` | integer[] | faces that are neither drawn, water nor sky; omitted when empty |
 | `omittedSkyFaces` | integer[] | sky faces left out by `bPreserveSkyGeometry = false`; omitted when empty |
@@ -207,7 +211,7 @@ The worldspawn's node (`BSP_World`) and the node of every brush and point entity
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `entityIndex` | integer | the entity's index in the lump: its stable identity (node names are not) |
 | `renderFlags` | integer | rendering ownership bits; `STATIC_PROP = 0x1` makes this inline entity subtree package-owned, independent of runtime entities; zero or absent keeps runtime ownership |
 | `classname` | string | the `classname` value (last occurrence), `""` when absent |
@@ -251,7 +255,7 @@ not reported. A model whose hull 0 tree cannot be used (a cycle) holds nothing, 
 The node's TRS is the entity transform in GoldSrc coordinates: translation = origin, rotation = the engine's
 `R_GetEntityTransform` rotation (yaw about z, pitch about y, roll about x) for `angleUsage: "rotation"`, and the
 same rotation with a yaw of 0 for `angleUsage: "yawCleared"`. Brush entity
-nodes show their model through child nodes named `Model_<n>_<Geometry|Sky|Water>` that reference the model's shared
+nodes show their model through child nodes named `Model_<n>_<Geometry|Sky|Water|Glass>` that reference the model's shared
 meshes; point entity nodes have no mesh.
 
 ## Node extras: light children
@@ -262,7 +266,7 @@ converted `light_environment` (see `BSPConversion.md`) carry:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `lightStyle` | integer | the entity's `style` as `atoi` reads it, 0 to 255; `0` when absent or out of range |
 | `targetname` | string | the entity's `targetname`, when it has a non-empty one |
 | `angularSize` | number | directional light children only: full sun angular diameter in degrees, finite in `[0, 180]`; default `2`, configurable through `environmentLightAngularSizeDegrees` / `--environment-light-angular-size`. Zero requests the hard-shadow limit |
@@ -282,9 +286,9 @@ Assets converted before schema 4 have no value; consumers retain their previous 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `9` |
+| `schemaVersion` | integer | the version of this schema |
 | `bspModelIndex` | integer | the model the primitive belongs to |
-| `geometryKind` | string | `"surface"`, `"sky"` or `"water"` |
+| `geometryKind` | string | `"surface"`, `"sky"`, `"water"` or `"glass"`, the key of the primitive's mesh in `meshes` |
 | `faceCount` | integer | number of faces in the primitive |
 | `waterVolume` | integer | the `id` of the water volume whose surface or shell the primitive holds; absent otherwise |
 | `waterVolumeShell` | boolean | `true` for a water volume's shell, which has no faces; absent otherwise |
@@ -308,7 +312,7 @@ Face record columns:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | integer | `15` |
+| `schemaVersion` | integer | the version of this schema |
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
