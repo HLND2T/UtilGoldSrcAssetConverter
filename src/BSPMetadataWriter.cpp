@@ -1,5 +1,6 @@
 #include "BSPConverterInternal.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cerrno>
 #include <cctype>
@@ -370,6 +371,108 @@ const char* GetLiquidType(const std::string& name)
     return "water";
 }
 
+//The names of the lists of extras.goldsrc.animation for one run of frames.
+struct BSPFrameListNames
+{
+    const char* szSlots{};
+    const char* szTextures{};
+    const char* szEmissions{};
+};
+
+constexpr BSPFrameListNames s_FrameLists          = {"frames", "frameTextures", "frameEmissions"};
+constexpr BSPFrameListNames s_AlternateFrameLists = {"alternateFrames", "alternateFrameTextures", "alternateFrameEmissions"};
+constexpr BSPFrameListNames s_SequenceFrameLists  = {"sequenceFrames", "sequenceFrameTextures", "sequenceFrameEmissions"};
+
+//Writes the frames of animation, a run of BSPWorld::textureFrames, in order to the lists names of output: their miptex
+//indices, glTF textures and emissions.
+static void AddFrameLists(const BSPConversionSource& source, const GoldSrcRender::BSPTextureAnimation& animation, const BSPFrameListNames& names, CBSPTextureConverter& textures, nlohmann::json& output)
+{
+    auto slots         = nlohmann::json::array();
+    auto frameTextures = nlohmann::json::array();
+    auto emissions     = nlohmann::json::array();
+
+    for (auto frame = animation.firstFrame; frame < animation.firstFrame + animation.frameCount; ++frame)
+    {
+        const auto binding = source.world.textureFrames[frame].binding;
+        const auto slot    = binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[binding];
+
+        slots.push_back(MakeIndex(slot, NoMiptexIndex));
+        frameTextures.push_back(slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot));
+        emissions.push_back(GetMiptexEmission(source, slot));
+    }
+
+    output[names.szSlots]     = std::move(slots);
+    output[names.szTextures]  = std::move(frameTextures);
+    output[names.szEmissions] = std::move(emissions);
+}
+
+//extras.goldsrc.animation of the material of key, whose faces have animated textures (BSPWorldTextureGroup::animation).
+static nlohmann::json MakeAnimationExtras(const BSPConversionSource& source, const BSPMaterialKey& key, bool bRandomTiling, CBSPTextureConverter& textures)
+{
+    nlohmann::json animation;
+    animation["framesPerSecond"] = GoldSrcRender::BSPTextureAnimationRate;
+    animation["randomTiling"]    = bRandomTiling;
+
+    AddFrameLists(source, {key.animationFirst, key.animationCount}, s_FrameLists, textures, animation);
+    AddFrameLists(source, {key.alternateFirst, key.alternateCount}, s_AlternateFrameLists, textures, animation);
+
+    //frames holds the whole sequence of the other textures.
+    if (bRandomTiling)
+    {
+        AddFrameLists(source, key.sequence, s_SequenceFrameLists, textures, animation);
+        animation["sequenceFrame"] = key.sequenceFrame;
+    }
+
+    return animation;
+}
+
+//Adds the frames that emit light of the lists names of animation, an extras.goldsrc.animation, to frames, unless a frame
+//with their texture is there.
+static void AddEmissiveFrames(const tinygltf::Value& animation, const BSPFrameListNames& names, std::vector<BSPEmissiveFrame>& frames)
+{
+    if (!animation.Has(names.szTextures) || !animation.Has(names.szEmissions))
+        return;
+
+    const auto& frameTextures = animation.Get(names.szTextures);
+    const auto& emissions     = animation.Get(names.szEmissions);
+
+    for (std::size_t i = 0; i < frameTextures.ArrayLen(); ++i)
+    {
+        BSPEmissiveFrame frame;
+        frame.texture = frameTextures.Get(i).GetNumberAsInt();
+
+        for (std::size_t channel = 0; channel < frame.emission.size(); ++channel)
+            frame.emission[channel] = emissions.Get(i).Get(channel).GetNumberAsDouble();
+
+        const bool bEmissive = frame.texture >= 0 && *std::max_element(frame.emission.begin(), frame.emission.end()) > 0;
+        const bool bKnown    = std::any_of(frames.begin(), frames.end(), [&frame](const auto& known) { return known.texture == frame.texture; });
+
+        if (bEmissive && !bKnown)
+            frames.push_back(frame);
+    }
+}
+
+std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& material, bool bWorld)
+{
+    std::vector<BSPEmissiveFrame> frames;
+
+    //Glass and liquids do not show their texture as their base color, nor its frames.
+    if (material.pbrMetallicRoughness.baseColorTexture.index < 0 || !material.extras.Has("goldsrc") || !material.extras.Get("goldsrc").Has("animation"))
+        return frames;
+
+    const auto& animation = material.extras.Get("goldsrc").Get("animation");
+
+    AddEmissiveFrames(animation, s_FrameLists, frames);
+
+    if (!bWorld)
+    {
+        AddEmissiveFrames(animation, s_AlternateFrameLists, frames);
+        AddEmissiveFrames(animation, s_SequenceFrameLists, frames);
+    }
+
+    return frames;
+}
+
 nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMaterialKey& key, CBSPTextureConverter& textures)
 {
     const auto& miptexes = source.reader.GetMiptexes();
@@ -450,32 +553,8 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
     if (displayedSlot != key.miptex)
         extras["displayedMiptexIndex"] = MakeIndex(displayedSlot, NoMiptexIndex);
 
-    //Animation sequences (BSPWorldTextureGroup::animation): the frames in order, as miptex indices and glTF textures.
     if (key.animationCount)
-    {
-        auto makeFrames = [&](std::uint32_t first, std::uint32_t count, nlohmann::json& slots, nlohmann::json& frameTextures) {
-            slots         = nlohmann::json::array();
-            frameTextures = nlohmann::json::array();
-
-            for (auto frame = first; frame < first + count; ++frame)
-            {
-                const auto binding = source.world.textureFrames[frame].binding;
-                const auto slot    = binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[binding];
-
-                slots.push_back(MakeIndex(slot, NoMiptexIndex));
-                frameTextures.push_back(slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot));
-            }
-        };
-
-        nlohmann::json animation;
-        animation["framesPerSecond"] = GoldSrcRender::BSPTextureAnimationRate;
-        animation["randomTiling"]    = pMiptex && pMiptex->name[0] == s_RandomTilingPrefix;
-
-        makeFrames(key.animationFirst, key.animationCount, animation["frames"], animation["frameTextures"]);
-        makeFrames(key.alternateFirst, key.alternateCount, animation["alternateFrames"], animation["alternateFrameTextures"]);
-
-        extras["animation"] = std::move(animation);
-    }
+        extras["animation"] = MakeAnimationExtras(source, key, pMiptex && pMiptex->name[0] == s_RandomTilingPrefix, textures);
 
     if (key.detailBinding != MissingBinding)
     {

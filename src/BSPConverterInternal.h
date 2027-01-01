@@ -107,6 +107,11 @@ struct BSPMaterialKey
     //for other faces.
     std::optional<float> waterPlaneDistance;
 
+    //The whole sequence of miptex and its frame in it (BSPTextureFixedFrames). miptex decides both, so they tell no
+    //materials apart.
+    GoldSrcRender::BSPTextureAnimation sequence;
+    std::uint32_t                      sequenceFrame{};
+
     bool operator<(const BSPMaterialKey& other) const
     {
         return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, surfaceMaterial, waterPlaneDistance) <
@@ -466,6 +471,7 @@ public:
     //a slot without image or not resolved yet.
     const std::array<double, 3>* GetMiptexLinearAverage(std::uint32_t slot) const;
 
+    //Drops the decoded images but those a material of model or a frame of it (GetEmissiveFrames) emits light by.
     void RetainEmissiveImages(const tinygltf::Model& model);
 
     const BSPDecodedImage* GetDecodedImage(int texture) const
@@ -516,6 +522,21 @@ nlohmann::json MakeEntityExtras(const BSPConversionSource& source, std::uint32_t
 nlohmann::json MakeLightExtras(const BSPConversionSource& source, std::uint32_t entity, CConversionDiagnostics& diagnostics);
 nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint32_t model, BSPGeometryKind kind, const BSPPrimitive& primitive);
 nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMaterialKey& key, CBSPTextureConverter& textures);
+
+//The linear emission of a miptex slot that is a texture light: its emissiveFactor times its emissiveStrength
+//(AddTextureLight). Black for another.
+std::array<double, 3> GetMiptexEmission(const BSPConversionSource& source, std::uint32_t slot);
+
+//A frame of an animated material that emits light: its glTF texture and its emission (GetMiptexEmission).
+struct BSPEmissiveFrame
+{
+    int                   texture{-1};
+    std::array<double, 3> emission{};
+};
+
+//The frames of material that emit light, each texture once, from its extras.goldsrc.animation; those faces of the world
+//show, which has no entity to change its state, or those of any state.
+std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& material, bool bWorld);
 
 //Liquid of a water texture by the compilers' naming convention (see BSPMetadataWriter.cpp): "lava" for lava,
 //"slime" for slime, "water" for other turbulent textures.

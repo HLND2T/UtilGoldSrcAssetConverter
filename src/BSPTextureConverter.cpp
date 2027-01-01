@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 namespace GoldSrcAssetConverter
@@ -384,12 +385,18 @@ int CBSPTextureConverter::GetMiptexTexture(std::uint32_t slot)
 
 void CBSPTextureConverter::RetainEmissiveImages(const tinygltf::Model& model)
 {
+    std::set<int> used;
+    for (const auto& material : model.materials)
+    {
+        used.insert(material.emissiveTexture.index);
+
+        for (const auto& frame : GetEmissiveFrames(material, false))
+            used.insert(frame.texture);
+    }
+
     for (auto it = m_DecodedImages.begin(); it != m_DecodedImages.end();)
     {
-        const auto used = std::any_of(model.materials.begin(), model.materials.end(), [&](const auto& material) {
-            return material.emissiveTexture.index == it->first;
-        });
-        if (used)
+        if (used.count(it->first))
             ++it;
         else
             it = m_DecodedImages.erase(it);

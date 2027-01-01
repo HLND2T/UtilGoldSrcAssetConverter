@@ -1390,16 +1390,27 @@ static void TestPBRMaterials()
             "a map with water but no sky or texture lights needs only the specular, water dielectric and punctual light extensions");
 }
 
-static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
+//The converter test file with the miptexes of slots renamed; those of the floor and the grate keep their embedded pixels.
+static std::vector<std::uint8_t> MakeBSPWithTextures(std::initializer_list<std::pair<std::uint32_t, const char*>> names)
 {
     constexpr std::size_t s_NameBytes   = 16;
     constexpr std::size_t s_MiptexTable = sizeof(std::int32_t);
     auto                  lumps         = MakeConverterTestLumps();
     auto&                 lump          = lumps[BSPTextureLump];
-    const auto            record        = ReadUInt32(lump, s_MiptexTable + TestBSPFloorSlot * sizeof(std::int32_t));
-    std::fill(lump.begin() + record, lump.begin() + record + s_NameBytes, std::uint8_t{0});
-    std::copy(szName, szName + std::strlen(szName), lump.begin() + record);
+
+    for (const auto& [slot, szName] : names)
+    {
+        const auto record = ReadUInt32(lump, s_MiptexTable + slot * sizeof(std::int32_t));
+        std::fill(lump.begin() + record, lump.begin() + record + s_NameBytes, std::uint8_t{0});
+        std::copy(szName, szName + std::strlen(szName), lump.begin() + record);
+    }
+
     return AssembleTestBSP(lumps);
+}
+
+static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
+{
+    return MakeBSPWithTextures({{TestBSPFloorSlot, szName}});
 }
 
 //SDK hl_lights.rad entries match the stored miptex name, ignoring case and preserving '~'.
@@ -1512,6 +1523,95 @@ static void TestAreaLightExport()
         Require(invalid.result.error == ConversionError::InvalidRequest && invalid.result.data.empty(), "invalid area budgets fail before publishing");
     }
     Require(AreaSidecar(Convert(MakeConverterTestBSP(), {}).result)["lights"].empty(), "ordinary and unresolved textures do not emit");
+}
+
+//extras.goldsrc.animation of the material of the faces with miptex slot.
+static const json& AnimationExtras(const Document& document, std::uint32_t slot)
+{
+    for (const auto& material : document.gltf["materials"])
+    {
+        const auto& extras = material["extras"]["goldsrc"];
+        if (extras["miptexIndex"] == slot && extras.contains("animation"))
+            return extras["animation"];
+    }
+
+    Require(false, "the miptex has an animated material");
+    return document.gltf;
+}
+
+//The frames of animated textures emit light by their own names (HLND2T/HLND2T-DiligentGraphics#3030): the area lights of
+//those not shown at first are in a list of their own, without those the world never shows.
+static void TestAnimatedTextureLights()
+{
+    constexpr std::size_t s_FrameTexture = 0;
+
+    {
+        ConversionRun run;
+        const auto    document  = ConvertAndParse(MakeBSPWithTextures({{TestBSPFloorSlot, "+0~LIGHT2A"}, {TestBSPGrateSlot, "+A~LIGHT2A"}}), {}, run);
+        const auto&   animation = AnimationExtras(document, TestBSPFloorSlot);
+        const auto&   material  = FaceMaterial(document, ModelMesh(document, 0, "surface"), 0);
+        const double  strength  = material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"];
+
+        for (std::size_t channel = 0; channel < material["emissiveFactor"].size(); ++channel)
+        {
+            const double expected = material["emissiveFactor"][channel].get<double>() * strength;
+            Require(std::fabs(expected - animation["frameEmissions"][0][channel].get<double>()) < s_UnitTolerance, "the frame shown at first has the emission of the material");
+        }
+
+        Require(animation["alternateFrameEmissions"] == json::parse("[[0.0,0.0,0.0]]"), "the dark frame of a lamp emits nothing");
+
+        const auto area = AreaSidecar(run.result);
+        Require(!area["lights"].empty(), "a lamp that starts lit has area lights");
+        for (const auto* szList : {"lights", "frameLights"})
+        {
+            for (const auto& light : area[szList])
+                Require(light["frameTexture"] == animation["frameTextures"][s_FrameTexture], "the lights of a lamp tell the frame that emits them, and a dark frame has none");
+        }
+    }
+
+    {
+        ConversionRun run;
+        const auto    document  = ConvertAndParse(MakeBSPWithTextures({{TestBSPFloorSlot, "+A~LIGHT2A"}, {TestBSPGrateSlot, "+0~LIGHT2A"}}), {}, run);
+        const auto&   animation = AnimationExtras(document, TestBSPFloorSlot);
+        const auto    area      = AreaSidecar(run.result);
+        bool          bFloor{};
+
+        Require(!area["frameLights"].empty() && area["frameStatistics"]["rectangleCount"] == area["frameLights"].size(), "a lamp that starts dark has the lights of its lit frame");
+        for (const auto& light : area["frameLights"])
+        {
+            Require(light["modelIndex"] != 0, "the world has no lights of frames only entities show");
+            Require(light["radianceRGB"][0].get<double>() > 0, "the lights of a frame have its emission");
+            bFloor |= light["frameTexture"] == animation["alternateFrameTextures"][s_FrameTexture];
+        }
+        Require(bFloor, "the lights of a frame name its texture");
+    }
+
+    const auto still = AreaSidecar(Convert(MakeBSPWithFloorTexture("~LIGHT3A"), {}).result);
+    Require(!still["lights"].empty() && !still["lights"][0].contains("frameTexture") && still["frameLights"].empty(), "the lights of a texture that is not animated have no frame");
+}
+
+//Randomly tiling textures keep the frame their faces pick and list their whole sequence besides (#3029), whose textures
+//are exported.
+static void TestRandomTilingSequence()
+{
+    ConversionRun run;
+    const auto    document = ConvertAndParse(MakeBSPWithTextures({{TestBSPFloorSlot, "-0lab"}, {TestBSPGrateSlot, "-1lab"}}), {}, run);
+
+    const std::pair<std::uint32_t, std::uint32_t> slots[] = {{TestBSPFloorSlot, 0}, {TestBSPGrateSlot, 1}};
+    for (const auto& [slot, frame] : slots)
+    {
+        const auto& animation = AnimationExtras(document, slot);
+        Require(animation["randomTiling"] == true && animation["frames"].size() == 1, "the faces show the one frame they pick");
+        Require(animation["sequenceFrames"] == json::array({TestBSPFloorSlot, TestBSPGrateSlot}) && animation["sequenceFrame"] == frame, "the whole sequence and the texture's own frame");
+        Require(animation["sequenceFrameEmissions"].size() == animation["sequenceFrames"].size(), "every frame has an emission");
+
+        for (const auto& texture : animation["sequenceFrameTextures"])
+            Require(texture.get<int>() >= 0 && texture < document.gltf["textures"].size(), "the textures of the sequence are exported");
+    }
+
+    ConversionRun timedRun;
+    const auto    timed = ConvertAndParse(MakeBSPWithTextures({{TestBSPFloorSlot, "+0lab"}, {TestBSPGrateSlot, "+1lab"}}), {}, timedRun);
+    Require(!AnimationExtras(timed, TestBSPFloorSlot).contains("sequenceFrames"), "the frames of other textures are the whole sequence");
 }
 
 static void TestAreaLightFitting()
@@ -5532,6 +5632,8 @@ int main(int argc, char** argv)
     TestTextureLights();
     TestEmissiveScale();
     TestAreaLightExport();
+    TestAnimatedTextureLights();
+    TestRandomTilingSequence();
     TestAreaLightFitting();
     TestSpecialSurfaces();
     TestWaterOptions();

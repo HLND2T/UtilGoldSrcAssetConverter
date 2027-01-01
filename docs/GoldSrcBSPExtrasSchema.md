@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 15 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 16 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 16 adds to `animation` of the materials the emission of each frame (HLND2T/HLND2T-DiligentGraphics#3030) and,
+for randomly tiling textures, the whole sequence (HLND2T/HLND2T-DiligentGraphics#3029; see "Material extras").
 
 Version 15 adds the surfaces a list of the request makes mirrors or water (HLND2T/HLND2T-DiligentGraphics#2797):
 `mirror` of their materials, and water materials whose `turbulent` is `false` (see "Material extras").
@@ -343,9 +346,15 @@ in `sky.faceOrder`) and `missingTexture` (the face has no image and is black); n
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `framesPerSecond` | number | the engine's texture animation rate |
-| `randomTiling` | boolean | `-` prefix: each surface starts at a random frame |
-| `frames`, `frameTextures` | integer[] | the `+0`…`+9` sequence as miptex slots and glTF textures (`-1` unresolved) |
-| `alternateFrames`, `alternateFrameTextures` | integer[] | the `+a`…`+j` sequence an entity's `frame` toggles to |
+| `randomTiling` | boolean | `-` prefix: each surface shows one frame of the sequence, picked by its place, which does not change with time |
+| `frames`, `frameTextures` | integer[] | the sequence of the texture as miptex slots and glTF textures (`-1` unresolved); with `randomTiling` only the frame the faces pick |
+| `alternateFrames`, `alternateFrameTextures` | integer[] | the other sequence, `+a`…`+j` for `+0`…`+9`, an entity's `frame` toggles to; the same as `frames` without one |
+| `sequenceFrames`, `sequenceFrameTextures` | integer[] | with `randomTiling` only: the whole sequence of the texture, through which Sven Co-op's `EF_FRAMEANIMTEXTURES` steps |
+| `sequenceFrame` | integer | with `randomTiling` only: the index in `sequenceFrames` of the texture itself, `miptexIndex`, from which the steps count |
+| `frameEmissions`, `alternateFrameEmissions`, `sequenceFrameEmissions` | number[3][] | for each frame of the lists above, the linear RGB emission the material has while it shows the frame: `emissiveFactor` times `emissiveStrength`, multiplied by the frame's texture; zeros for a frame that is no texture light |
+
+The material's own `emissiveFactor` and `emissiveTexture` are those of the frame shown at time 0. A lamp whose `+a` frame
+is dark emits no light while an entity shows that frame.
 
 ## Reading the asset at runtime
 

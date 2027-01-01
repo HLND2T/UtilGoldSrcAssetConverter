@@ -485,12 +485,36 @@ nlohmann::json FitBSPAreaLightPrimitive(const BSPPrimitive& primitive, const tin
     return lights;
 }
 
+//The area lights of the surface mesh of a model, in its space: those of the emission its materials have, and those of the
+//other frames of their animated textures, each of which lights only while its surface shows the frame.
+struct AreaMeshLights
+{
+    std::uint32_t  model{};
+    nlohmann::json lights      = nlohmann::json::array();
+    nlohmann::json frameLights = nlohmann::json::array();
+};
+
+//material showing frame, of its animated textures, as it shows its own texture.
+static tinygltf::Material MakeFrameMaterial(const tinygltf::Material& material, const BSPEmissiveFrame& frame)
+{
+    auto shown                  = material;
+    shown.emissiveTexture.index = frame.texture;
+    shown.emissiveFactor.assign(frame.emission.begin(), frame.emission.end());
+    SetEmissiveStrength(shown, 1);
+    return shown;
+}
+
+static nlohmann::json MakeAreaStatistics()
+{
+    return {{"emissiveFaceCount", 0}, {"groupCount", 0}, {"rectangleCount", 0}, {"limitedGroups", nlohmann::json::array()}};
+}
+
 ConversionError BuildBSPAreaLights(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, const CBSPTextureConverter& textures, const tinygltf::Model& gltf, nlohmann::json& output, std::string& error)
 {
     const auto& options = source.pRequest->options;
-    output              = {{"schemaVersion", 1}, {"coordinateSystem", "GLTF_Y_UP"}, {"unitScale", options.scaleFactor}, {"enabled", options.bExportAreaLights}, {"lights", nlohmann::json::array()}, {"statistics", {{"emissiveFaceCount", 0}, {"groupCount", 0}, {"rectangleCount", 0}, {"limitedGroups", nlohmann::json::array()}}}};
+    output              = {{"schemaVersion", 1}, {"coordinateSystem", "GLTF_Y_UP"}, {"unitScale", options.scaleFactor}, {"enabled", options.bExportAreaLights}, {"lights", nlohmann::json::array()}, {"frameLights", nlohmann::json::array()}, {"statistics", MakeAreaStatistics()}, {"frameStatistics", MakeAreaStatistics()}};
     if (!options.bExportAreaLights) return ConversionError::None;
-    std::map<int, std::pair<std::uint32_t, nlohmann::json>> meshLights;
+    std::map<int, AreaMeshLights> meshLights;
     //Only extract meshes actually referenced by the exported scene.
     std::vector<AreaMatrix> matrices(gltf.nodes.size());
     std::vector<bool>       visited(gltf.nodes.size());
@@ -508,20 +532,31 @@ ConversionError BuildBSPAreaLights(const BSPConversionSource& source, const std:
         for (std::size_t i = 0; i < gltf.nodes.size(); ++i)
             if (visited[i] && gltf.nodes[i].mesh == mesh) bUsed = true;
         if (!bUsed) continue;
-        auto local = nlohmann::json::array();
+        AreaMeshLights local;
+        local.model = model.model;
         for (const auto& primitive : model.primitives[static_cast<std::size_t>(BSPGeometryKind::Surface)])
         {
             const auto& material = gltf.materials[primitive.material];
-            if (material.emissiveTexture.index < 0 || material.emissiveFactor.size() != 3 || !material.extensions.count("KHR_materials_emissive_strength")) continue;
-            const auto* pImage = textures.GetDecodedImage(material.emissiveTexture.index);
-            if (!pImage) continue;
-            auto name = material.name;
+            auto        name     = material.name;
             std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (name.find("aaatrigger") != std::string::npos) continue;
-            auto extracted = FitBSPAreaLightPrimitive(primitive, material, *pImage, options.maxAreaLightsPerGroup, output["statistics"], model.model);
-            for (auto& light : extracted) local.push_back(std::move(light));
+            const auto frames = GetEmissiveFrames(material, model.model == 0);
+            const auto fit    = [&](const tinygltf::Material& shown, nlohmann::json& lights, nlohmann::json& statistics) {
+                const auto* pImage = textures.GetDecodedImage(shown.emissiveTexture.index);
+                if (!pImage) return;
+                auto extracted = FitBSPAreaLightPrimitive(primitive, shown, *pImage, options.maxAreaLightsPerGroup, statistics, model.model);
+                for (auto& light : extracted)
+                {
+                    if (!frames.empty()) light["frameTexture"] = shown.emissiveTexture.index;
+                    lights.push_back(std::move(light));
+                }
+            };
+            if (material.emissiveTexture.index >= 0 && material.emissiveFactor.size() == 3 && material.extensions.count("KHR_materials_emissive_strength"))
+                fit(material, local.lights, output["statistics"]);
+            for (const auto& frame : frames)
+                if (frame.texture != material.emissiveTexture.index) fit(MakeFrameMaterial(material, frame), local.frameLights, output["frameStatistics"]);
         }
-        meshLights.emplace(mesh, std::make_pair(model.model, std::move(local)));
+        meshLights.emplace(mesh, std::move(local));
     }
     for (std::size_t i = 0; i < gltf.nodes.size(); ++i)
     {
@@ -536,9 +571,8 @@ ConversionError BuildBSPAreaLights(const BSPConversionSource& source, const std:
                 const auto& extras = parent.extras.Get("goldsrc");
                 if (extras.Has("entityIndex")) entity = extras.Get("entityIndex").GetNumberAsInt();
             }
-        for (const auto& local : found->second.second)
-        {
-            if (output["lights"].size() >= s_MaxLights)
+        const auto place = [&](const nlohmann::json& local, const char* szList, const char* szIdPrefix) {
+            if (output["lights"].size() + output["frameLights"].size() >= s_MaxLights)
             {
                 error = "area light count exceeds 100000";
                 return ConversionError::LimitExceeded;
@@ -557,8 +591,8 @@ ConversionError BuildBSPAreaLights(const BSPConversionSource& source, const std:
             light.erase("axisX");
             light.erase("axisY");
             light["entityIndex"] = entity;
-            light["modelIndex"]  = found->second.first;
-            light["id"]          = "node" + std::to_string(i) + "-group" + std::to_string(light["group"].get<std::size_t>()) + "-rect" + std::to_string(output["lights"].size());
+            light["modelIndex"]  = found->second.model;
+            light["id"]          = szIdPrefix + std::to_string(i) + "-group" + std::to_string(light["group"].get<std::size_t>()) + "-rect" + std::to_string(output[szList].size());
             for (const auto* field : {"position", "quaternion", "radianceRGB"})
                 for (const auto& value : light[field])
                     if (!std::isfinite(value.get<double>()) || std::abs(value.get<double>()) > std::numeric_limits<float>::max())
@@ -572,10 +606,22 @@ ConversionError BuildBSPAreaLights(const BSPConversionSource& source, const std:
                     error = "invalid area light dimensions";
                     return ConversionError::InvalidRequest;
                 }
-            output["lights"].push_back(std::move(light));
+            output[szList].push_back(std::move(light));
+            return ConversionError::None;
+        };
+        for (const auto& local : found->second.lights)
+        {
+            const auto placeError = place(local, "lights", "node");
+            if (placeError != ConversionError::None) return placeError;
+        }
+        for (const auto& local : found->second.frameLights)
+        {
+            const auto placeError = place(local, "frameLights", "frame-node");
+            if (placeError != ConversionError::None) return placeError;
         }
     }
-    output["statistics"]["rectangleCount"] = output["lights"].size();
+    output["statistics"]["rectangleCount"]      = output["lights"].size();
+    output["frameStatistics"]["rectangleCount"] = output["frameLights"].size();
     return ConversionError::None;
 }
 } // namespace GoldSrcAssetConverter

@@ -242,7 +242,9 @@ ConverterVersion 46 exports no point or spot light for entities that only instru
 point lights"). ConverterVersion 47 gives ordinary surfaces no specular reflection (see "Materials and textures").
 ConverterVersion 48 and extras schema 15 (`UtilGoldSrcAssetConverterAPI_023`) make mirrors and water of the faces a list
 of the request names, with `BSPConversionRequestView::szSurfaceMaterials` (see "Surface materials"), and find the glass
-textures of faces whose light is embedded in their texture.
+textures of faces whose light is embedded in their texture. ConverterVersion 49 and extras schema 16 write the emission
+of every frame of animated textures, the area lights of the frames not shown at first (see "Adjacent LTC area light
+descriptors") and the whole sequence of randomly tiling textures.
 
 ### Water of brush entities
 
@@ -645,9 +647,17 @@ Descriptor schema v1:
 - Header: `schemaVersion`, `converterVersion`, `modelFile`, exact model-byte `modelSha256`, `cacheKey`,
   `coordinateSystem: "GLTF_Y_UP"`, original `unitScale`, and `enabled`.
 - `lights`: stable `id`, world `position`, XYZW `quaternion`, `width`, `height`, linear HDR `radianceRGB`,
-  and provenance `entityIndex`, `modelIndex`, `materialIndex`, `faceIndices`, `group`.
+  and provenance `entityIndex`, `modelIndex`, `materialIndex`, `faceIndices`, `group`. These are the lights at time 0 with
+  every entity in its default texture state.
+- `frameTexture` (since ConverterVersion 49): only on rectangles of a material whose animated textures emit light, the
+  glTF texture of the frame that emits it. The rectangle lights while its surface shows that frame.
+- `frameLights` (since ConverterVersion 49): rectangles like those of `lights`, all with `frameTexture`, of the frames that
+  are not shown at first, such as the lit `+a` frame of a lamp that starts dark. A reader that does not animate textures
+  ignores the list. World faces have none of alternate frames, which only entities show. `group` counts apart from
+  that of `lights`, and the limit of 100,000 rectangles covers both lists.
 - `statistics`: unique model-space `emissiveFaceCount`, `groupCount`, instantiated `rectangleCount`,
-  and `limitedGroups` entries containing group/model IDs and achieved `relativeError`.
+  and `limitedGroups` entries containing group/model IDs and achieved `relativeError`. `frameStatistics` has the same of
+  `frameLights`, its faces counted once for each frame.
 
 Positions and dimensions include the root rotation/scale and entity transform exactly once. Local −Z emits light;
 local X/Y span the rectangle. Geometry scaling does not change surface radiance. This descriptor contains no LTC
