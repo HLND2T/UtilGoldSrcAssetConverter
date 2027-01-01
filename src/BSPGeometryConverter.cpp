@@ -236,6 +236,8 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 key.animationCount  = group.animation.frameCount;
                 key.alternateFirst  = group.alternateAnimation.firstFrame;
                 key.alternateCount  = group.alternateAnimation.frameCount;
+                key.sequence        = group.fixedFrames.sequence;
+                key.sequenceFrame   = group.fixedFrames.sequenceFrame;
                 key.surfaceMaterial = surfaceMaterial;
             }
 

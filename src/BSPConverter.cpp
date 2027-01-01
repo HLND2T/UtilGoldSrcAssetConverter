@@ -775,6 +775,7 @@ static const BSPTextureLightDefinition* FindTextureLight(const std::string& rawN
 //emission is texture * (RGB / 255) * (intensity / 255) * textureLightScale (see GetTextureLightScale). This is not an
 //HLRAD unit match. Use glTF HDR emission on a PBR surface so path tracers can light nearby geometry; never mark
 //emitters as unlit.
+//GetMiptexEmission gives the same emission for the frames of an animated material.
 static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& miptex, double textureLightScale)
 {
     const auto* pLight = textureLightScale != 0 ? FindTextureLight(miptex.rawName) : nullptr;
@@ -790,6 +791,22 @@ static void AddTextureLight(tinygltf::Material& material, const BSPRawMiptex& mi
 
         SetEmissiveStrength(material, pLight->intensity / s_RADNormalization * textureLightScale);
     }
+}
+
+std::array<double, 3> GetMiptexEmission(const BSPConversionSource& source, std::uint32_t slot)
+{
+    const auto&           miptexes = source.reader.GetMiptexes();
+    const double          scale    = GetTextureLightScale(source.pRequest->options);
+    const auto*           pLight   = scale != 0 && slot < miptexes.size() && miptexes[slot].bPresent ? FindTextureLight(miptexes[slot].rawName) : nullptr;
+    std::array<double, 3> emission{};
+
+    if (pLight)
+    {
+        for (std::size_t channel = 0; channel < emission.size(); ++channel)
+            emission[channel] = pLight->color[channel] / s_RADNormalization * (pLight->intensity / s_RADNormalization * scale);
+    }
+
+    return emission;
 }
 
 //A material name no earlier material has: name, or name with the first free suffix _2, _3 and so on. A shadow proxy
@@ -1201,8 +1218,9 @@ static void AddMeshes(const BSPConversionSource& source, std::vector<BSPModelGeo
                 mesh.primitives.push_back(std::move(gltfPrimitive));
 
                 //Emitter extraction needs the corrected geometry after scene transforms have been built.
-                if (!source.pRequest->options.bExportAreaLights || kind != BSPGeometryKind::Surface ||
-                    gltf.materials[primitive.material].emissiveTexture.index < 0)
+                const auto& material  = gltf.materials[primitive.material];
+                const bool  bEmissive = material.emissiveTexture.index >= 0 || !GetEmissiveFrames(material, geometry.model == 0).empty();
+                if (!source.pRequest->options.bExportAreaLights || kind != BSPGeometryKind::Surface || !bEmissive)
                     primitive = {};
             }
 
