@@ -61,15 +61,30 @@ static std::map<std::uint32_t, std::int32_t> FindModelLiquids(const BSPConversio
     return liquids;
 }
 
-//The liquid the world has on either side of the middle of face: lava before slime, and none (BSPContentsNotLiquid) for
-//any other. The compile tools mirror most liquid faces, so the liquid lies before one and behind the other.
-static std::int32_t FindWorldLiquid(const CBSPFileReader& reader, const BSPPointHull& hull, const BSPRawFace& face)
+//The liquids a face touches that its contents may make it.
+struct BSPTouchedLiquids
+{
+    bool bSlime{};
+    bool bLava{};
+
+    void Add(std::int32_t contents)
+    {
+        bSlime |= contents == BSPContentsSlime;
+        bLava |= contents == BSPContentsLava;
+    }
+};
+
+//The liquids the world has on either side of the middle of face. The compile tools mirror most liquid faces, so the
+//liquid lies before one and behind the other.
+static BSPTouchedLiquids FindWorldLiquids(const CBSPFileReader& reader, const BSPPointHull& hull, const BSPRawFace& face)
 {
     std::vector<Vector3> polygon;
     reader.ReadFacePolygon(face, polygon);
 
+    BSPTouchedLiquids liquids;
+
     if (polygon.empty())
-        return BSPContentsNotLiquid;
+        return liquids;
 
     Vector3d center;
 
@@ -81,27 +96,19 @@ static std::int32_t FindWorldLiquid(const CBSPFileReader& reader, const BSPPoint
     const auto normal = reader.ReadFaceNormal(face);
     const auto offset = MakeUnitVector({normal.x, normal.y, normal.z}) * s_FaceSideDistance;
 
-    auto liquid = BSPContentsNotLiquid;
-
     for (const auto& point : {center + offset, center - offset})
     {
         std::int32_t contents = 0;
 
-        if (!GetPointHullContents(hull, BSPWorldModel, point, contents))
-            continue;
-
-        if (contents == BSPContentsLava)
-            return BSPContentsLava;
-
-        if (contents == BSPContentsSlime)
-            liquid = BSPContentsSlime;
+        if (GetPointHullContents(hull, BSPWorldModel, point, contents))
+            liquids.Add(contents);
     }
 
-    return liquid;
+    return liquids;
 }
 
-//What a miptex whose name tells no liquid is on slime and on lava contents: the latter takes its color, which is read
-//once, as many faces share a miptex.
+//What a miptex whose name tells no liquid is by the contents it touches: lava, where it has the color of lava, before
+//slime. The color is read once, as many faces share a miptex.
 class CMiptexLiquids
 {
 public:
@@ -110,17 +117,17 @@ public:
     {
     }
 
-    BSPContentsLiquid Find(std::uint32_t slot, std::int32_t contents)
+    BSPContentsLiquid Find(std::uint32_t slot, const BSPTouchedLiquids& touched)
     {
         const auto& miptexes = m_Source.reader.GetMiptexes();
 
         if (slot >= miptexes.size() || !miptexes[slot].bPresent || !IsWaterLiquid(GetLiquidType(miptexes[slot].name)))
             return BSPContentsLiquid::None;
 
-        if (contents == BSPContentsSlime)
-            return BSPContentsLiquid::Slime;
+        if (touched.bLava && HasLavaColor(slot))
+            return BSPContentsLiquid::Lava;
 
-        return contents == BSPContentsLava && HasLavaColor(slot) ? BSPContentsLiquid::Lava : BSPContentsLiquid::None;
+        return touched.bSlime ? BSPContentsLiquid::Slime : BSPContentsLiquid::None;
     }
 
 private:
@@ -164,6 +171,11 @@ BSPContentsLiquids FindBSPContentsLiquids(const BSPConversionSource& source, CBS
         if (!bMayHoldFace)
             continue;
 
+        BSPTouchedLiquids modelTouched;
+
+        if (!bWorld)
+            modelTouched.Add(modelLiquid->second);
+
         const auto& submodel = world.submodels[model];
 
         for (std::uint32_t i = 0; i < submodel.faceCount; ++i)
@@ -171,10 +183,10 @@ BSPContentsLiquids FindBSPContentsLiquids(const BSPConversionSource& source, CBS
             if (world.faces[submodel.firstFaceEntry + i].waterSurface == BSPNoSurface)
                 continue;
 
-            const auto face     = submodel.firstFace + i;
-            const auto data     = reader.ReadFace(face);
-            const auto contents = bWorld ? FindWorldLiquid(reader, hull, data) : modelLiquid->second;
-            const auto liquid   = miptexLiquids.Find(GetFaceMiptex(reader, data), contents);
+            const auto face    = submodel.firstFace + i;
+            const auto data    = reader.ReadFace(face);
+            const auto touched = bWorld ? FindWorldLiquids(reader, hull, data) : modelTouched;
+            const auto liquid  = miptexLiquids.Find(GetFaceMiptex(reader, data), touched);
 
             if (liquid != BSPContentsLiquid::None)
                 liquids.emplace(std::make_pair(model, face), liquid);

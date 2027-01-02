@@ -127,6 +127,25 @@ static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& sour
     return waterSource;
 }
 
+void MergeContentsSlimeMaterials(const CBSPMaterialRegistry& registry, std::vector<BSPWaterVolumeSource>& waterSources)
+{
+    //The first material of each key, its slime by contents left out.
+    std::map<BSPMaterialKey, std::uint32_t> merged;
+
+    for (auto& waterSource : waterSources)
+    {
+        for (auto& material : waterSource.materials)
+        {
+            auto key = registry.GetKeys()[material];
+
+            if (key.contentsLiquid == BSPContentsLiquid::Slime)
+                key.contentsLiquid = BSPContentsLiquid::None;
+
+            material = merged.emplace(key, material).first->second;
+        }
+    }
+}
+
 //The water the map places, the world's then, when the options keep brush entities, each brush water entity's, and the
 //entity in the lump of each.
 static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPModelGeometry>& models, std::vector<std::uint32_t>& entities)
@@ -139,7 +158,10 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
 
     //The asset leaves out brush entities, so their water neither meets the world's nor joins its volumes.
     if (!source.pRequest->options.bPreserveBrushEntities)
+    {
+        MergeContentsSlimeMaterials(registry, waterSources);
         return waterSources;
+    }
 
     for (const auto& brush : FindBrushWaterEntities(source.entities, source.entityInfos))
     {
@@ -147,6 +169,8 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
         waterSources.push_back(MakeBrushWaterSource(source, registry, models[brush.model], brush, block));
         entities.push_back(brush.entity);
     }
+
+    MergeContentsSlimeMaterials(registry, waterSources);
 
     return waterSources;
 }
@@ -667,7 +691,9 @@ static std::vector<std::uint32_t> RegisterWaterVolumeMaterials(const BSPConversi
         if (ids[group] == BSPNoWaterVolume)
             continue;
 
-        auto key = materials.GetKeys()[groups[group].material];
+        //The bodies give the volume its liquid, not the contents beside one of its faces.
+        auto key           = materials.GetKeys()[groups[group].material];
+        key.contentsLiquid = BSPContentsLiquid::None;
         water.media.push_back(MakeWaterVolumeMedium(source, water, group, key));
 
         key.waterVolume = ids[group];

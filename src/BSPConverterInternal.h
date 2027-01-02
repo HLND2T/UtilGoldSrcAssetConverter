@@ -381,6 +381,11 @@ struct BSPWaterVolumeMedium
     double      thickness{};
 };
 
+//Gives the faces of waterSources one material for the keys of registry that only the slime of their contents tells apart
+//(BSPContentsLiquid::Slime): a volume takes its liquid from its bodies, whatever lies beside the middle of each of its
+//faces, so these do not keep its surface from having one material (SeveralMaterials).
+void MergeContentsSlimeMaterials(const CBSPMaterialRegistry& registry, std::vector<BSPWaterVolumeSource>& waterSources);
+
 //The water volumes of a map: the placement of each model's water the generator took, the entity in the lump that
 //places it (a brush water entity's; unused for the world's), and what the generator built of it. The placements name
 //the world's water entity 0 and a brush water entity by its lump index plus 1 (MakeWaterPlacementEntity), so that an
@@ -586,8 +591,8 @@ const char* GetLiquidType(const std::string& name);
 //(BSPMaterialKey::contentsLiquid), and else by its miptex name; water without miptex.
 const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media);
 
-//The liquid of a water volume whose surface is drawn with thinKey, the key of a thin water material: slime when that
-//material is, and else by contents, those of its bodies.
+//The liquid of a water volume whose surface is drawn with thinKey, a thin water key without contentsLiquid: slime when the
+//name of its texture tells so, and else by contents, those of its bodies.
 const char* GetWaterVolumeLiquidType(const BSPConversionSource& source, const BSPMaterialKey& thinKey, std::int32_t contents);
 
 //Whether a liquid type is water, which the water* options cover.

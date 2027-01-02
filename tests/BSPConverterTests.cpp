@@ -5468,6 +5468,61 @@ static void TestWorldLiquidsByContents()
     }
 }
 
+//A face between lava and slime is lava where its texture has the color of lava, and slime otherwise.
+static void TestLiquidBetweenLavaAndSlime()
+{
+    constexpr std::size_t s_AboveFloorLeaf = 1;
+
+    const std::pair<TestColor, const char*> s_Cases[] = {{s_LavaColor, "lava"}, {s_BlueColor, "slime"}};
+
+    for (const auto& [color, szLiquidType] : s_Cases)
+    {
+        for (const bool bLavaAbove : {false, true})
+        {
+            auto lumps = MakeConverterTestLumps();
+            PaintFloorLiquid(lumps, "!magma", color);
+
+            const std::int32_t above = bLavaAbove ? BSPContentsLava : BSPContentsSlime;
+            std::memcpy(lumps[BSPLeafLump].data() + s_AboveFloorLeaf * BSPLeafBytes, &above, sizeof(above));
+
+            ConversionRun run;
+            const auto    document = ConvertAndParse(MakeBSPWithWorldPool(bLavaAbove ? BSPContentsSlime : BSPContentsLava, std::move(lumps)), {}, run);
+            const auto&   material = FaceMaterial(document, ModelMesh(document, BSPWorldModel, "water"), TestBSPFloorFace);
+            Require(material["extras"]["goldsrc"]["liquidType"] == szLiquidType, "either side of a face makes it lava by its color, and slime without it");
+        }
+    }
+}
+
+//The materials of a volume's surface are one when only the slime beside their faces tells them apart; those of lava and
+//of other textures stay apart.
+static void TestMergeContentsSlimeMaterials()
+{
+    BSPMaterialKey named;
+    named.kind   = BSPGeometryKind::Water;
+    named.miptex = TestBSPFloorSlot;
+
+    auto slime           = named;
+    slime.contentsLiquid = BSPContentsLiquid::Slime;
+    auto lava            = named;
+    lava.contentsLiquid  = BSPContentsLiquid::Lava;
+    auto otherTexture    = slime;
+    otherTexture.miptex  = TestBSPFloor2Slot;
+
+    CBSPMaterialRegistry registry;
+    const auto           slimeMaterial = registry.Register(slime);
+    const auto           namedMaterial = registry.Register(named);
+    const auto           lavaMaterial  = registry.Register(lava);
+    const auto           otherMaterial = registry.Register(otherTexture);
+
+    std::vector<BSPWaterVolumeSource> sources(2);
+    sources[0].materials = {slimeMaterial, namedMaterial, lavaMaterial};
+    sources[1].materials = {otherMaterial, namedMaterial};
+    MergeContentsSlimeMaterials(registry, sources);
+
+    Require(sources[0].materials == std::vector<std::uint32_t>{slimeMaterial, slimeMaterial, lavaMaterial}, "slime by contents does not tell materials apart, lava does");
+    Require(sources[1].materials == std::vector<std::uint32_t>{otherMaterial, slimeMaterial}, "the sources share their materials");
+}
+
 //Both faces of a mirrored pair over lava are lava, which lies behind one and before the other, and stand off their plane
 //along their own normal.
 static void TestMirroredLavaByColor()
@@ -6233,6 +6288,8 @@ int main(int argc, char** argv)
     TestLavaColors();
     TestAverageColor();
     TestWorldLiquidsByContents();
+    TestLiquidBetweenLavaAndSlime();
+    TestMergeContentsSlimeMaterials();
     TestMirroredLavaByColor();
     TestBrushLiquidsByContents();
     TestGlassMaterial();
