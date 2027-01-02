@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 17 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 18 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 18 leaves `liquidTexture` out of the materials of transmissive slime (HLND2T/HLND2T-DiligentGraphics#3088), whose
+base colour is now that texture (see "Material extras").
 
 Version 17 adds `meshes.glass` of `models[]`, the glass of a model that has other surfaces too, which was in
 `meshes.surface` before (HLND2T/HLND2T-DiligentGraphics#3022; see "`models[]`"), and the `geometryKind` `"glass"` of its
@@ -327,7 +330,7 @@ Face record columns:
 | `mirror` | boolean | `true` for the faces a surface material list makes a mirror, a smooth metal; absent otherwise |
 | `waterSide` | boolean | `true` for the thin water faces of a brush model whose plane is not horizontal, which GoldSrc draws only with `gl_watersides` (see `BSPConversion.md`, "Water of brush entities"); absent otherwise |
 | `waterPlaneDistance` | number | the thin water faces of a brush model not shown only by static props: the distance of their plane as the file stores it, in GoldSrc units of the model's space; a renderer leaves them out of an entity whose bounds' bottom where it is drawn, plus a unit, is at least this (see `BSPConversion.md`, "Water of brush entities"); absent for other faces |
-| `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque or its texture is missing |
+| `liquidTexture` | integer | transmissive water and lava (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque, its texture is missing or, from version 18, it is slime, whose base colour is the texture |
 | `waterRipple` | object | transmissive liquids (a transmission extension), unless the options turn ripples off: `{scrollVelocities: [[u, v], ...]}`, the velocity of each layer of the material's `normalTexture` (the built-in water normal map) in its texture coordinates per second; a renderer samples the normal map once per layer, each offset by its velocity times the scene time, and averages them (see `BSPConversion.md`, "Water ripples"); absent otherwise |
 | `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities") and for glass: a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
 | `glass` | boolean | `true` for the glass faces of a translucent brush model (see `BSPConversion.md`, "Glass"), a glass material of transmission and IOR extensions, thin or, with `KHR_materials_volume`, a volume (since ConverterVersion 44); absent otherwise |

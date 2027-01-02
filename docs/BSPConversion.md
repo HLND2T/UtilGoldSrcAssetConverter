@@ -248,7 +248,8 @@ of every frame of animated textures, the area lights of the frames not shown at 
 descriptors") and the whole sequence of randomly tiling textures. ConverterVersion 50 and extras schema 17 give the
 glass of a model with other surfaces a mesh of its own (see "Glass"). ConverterVersion 51 takes the texture lights from
 a data file, with the intensities maps were compiled with and entries for single maps, and makes up for the hue of
-their textures (see "Texture lights").
+their textures (see "Texture lights"). ConverterVersion 52 and extras schema 18 make slime murky: it lets a quarter of
+the light through, shows its texture as its base color and absorbs light in its volumes (see "Materials and textures").
 
 ### Water of brush entities
 
@@ -744,10 +745,12 @@ of `_2`, `_3` and so on, as the shadow proxy names the world material its masked
 Sky materials are a sky-blue placeholder (`isGoldSrcSky: true`); the sky box itself is converted separately (see
 "Sky box"). Water materials are double sided and name their liquid, with `KHR_materials_transmission` and
 `KHR_materials_ior` so path tracers refract through them: water uses the `water*` options (transmission 1, IOR 1.333,
-roughness 0.02 by default), slime and lava use built-in defaults (slime IOR 1.333, lava IOR 1.5, both roughness 0.02).
-Transmission is tinted by the base color and GoldSrc liquid textures are dark, so a transmissive liquid keeps the
-default white base color; its texture stays in the asset, as the material extras' `liquidTexture`, and a missing one
-still gives the magenta placeholder. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
+roughness 0.02 by default), slime and lava use built-in defaults (slime transmission 0.25 and IOR 1.333, lava transmission 1 and IOR 1.5, both
+roughness 0.02). Transmission is tinted by the base color and GoldSrc liquid textures are dark, so transmissive water
+and lava keep the default white base color; their texture stays in the asset, as the material extras' `liquidTexture`,
+and a missing one still gives the magenta placeholder. Slime is murky instead (HLND2T/HLND2T-DiligentGraphics#3088):
+its texture is its base color, whose diffuse reflection is most of what it shows, as GoldSrc draws it nearly opaque,
+and which tints the little light it lets through. It looks the same whether its water is a volume or stays thin. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
 transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes (see
 "Water volumes"): they are validated (color components in (0, 1], white meaning no absorption; distance finite and
@@ -836,7 +839,8 @@ and its liquid by the contents of its bodies (`liquidType`, which then gives its
 single-sided, as `KHR_materials_volume` asks, and its `KHR_materials_volume` has `thicknessFactor` the volume's height
 from its surface down to its lowest point, the height of its surfaces and shells, in GoldSrc units like the mesh, and for water the options'
 `attenuationColor` and `attenuationDistance` (`waterAttenuationDistance` times `scaleFactor`, in the scene's units);
-slime and lava absorb nothing yet. A material whose faces all went to volumes stays in the asset unused.
+slime absorbs by the linear average color of its texture over 256 GoldSrc units, chosen in game on 6doors to keep the
+walls of a pool visible from inside it, and lava absorbs nothing yet. A material whose faces all went to volumes stays in the asset unused.
 
 In each model with bodies of a volume, the water faces the volume replaces leave the thin water primitives: those of
 the bodies' surfaces, and those on no surface that lie on the bodies' boundary with solid, sky or other water, such

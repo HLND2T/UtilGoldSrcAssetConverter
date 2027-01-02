@@ -87,8 +87,14 @@ constexpr char s_DefaultResourceName[]    = "map";
 constexpr char s_ExternalImageDirectory[] = "textures/";
 constexpr char s_UnlitExtension[]         = "KHR_materials_unlit";
 
-//Initial dielectric defaults of slime and lava; the water* options cover water only. Phase 4 calibrates these.
-constexpr float s_LiquidTransmission  = 1.0f;
+//Dielectric defaults of slime and lava; the water* options cover water only. Slime is murky: most of its light is its
+//texture's diffuse reflection, and its medium takes the average color of its texture from light over
+//s_SlimeAttenuationDistance GoldSrc units. s_MinSlimeAttenuation keeps the absorption of black texels finite.
+constexpr float  s_LavaTransmission         = 1.0f;
+constexpr float  s_SlimeTransmission        = 0.25f;
+constexpr double s_SlimeAttenuationDistance = 256.0;
+constexpr double s_MinSlimeAttenuation      = 1e-4;
+
 constexpr float s_SlimeIOR            = 1.333f;
 constexpr float s_LavaIOR             = 1.5f;
 constexpr float s_LiquidRoughness     = 0.02f;
@@ -777,15 +783,20 @@ static std::string MakeUniqueMaterialName(const std::string& name, std::set<std:
 
 //The liquid type of water (GetLiquidType), which the water* options cover.
 constexpr char s_WaterLiquid[] = "water";
+constexpr char s_SlimeLiquid[] = "slime";
 
 static bool IsWaterLiquid(const char* szLiquid)
 {
     return std::strcmp(szLiquid, s_WaterLiquid) == 0;
 }
 
-//Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava keep the
-//initial defaults above until Phase 4 calibrates them (lava refracts more as the denser liquid). A zero
-//waterTransmissionFactor keeps every liquid opaque.
+static bool IsSlimeLiquid(const char* szLiquid)
+{
+    return std::strcmp(szLiquid, s_SlimeLiquid) == 0;
+}
+
+//Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava take the
+//defaults above (lava refracts more as the denser liquid). A zero waterTransmissionFactor keeps every liquid opaque.
 static void GetLiquidDielectric(const BSPConversionOptions& options, const char* szLiquid, float& transmission, float& ior, float& roughness)
 {
     if (IsWaterLiquid(szLiquid))
@@ -796,9 +807,14 @@ static void GetLiquidDielectric(const BSPConversionOptions& options, const char*
         return;
     }
 
-    transmission = options.waterTransmissionFactor > 0 ? s_LiquidTransmission : 0.0f;
-    ior          = std::strcmp(szLiquid, "lava") == 0 ? s_LavaIOR : s_SlimeIOR;
+    const bool bSlime = IsSlimeLiquid(szLiquid);
+
+    transmission = bSlime ? s_SlimeTransmission : s_LavaTransmission;
+    ior          = bSlime ? s_SlimeIOR : s_LavaIOR;
     roughness    = s_LiquidRoughness;
+
+    if (options.waterTransmissionFactor <= 0)
+        transmission = 0;
 }
 
 //The liquid of a water material: a water volume's by the contents of its bodies, thin water's by its miptex name, water
@@ -818,23 +834,47 @@ static const char* GetMaterialLiquidType(const BSPConversionSource& source, cons
     return bMiptex ? GetLiquidType(miptexes[key.miptex].name) : s_WaterLiquid;
 }
 
+//Adds to volume, a KHR_materials_volume, the color light keeps over distance GoldSrc units, in the scene's units.
+static void SetVolumeAttenuation(tinygltf::Value::Object& volume, const std::array<double, RGBChannels>& color, double distance, double scaleFactor)
+{
+    tinygltf::Value::Array components;
+
+    for (const auto component : color)
+        components.push_back(tinygltf::Value(component));
+
+    volume["attenuationColor"]    = tinygltf::Value(std::move(components));
+    volume["attenuationDistance"] = tinygltf::Value(distance * scaleFactor);
+}
+
+//The attenuation color of slime whose texture averages average, in linear color.
+static std::array<double, RGBChannels> MakeSlimeAttenuationColor(const std::array<double, RGBChannels>& average)
+{
+    auto color = average;
+
+    for (auto& component : color)
+        component = std::clamp(component, s_MinSlimeAttenuation, 1.0);
+
+    return color;
+}
+
 //KHR_materials_volume of a water volume's material: its medium's thickness in the mesh's units (GoldSrc units, which
-//the root node scales), and for water the options' attenuation, its distance in the scene's units. Slime and lava
-//absorb nothing until Phase 4 calibrates them.
-static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, const char* szLiquid, const BSPWaterVolumeMedium& medium)
+//the root node scales), and its attenuation: the options' for water, and for slime that of its texture, whose linear
+//average is *pAverage, null for a missing one. Slime without texture and lava absorb nothing.
+static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, const char* szLiquid, const BSPWaterVolumeMedium& medium, const std::array<double, RGBChannels>* pAverage)
 {
     tinygltf::Value::Object volume;
     volume["thicknessFactor"] = tinygltf::Value(medium.thickness);
 
     if (IsWaterLiquid(szLiquid))
     {
-        tinygltf::Value::Array color;
+        std::array<double, RGBChannels> color{};
+        std::copy(std::begin(options.waterAttenuationColor), std::end(options.waterAttenuationColor), color.begin());
 
-        for (const auto component : options.waterAttenuationColor)
-            color.push_back(tinygltf::Value(static_cast<double>(component)));
-
-        volume["attenuationColor"]    = tinygltf::Value(std::move(color));
-        volume["attenuationDistance"] = tinygltf::Value(static_cast<double>(options.waterAttenuationDistance) * options.scaleFactor);
+        SetVolumeAttenuation(volume, color, options.waterAttenuationDistance, options.scaleFactor);
+    }
+    else if (IsSlimeLiquid(szLiquid) && pAverage)
+    {
+        SetVolumeAttenuation(volume, MakeSlimeAttenuationColor(*pAverage), s_SlimeAttenuationDistance, options.scaleFactor);
     }
 
     return tinygltf::Value(std::move(volume));
@@ -909,11 +949,13 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
         //Transmission is tinted by the base color, and GoldSrc liquid textures are dark (linear 0.02 to 0.1): a
         //transmissive liquid keeps the default white base color, and the material extras name its texture
-        //(liquidTexture), which stays in the asset. A missing texture still shows the placeholder. Glass takes the
+        //(liquidTexture), which stays in the asset. Slime, which mostly reflects light diffusely, shows its texture as
+        //its base color all the same. A missing texture still shows the placeholder. Glass takes the
         //tint of its texture at its entities' amount (MakeGlassTint), which a volume takes for both its faces together
         //(MakeGlassTransmittance), and its extras name the texture (glassTexture).
         const auto texture        = key.kind == BSPGeometryKind::Sky || slot == NoMiptexIndex ? -1 : textures.GetMiptexTexture(slot);
-        const bool bLiquidTexture = key.kind == BSPGeometryKind::Water && transmission > 0 && texture >= 0;
+        const bool bClearLiquid   = key.kind == BSPGeometryKind::Water && transmission > 0 && !IsSlimeLiquid(szLiquid);
+        const bool bLiquidTexture = bClearLiquid && texture >= 0;
         //A transmissive liquid ripples: the built-in water normal map, whose layers a renderer scrolls over time. The
         //shell of a water volume shares the material, with zero texture coordinates (see MakePrimitiveTangents).
         const bool bWaterRipples = key.kind == BSPGeometryKind::Water && transmission > 0 && options.bExportWaterRipples;
@@ -975,7 +1017,7 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
             if (key.waterVolume != BSPNoWaterVolume)
             {
-                material.extensions[VolumeExtension] = MakeVolumeExtension(options, szLiquid, media[key.waterVolume]);
+                material.extensions[VolumeExtension] = MakeVolumeExtension(options, szLiquid, media[key.waterVolume], textures.GetMiptexLinearAverage(slot));
                 bVolume                              = true;
             }
             else if (key.glassThickness > 0)
