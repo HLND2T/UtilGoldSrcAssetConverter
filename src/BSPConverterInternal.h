@@ -343,26 +343,33 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 //Raw miptex index of a face, NoMiptexIndex in a file without texture lump.
 std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFace& face);
 
-//Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
-//(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
-//with the plane normal and the texture coordinates of its texinfo.
-void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive);
+//The texels GoldSrc's EmitWaterPolys repeats the texture of a turbulent face after, on both axes, whatever its size.
+constexpr double BSPTurbulentTextureSize = 64;
 
-//How a face maps its texture: its texinfo, and the size of its miptex, which its texture coordinates are divided by.
+//How a face maps its texture: its texinfo, and the texels its texture coordinates are divided by: the size of its
+//miptex, or BSPTurbulentTextureSize on a turbulent face.
 struct BSPFaceTextureMapping
 {
     BSPRawTexInfo                                     texInfo{};
     std::array<double, GoldSrcRender::BSPTextureAxes> sizes{};
 };
 
-//The texture mapping of a face with a miptex, as ExtractBSPFace maps its corners (BSPFaceGeometryExtractor.cpp).
+//The texture mapping of a face with a miptex that is not turbulent (BSPFaceGeometryExtractor.cpp).
 BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face);
 
-//The mapping of texinfo, which has a miptex.
+//The texture mapping of a turbulent face, a water surface of the BSPWorld.
+BSPFaceTextureMapping ReadTurbulentTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face);
+
+//The mapping of texinfo, which has a miptex, on a face that is not turbulent.
 BSPFaceTextureMapping ReadTextureMapping(const CBSPFileReader& reader, std::uint32_t texInfo);
 
 //The texture coordinates of a point on a face by its texture mapping.
 Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& position);
+
+//Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
+//(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
+//with the plane normal and the texture coordinates of mapping.
+void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, const BSPFaceTextureMapping& mapping, BSPPrimitive& primitive);
 
 //The medium of a water volume group, which its material gives the light passing through: its liquid
 //(BSPWaterBody::contents) and its thickness, the height of its meshes in units, from its surface down to its lowest

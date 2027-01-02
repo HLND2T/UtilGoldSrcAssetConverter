@@ -2,10 +2,18 @@
 
 namespace GoldSrcAssetConverter
 {
-//The texture mapping of a face, as ExtractBSPFace maps its corners: its texinfo and its miptex's size.
 BSPFaceTextureMapping ReadFaceTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face)
 {
     return ReadTextureMapping(reader, face.texInfo);
+}
+
+BSPFaceTextureMapping ReadTurbulentTextureMapping(const CBSPFileReader& reader, const BSPRawFace& face)
+{
+    BSPFaceTextureMapping mapping;
+    mapping.texInfo = reader.ReadTexInfo(face.texInfo);
+    mapping.sizes   = {BSPTurbulentTextureSize, BSPTurbulentTextureSize};
+
+    return mapping;
 }
 
 BSPFaceTextureMapping ReadTextureMapping(const CBSPFileReader& reader, std::uint32_t texInfo)
@@ -19,7 +27,7 @@ BSPFaceTextureMapping ReadTextureMapping(const CBSPFileReader& reader, std::uint
     return mapping;
 }
 
-//The texture coordinates of a point: its texinfo coordinates over the miptex's size.
+//The texture coordinates of a point: its texinfo coordinates over the sizes of the mapping.
 Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& position)
 {
     return {static_cast<float>(ComputeTextureCoordinate(mapping.texInfo, 0, position) / mapping.sizes[0]),
@@ -27,14 +35,13 @@ Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& pos
 }
 
 //Rebuilds a convex BSP face as a fan of triangles from the face, edge, surfedge, vertex, plane and texinfo lumps,
-//with the texture coordinates of its texinfo. Sky faces and water surfaces are exported this way: BuildBSPWorld skips
+//with the texture coordinates of mapping. Sky faces and water surfaces are exported this way: BuildBSPWorld skips
 //the former and subdivides the latter into 64-unit pieces, neither of which the asset wants. Each caller checks the
 //face's surface and water surface so nothing is exported twice.
-void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, BSPPrimitive& primitive)
+void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, const BSPFaceTextureMapping& mapping, BSPPrimitive& primitive)
 {
-    const auto data    = reader.ReadFace(face);
-    const auto mapping = ReadFaceTextureMapping(reader, data);
-    const auto normal  = reader.ReadFaceNormal(data);
+    const auto data   = reader.ReadFace(face);
+    const auto normal = reader.ReadFaceNormal(data);
 
     std::vector<Vector3> polygon;
     reader.ReadFacePolygon(data, polygon);

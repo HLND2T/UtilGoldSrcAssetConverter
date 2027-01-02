@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 20 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 21 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 21 divides the texture coordinates of the materials with `turbulent` `true` by 64 instead of `textureSize`
+(HLND2T/HLND2T-DiligentGraphics#3109).
 
 Version 20 gives `liquidType` `"lava"` to thin water whose contents and texture colour are those of lava, under a name
 that tells no liquid, neither lava nor slime (HLND2T/HLND2T-DiligentGraphics#3108).
@@ -325,7 +328,7 @@ Face record columns:
 | `miptexIndex` | integer | the miptex slot of the faces, `-1` without texture lump |
 | `originalTextureName` | string | the miptex name as the engine reads it (with the `~` rule applied) |
 | `storedTextureName` | string | the name as stored in the file, when it differs |
-| `textureSize` | `[width, height]` | the miptex header's size: the texture coordinate scale |
+| `textureSize` | `[width, height]` | the miptex header's size: the texture coordinate scale, but for materials with `turbulent` `true`, whose texture coordinates are texels divided by 64 on both axes since version 21 |
 | `embedded` | boolean | the BSP holds the miptex pixels |
 | `surfaceType` | string | `"regular"`, `"sky"` or `"water"`; `"skybox"` for the `Sky_Box` faces (see below) |
 | `isGoldSrcSky` | boolean | sky material: the runtime draws the sky box there (the material is a placeholder colour) |
