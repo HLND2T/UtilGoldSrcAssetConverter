@@ -579,7 +579,7 @@ struct BSPEmissiveFrame
 std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& material, bool bWorld);
 
 //Liquid of a water texture by its name (see BSPMetadataWriter.cpp): "lava" for a name that holds it in any case, "slime"
-//for slime by the compilers' naming convention and for blood, "water" for other turbulent textures.
+//for slime by the compilers' naming convention and for blood and nukage, "water" for other turbulent textures.
 const char* GetLiquidType(const std::string& name);
 
 //The liquid of a water material: a water volume's is that of its medium; thin water's that of its contents

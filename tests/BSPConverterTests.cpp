@@ -5423,8 +5423,8 @@ static void TestAverageColor()
 }
 
 //A liquid whose name does not tell it is lava when both its contents and its texture's color say so, and slime by its
-//contents alone; in the world, the contents are those of the leaves beside its faces, whichever way they face. Blood is
-//as murky as slime by its name, whatever its contents.
+//contents alone; in the world, the contents are those of the leaves beside its faces, whichever way they face. Blood
+//and nukage are as murky as slime by their names, whatever their contents.
 static void TestWorldLiquidsByContents()
 {
     struct PoolCase
@@ -5443,6 +5443,7 @@ static void TestWorldLiquidsByContents()
         {"!magma", s_BlueColor, BSPContentsSlime, "slime"},
         {"!magma", s_LavaColor, BSPContentsSlime, "slime"},
         {"!BLOOD2", s_BloodColor, BSPContentsWater, "slime"},
+        {"!NUKAGE", s_ToxicColor, BSPContentsWater, "slime"},
         {"!5_blood01", s_LavaColor, BSPContentsLava, "slime"},
         {"!slime", s_LavaColor, BSPContentsLava, "slime"},
         {"!lava", s_BlueColor, BSPContentsWater, "lava"},

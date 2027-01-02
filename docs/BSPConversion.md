@@ -254,7 +254,7 @@ ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture,
 "Materials and textures"). ConverterVersion 54 and extras schema 20 find the lava whose texture's name does not tell it, by
 its contents and its texture's color (see "Materials and textures"). ConverterVersion 55 and extras schema 21 repeat the
 textures of liquids every 64 texels, as GoldSrc does (see "Materials and textures"). ConverterVersion 56 and extras
-schema 22 make thin liquids slime by their contents, and blood by its name (see "Materials and textures").
+schema 22 make thin liquids slime by their contents, and blood and nukage by their names (see "Materials and textures").
 
 ### Water of brush entities
 
@@ -784,9 +784,10 @@ lava, as maps give blood, slime and water lava contents for the damage, nor does
 - A texture that cannot be resolved has no color.
 
 Under a name that tells no liquid, slime contents make a face slime by themselves (HLND2T/HLND2T-DiligentGraphics#3116),
-found as lava contents are (a `skin` of -4): of the liquids on slime contents of the same 424 maps, such as `!radio`,
-`!toxicgrn` and `!NUKAGE`, none looks like clear water, and water volumes take their liquid from the contents too. A
-liquid whose name holds `blood`, in any case (`!BLOOD2`), is slime whatever its contents, which maps mix.
+found as lava contents are (a `skin` of -4): of the liquids on slime contents of the same 424 maps, such as `!radio`
+and `!toxicgrn`, none looks like clear water, and water volumes take their liquid from the contents too. A
+liquid whose name holds `blood` or `nukage`, in any case (`!BLOOD2`, `!NUKAGE`), is slime whatever its contents, which
+maps mix.
 
 Any other pool of lava contents looks like its texture's liquid. A face that a surface material list makes water is
 water, whatever its texture's name and color.

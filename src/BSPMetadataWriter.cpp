@@ -356,25 +356,27 @@ nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint3
 }
 
 //Liquid of a water texture by its name: lava when it holds "lava" in any case, as "!lava1", "!PRXLAVA" and "!mod_lava"
-//do, slime by the compilers' naming convention (ZHLT's TextureContents), "!slime"/"*slime", or when it holds "blood" in
-//any case, as "!BLOOD2" does, which is as murky whatever its contents, and water for other turbulent textures. The
-//compilers take only "!lava"/"*lava" for lava, but maps give their own textures lava by an entity's skin. The contents
+//do, slime by the compilers' naming convention (ZHLT's TextureContents), "!slime"/"*slime", or when it holds "blood" or
+//"nukage" in any case, as "!BLOOD2" and "!NUKAGE" do, which are as murky whatever their contents, and water for other
+//turbulent textures. The compilers take only "!lava"/"*lava" for lava, but maps give their own textures lava by an entity's skin. The contents
 //are not read: FindBSPContentsLiquids finds the lava and slime other names hide.
 const char* GetLiquidType(const std::string& name)
 {
-    constexpr char s_Lava[]  = "lava";
-    constexpr char s_Slime[] = "slime";
-    constexpr char s_Blood[] = "blood";
+    constexpr char s_Lava[]   = "lava";
+    constexpr char s_Slime[]  = "slime";
+    constexpr char s_Blood[]  = "blood";
+    constexpr char s_Nukage[] = "nukage";
 
     const auto lowerName = ToLowerASCII(name);
 
     if (lowerName.find(s_Lava) != std::string::npos)
         return "lava";
 
-    const bool bSlime = name.size() > 1 && name.compare(1, sizeof(s_Slime) - 1, s_Slime) == 0;
-    const bool bBlood = lowerName.find(s_Blood) != std::string::npos;
+    const bool bSlime  = name.size() > 1 && name.compare(1, sizeof(s_Slime) - 1, s_Slime) == 0;
+    const bool bBlood  = lowerName.find(s_Blood) != std::string::npos;
+    const bool bNukage = lowerName.find(s_Nukage) != std::string::npos;
 
-    return bSlime || bBlood ? "slime" : "water";
+    return bSlime || bBlood || bNukage ? "slime" : "water";
 }
 
 //The names of the lists of extras.goldsrc.animation for one run of frames.
