@@ -252,7 +252,8 @@ their textures (see "Texture lights"). ConverterVersion 52 and extras schema 18 
 the light through, shows its texture as its base color and absorbs light in its volumes (see "Materials and textures").
 ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture, emits it and has no volumes (see
 "Materials and textures"). ConverterVersion 54 and extras schema 20 find the lava whose texture's name does not tell it, by
-its contents and its texture's color (see "Materials and textures").
+its contents and its texture's color (see "Materials and textures"). ConverterVersion 55 and extras schema 21 repeat the
+textures of liquids every 64 texels, as GoldSrc does (see "Materials and textures").
 
 ### Water of brush entities
 
@@ -453,7 +454,7 @@ subdivision still runs and validates the map, as the engine's load does.
 
 Primitives group faces of one material and keep them in file order. Each primitive has `POSITION`, `NORMAL` (unit
 length; a zero normal, which a valid file does not have, is replaced by +z and reported as `ZeroLengthNormal`), `TEXCOORD_0` (texture coordinates divided by
-the miptex size) and, when lightmapped, `TEXCOORD_1` (lightmap atlas coordinates), with 16-bit indices when they fit.
+the miptex size, or by 64 on the liquid faces GoldSrc warps, see "Materials and textures") and, when lightmapped, `TEXCOORD_1` (lightmap atlas coordinates), with 16-bit indices when they fit.
 The primitive's `extras.goldsrc.faces` maps each face to its index range and lightmap data.
 
 ## Materials and textures
@@ -784,6 +785,11 @@ lava, as maps give blood, slime and water lava contents for the damage, nor does
 Any other pool of lava contents looks like its texture's liquid. A face that a surface material list makes water is
 water, whatever its texture's name and color.
 
+A liquid's texture repeats every 64 texels on both axes, whatever its size (HLND2T/HLND2T-DiligentGraphics#3109), as
+GoldSrc's `EmitWaterPolys` draws it: a 256x256 texture is shown at a quarter of its size. This holds for every turbulent
+face, thin or the surface of a volume. The faces a surface material list makes water are not turbulent: GoldSrc draws
+them as ordinary surfaces, and their coordinates stay divided by the texture's size.
+
 The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes (see
 "Water volumes"): they are validated (color components in (0, 1], white meaning no absorption; distance finite and
@@ -793,8 +799,8 @@ and changes no thin water.
 
 GoldSrc waves its water faces (`EmitWaterPolys`); the package keeps the faces flat and lets the renderer ripple them per
 pixel instead. Each transmissive liquid's material, a water volume's too, reads the converter's built-in water normal
-map as its `normalTexture`, on the faces' texture coordinates (`TEXCOORD_0`, the miptex's texels divided by its size)
-with a repeating sampler, scaled by `waterRippleStrength` (default 1). The material extras' `waterRipple` gives the
+map as its `normalTexture`, on the faces' texture coordinates (`TEXCOORD_0`), so that on turbulent faces
+the ripples have the same size and speed whatever the size of the liquid's texture, with a repeating sampler, scaled by `waterRippleStrength` (default 1). The material extras' `waterRipple` gives the
 scroll velocities of its four layers in texture coordinates per second, those of the water shader of MetaHookSv's
 Renderer plugin: (0.2, 0.15), (-0.13, 0.11), (-0.14, -0.16) and (0.17, 0.15). A renderer that understands them samples
 the normal map once per layer at the texture coordinates plus the velocity times the scene time and averages the

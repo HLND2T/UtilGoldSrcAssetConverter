@@ -474,7 +474,7 @@ static BSPPrimitive MakeWaterVolumeSurface(const CBSPFileReader& reader, const s
     for (const auto& [face, triangles] : MapSurfaceTriangles(bodies))
     {
         const auto data    = reader.ReadFace(face);
-        const auto mapping = ReadFaceTextureMapping(reader, data);
+        const auto mapping = ReadTurbulentTextureMapping(reader, data);
         const auto normal  = reader.ReadFaceNormal(data);
 
         auto record       = records.at(face);

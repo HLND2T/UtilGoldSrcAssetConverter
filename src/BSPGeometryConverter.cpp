@@ -148,25 +148,16 @@ static std::vector<std::uint32_t> MapWaterGroups(const GoldSrcRender::BSPWorld& 
 }
 
 //Adds face, a drawn face its surface material makes water, to the water primitives of its model, with key's material. Its
-//texture coordinates are those of its original texinfo, by which the ripples of all water have the same size.
+//texture coordinates are those of its original texinfo over its texture's size: GoldSrc draws it as an ordinary surface.
 static BSPPrimitive& AddSurfaceWaterFace(const BSPConversionSource& source, std::uint32_t face, const BSPRawFace& data, const BSPMaterialKey& key, CBSPMaterialRegistry& materials, std::vector<BSPPrimitive>& primitives, std::map<std::uint32_t, std::size_t>& primitiveIndices, BSPFaceRecord& record)
 {
     auto& primitive = FindPrimitive(primitives, primitiveIndices, materials.Register(key));
 
     record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
 
-    const auto firstVertex = primitive.positions.size();
-    ExtractBSPFace(source.reader, face, primitive);
-
     const auto original = FindOriginalTexInfo(source, GetFaceMiptex(source.reader, data));
-
-    if (original != BSPNoTexInfo)
-    {
-        const auto mapping = ReadTextureMapping(source.reader, original);
-
-        for (auto vertex = firstVertex; vertex < primitive.positions.size(); ++vertex)
-            primitive.texcoords[vertex] = MapFaceTexcoord(mapping, primitive.positions[vertex]);
-    }
+    const auto mapping  = original != BSPNoTexInfo ? ReadTextureMapping(source.reader, original) : ReadFaceTextureMapping(source.reader, data);
+    ExtractBSPFace(source.reader, face, mapping, primitive);
 
     return primitive;
 }
@@ -306,7 +297,7 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
                 record.firstIndex    = static_cast<std::uint32_t>(pPrimitive->indices.size());
                 firstVertex          = pPrimitive->positions.size();
 
-                ExtractBSPFace(reader, face, *pPrimitive);
+                ExtractBSPFace(reader, face, ReadTurbulentTextureMapping(reader, data), *pPrimitive);
             }
             else if (data.edgeCount < BSPMinFaceEdges)
             {
@@ -335,7 +326,7 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
 
                 record.firstIndex = static_cast<std::uint32_t>(pPrimitive->indices.size());
                 firstVertex       = pPrimitive->positions.size();
-                ExtractBSPFace(reader, face, *pPrimitive);
+                ExtractBSPFace(reader, face, ReadFaceTextureMapping(reader, data), *pPrimitive);
             }
 
             record.indexCount = static_cast<std::uint32_t>(pPrimitive->indices.size()) - record.firstIndex;
@@ -495,7 +486,7 @@ static void SeparateModelWater(const BSPConversionSource& source, const std::vec
         auto  record    = records.at(face);
 
         record.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
-        ExtractBSPFace(source.reader, face, primitive);
+        ExtractBSPFace(source.reader, face, ReadTurbulentTextureMapping(source.reader, source.reader.ReadFace(face)), primitive);
         record.indexCount = static_cast<std::uint32_t>(primitive.indices.size()) - record.firstIndex;
 
         primitive.faces.push_back(record);

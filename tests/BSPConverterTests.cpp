@@ -663,6 +663,8 @@ static void TestWaterFaceGeometry()
 
     Require(run.result.statistics.waterFaceCount == 2, "the water face of the world and of submodel 3 are exported");
 
+    constexpr float s_TurbulentTextureSize = 64;
+
     for (const std::uint32_t model : {0u, ConverterTestWaterModel})
     {
         const auto mesh = ModelMesh(document, model, "water");
@@ -683,9 +685,9 @@ static void TestWaterFaceGeometry()
         //The fan keeps the file's winding: (0,0) (64,0) (64,64) is counterclockwise seen from +z.
         Require(positions[3] == TestBSPQuadSize && positions[4] == 0 && positions[6] == TestBSPQuadSize && positions[7] == TestBSPQuadSize, "the water keeps the corners in the file's order");
 
-        //The texinfo coordinates divided by the 16x16 water miptex, as the 64-unit subdivision wrote them for this quad.
+        //The texinfo coordinates divided by 64, though the water miptex is 16x16, as GoldSrc's EmitWaterPolys does.
         for (std::size_t i = 0; i < positions.size(); i += 3)
-            Require(texcoords[(i / 3) * 2] == positions[i] / TestBSPTextureSize && texcoords[(i / 3) * 2 + 1] == positions[i + 1] / TestBSPTextureSize, "the water texture coordinates follow the texinfo");
+            Require(texcoords[(i / 3) * 2] == positions[i] / s_TurbulentTextureSize && texcoords[(i / 3) * 2 + 1] == positions[i + 1] / s_TurbulentTextureSize, "a liquid's texture repeats every 64 texels, whatever its size");
     }
 }
 
@@ -5975,15 +5977,30 @@ static void TestWaterSurfaces()
     const auto file = MakeBSPWithGlassEntities(MakeGlassEntity(s_TransAddGlassFields));
 
     ConversionRun plainRun, run;
-    ConvertAndParse(file, {}, plainRun);
-    const auto  document = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, nullptr, {}, s_WaterSurfaces);
-    const auto& water    = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "water"), TestBSPFloor2Face);
-    const auto& goldsrc  = water["extras"]["goldsrc"];
+    const auto    plain    = ConvertAndParse(file, {}, plainRun);
+    const auto    document = ConvertAndParse(file, {}, run, BSPLayout::GoldSrc, nullptr, {}, s_WaterSurfaces);
+    const auto&   water    = FaceMaterial(document, ModelMesh(document, ConverterTestSharedModel, "water"), TestBSPFloor2Face);
+    const auto&   goldsrc  = water["extras"]["goldsrc"];
 
     Require(MeshFaces(document, ModelMesh(document, ConverterTestSharedModel, "surface")).count(TestBSPFloor2Face) == 0, "a water face leaves the surfaces of its model");
     Require(goldsrc["surfaceType"] == "water" && goldsrc["liquidType"] == "water" && goldsrc["turbulent"] == false && goldsrc.contains("waterRipple"), "a listed face is rippling water");
     Require(ExtensionProperty(water, "KHR_materials_transmission", "transmissionFactor") == 1 && !water["extensions"].contains("KHR_materials_volume") && water.value("doubleSided", false), "listed water is thin");
     Require(!goldsrc.contains("waterPlaneDistance") && !goldsrc.contains("waterSide"), "listed water is not sorted by its plane");
+
+    //GoldSrc draws the face as an ordinary surface: its texture coordinates stay those of one.
+    const auto GetTexcoords = [](const Document& converted, const char* szKind) {
+        const int  mesh  = ModelMesh(converted, ConverterTestSharedModel, szKind);
+        const auto faces = MeshFaces(converted, mesh);
+        return MapPrimitiveTexcoords(converted, converted.gltf["meshes"][mesh]["primitives"][faces.find(TestBSPFloor2Face)->second.primitive]);
+    };
+    const auto surfaceTexcoords = GetTexcoords(plain, "surface");
+
+    for (const auto& vertex : GetTexcoords(document, "water"))
+    {
+        const auto found = surfaceTexcoords.find(vertex.first);
+        Require(found != surfaceTexcoords.end() && found->second == vertex.second, "listed water keeps the texture coordinates of the surface");
+    }
+
     Require(run.result.statistics.waterBodyCount == plainRun.result.statistics.waterBodyCount && run.result.statistics.waterFaceCount > plainRun.result.statistics.waterFaceCount, "listed water bounds no water body");
 }
 
