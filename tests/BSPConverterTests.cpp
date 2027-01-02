@@ -5155,7 +5155,7 @@ static void TestWaterVolumeStatistics()
     Require(dry.result.bSuccess && dry.result.statistics.waterBodyCount == 0 && !HasDiagnostic(dry.result, DiagnosticCode::WaterVolumeDegraded), "a map without liquid leaves has no water bodies");
 }
 
-//The test BSP whose water miptex is renamed to szLiquid, a name of the same length or shorter. No WAD holds it, so
+//The test BSP, or file made from it, whose water miptex is renamed to szLiquid, a name of the same length or shorter. No WAD holds it, so
 //its texture is missing.
 static std::vector<std::uint8_t> MakeBSPWithLiquid(const char* szLiquid, std::vector<std::uint8_t> file = MakeConverterTestBSP())
 {
@@ -5228,16 +5228,18 @@ static void RequireLavaSurface(const json& material, double strength)
     const auto& goldsrc = material["extras"]["goldsrc"];
     const auto& pbr     = material["pbrMetallicRoughness"];
     Require(goldsrc.value("liquidType", std::string{}) == "lava", "the extras name lava");
-    Require(!goldsrc.contains("liquidTexture") && !goldsrc.contains("waterRipple") && !material.contains("normalTexture"), "lava has no ripples, and its texture is no secret of the extras");
+    Require(!goldsrc.contains("liquidTexture") && !goldsrc.contains("waterRipple") && !material.contains("normalTexture"), "lava has no ripples, and its texture is its base color, not only named in the extras");
 
     for (const auto* szExtension : {"KHR_materials_transmission", "KHR_materials_ior", s_VolumeExtension})
         Require(!material["extensions"].contains(szExtension), "lava is opaque");
 
-    Require(BaseColorTexture(material) != s_NoTexture && pbr.value("roughnessFactor", 1.0) == 1 && material.value("doubleSided", false), "lava is diffuse, shows its texture and is seen from both sides");
+    Require(ExtensionProperty(material, "KHR_materials_specular", "specularFactor") == 0 && pbr.value("roughnessFactor", 1.0) == 1, "lava is diffuse");
+    Require(BaseColorTexture(material) != s_NoTexture, "lava shows its texture");
+    Require(material.value("doubleSided", false), "lava is seen from both sides");
 
     if (strength > 0)
     {
-        Require(material["emissiveTexture"]["index"] == BaseColorTexture(material), "lava emits its texture");
+        Require(material["emissiveTexture"]["index"] == BaseColorTexture(material) && material["emissiveFactor"] == json({1, 1, 1}), "lava emits its texture, untinted");
         Require(ExtensionProperty(material, "KHR_materials_emissive_strength", "emissiveStrength") == strength, "lava emits with the strength of the baseline exposure");
     }
     else
@@ -5302,7 +5304,7 @@ static void TestLavaMaterials()
         const auto    document   = ConvertAndParse(pool, {}, run);
         const auto&   statistics = run.result.statistics;
         const auto&   material   = FaceMaterial(document, ModelMesh(document, BSPWorldModel, "water"), TestBSPWaterFace);
-        Require(!document.Goldsrc()["models"][BSPWorldModel].contains("waterVolumes"), "a pool of lava is no volume");
+        Require(!document.Goldsrc()["models"][BSPWorldModel].contains("waterVolumes"), "a pool of lava, by contents or by texture, is no volume");
         Require(statistics.waterBodyCount == 1 && statistics.waterVolumeCount == 0 && statistics.degradedWaterGroupCount == 0, "lava is not degraded water");
         Require(material["extras"]["goldsrc"]["liquidType"] == szLiquid, "the texture's name tells what the pool looks like");
 
@@ -5311,6 +5313,29 @@ static void TestLavaMaterials()
 
         for (const auto& vertex : MapPrimitiveTexcoords(document, primitive))
             Require(std::fabs(std::get<s_Z>(vertex.first) - (bLava ? s_FaceOffset : 0)) < s_UnitTolerance, "the faces of lava alone stand off their plane, along their normal");
+
+        Require(primitive["attributes"].contains("TANGENT") != bLava, "lava has no ripples to need tangents");
+    }
+}
+
+//The faces of lava stand off their plane along their own normal, so that a face and its mirror, which the compile tools
+//make of most liquid faces, move apart.
+static void TestMirroredLavaFaces()
+{
+    constexpr double      s_FaceOffset     = 1.0 / 32;
+    constexpr std::size_t s_FaceSideOffset = sizeof(std::uint16_t); //after the plane
+
+    for (const bool bMirrored : {false, true})
+    {
+        auto lumps = MakeConverterTestLumps();
+        PatchUInt16(lumps[BSPFaceLump], TestBSPWaterFace * TestBSPFaceBytes + s_FaceSideOffset, bMirrored ? 1 : 0);
+
+        ConversionRun run;
+        const auto    document  = ConvertAndParse(MakeBSPWithLiquid("!lava", AssembleTestBSP(lumps)), {}, run);
+        const auto&   primitive = document.gltf["meshes"][ModelMesh(document, BSPWorldModel, "water")]["primitives"].front();
+
+        for (const auto& vertex : MapPrimitiveTexcoords(document, primitive))
+            Require(std::fabs(std::get<s_Z>(vertex.first) - (bMirrored ? -s_FaceOffset : s_FaceOffset)) < s_UnitTolerance, "a face of lava and its mirror move to opposite sides");
     }
 }
 
@@ -5984,6 +6009,7 @@ int main(int argc, char** argv)
     TestWaterNormalMapOverride();
     TestLiquidMaterials();
     TestLavaMaterials();
+    TestMirroredLavaFaces();
     TestGlassMaterial();
     TestMixedGlassMesh();
     TestGlassLamp();

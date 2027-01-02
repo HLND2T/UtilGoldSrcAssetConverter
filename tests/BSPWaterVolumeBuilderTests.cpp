@@ -402,6 +402,45 @@ static void TestOpaquePools()
     Require(body.mesh.triangles.empty() && body.surface.empty(), "an opaque pool keeps no mesh");
 }
 
+//Opaque liquid is OpaqueLiquid whatever else keeps it from being a volume, and water that borders lava is not.
+static void TestOpaqueLiquidWithOtherReasons()
+{
+    const auto hull   = MakeHull();
+    auto       moving = MakeWorldSource(hull, s_WaterMaterial);
+    moving.bMoves     = true;
+    Require(BuildWaterVolumes(hull, {moving}).groups.front().block == BSPWaterVolumeBlock::Moves, "moving water is no volume for its moves");
+
+    moving.opaqueMaterials = {s_WaterMaterial};
+    Require(BuildWaterVolumes(hull, {moving}).groups.front().block == BSPWaterVolumeBlock::OpaqueLiquid, "moving water under an opaque surface is opaque");
+
+    auto several            = MakeWorldSource(hull, s_WaterMaterial, s_OtherWaterMaterial);
+    several.opaqueMaterials = {s_WaterMaterial};
+    Require(BuildWaterVolumes(hull, {several}).groups.front().block == BSPWaterVolumeBlock::SeveralMaterials, "a surface with one opaque material of two is not opaque");
+
+    several.opaqueMaterials = {s_WaterMaterial, s_OtherWaterMaterial};
+    Require(BuildWaterVolumes(hull, {several}).groups.front().block == BSPWaterVolumeBlock::OpaqueLiquid, "a surface of two opaque materials is opaque");
+
+    //The rotated brush does not meet the pool, and its mesh is never built: its faces tell that it is opaque.
+    auto rotated            = MakeBrushSource(BSPWaterVolumeBlock::RotatedEntity);
+    rotated.faces           = {MakeTopFace(hull, s_BesideTopFace, -s_BrushHalfWidth, s_BrushHalfWidth)};
+    rotated.materials       = {s_OtherWaterMaterial};
+    rotated.opaqueMaterials = {s_OtherWaterMaterial};
+    const auto turned       = BuildWaterVolumes(hull, {MakeWorldSource(hull, s_WaterMaterial), rotated});
+    Require(turned.groups[turned.models[s_BrushSource].bodies.front().group].block == BSPWaterVolumeBlock::OpaqueLiquid, "a rotated brush under opaque faces is opaque");
+    Require(turned.groups[turned.models[s_WorldSource].bodies.front().group].block == BSPWaterVolumeBlock::None, "the pool it does not meet stays a volume");
+
+    const auto lavaHull       = MakeHull(BSPContentsLava);
+    auto       shared         = MakeBrushSource(BSPWaterVolumeBlock::SharedModel);
+    shared.placement.contents = BSPContentsLava;
+    const auto lava           = BuildWaterVolumes(lavaHull, {MakeWorldSource(lavaHull, s_WaterMaterial), shared});
+    Require(lava.groups.size() == 1 && lava.groups.front().block == BSPWaterVolumeBlock::OpaqueLiquid, "a shared brush of lava in a pool of lava is opaque");
+
+    shared.placement.contents = BSPContentsWater;
+    const auto mixed          = BuildWaterVolumes(lavaHull, {MakeWorldSource(lavaHull, s_WaterMaterial), shared});
+    const auto waterBlock     = mixed.groups[mixed.models[s_BrushSource].bodies.front().group].block;
+    Require(waterBlock != BSPWaterVolumeBlock::None && waterBlock != BSPWaterVolumeBlock::OpaqueLiquid, "water in a pool of lava is no volume, and not for being opaque");
+}
+
 //A pool without turbulent faces has no material to draw its volume with: it stays thin water.
 static void TestPoolWithoutSurface()
 {
@@ -719,6 +758,7 @@ int main()
     TestPoolOfOneMaterialInTwoFaces();
     TestPoolOfTwoMaterials();
     TestOpaquePools();
+    TestOpaqueLiquidWithOtherReasons();
     TestPoolWithoutSurface();
     TestWithoutWater();
     TestOutOfBudget();

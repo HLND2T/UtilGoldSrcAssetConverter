@@ -140,6 +140,27 @@ static bool TakeGroupMaterial(const BSPWaterVolumeBody& body, const std::unorder
     return true;
 }
 
+//Whether nothing can be seen through a body of source, faceMaterials being the source's (MapFaceMaterials): it holds lava,
+//or every face of its surface is drawn with an opaque material, or every face of the source when the body has no surface,
+//as one whose mesh was never built.
+static bool IsOpaqueBody(const BSPWaterVolumeSource& source, const BSPWaterVolumeBody& body, const std::unordered_map<std::uint32_t, std::uint32_t>& faceMaterials)
+{
+    if (body.contents == BSPContentsLava)
+        return true;
+
+    const auto IsOpaqueMaterial = [&source](std::uint32_t material) {
+        return source.opaqueMaterials.count(material) != 0;
+    };
+
+    if (body.surface.empty())
+        return !source.materials.empty() && std::all_of(source.materials.begin(), source.materials.end(), IsOpaqueMaterial);
+
+    return std::all_of(body.surface.begin(), body.surface.end(), [&](const BSPWaterSurfaceFace& surfaceFace) {
+        const auto found = faceMaterials.find(surfaceFace.face);
+        return found != faceMaterials.end() && IsOpaqueMaterial(found->second);
+    });
+}
+
 //Whether welding the body's mesh left a turbulent face of its surface that faces out of it without triangles: no air
 //triangle of the mesh lies on it, so a volume would draw none of it, though it covers part of the body's air faces.
 static bool LosesSurfaceFace(const BSPWaterBodyMesh& mesh, const std::vector<BSPWaterSurfaceFace>& surface)
@@ -388,26 +409,37 @@ private:
         return groupMaterials;
     }
 
-    //Makes the volume groups of lava, and those whose surfaces are drawn with an opaque material, OpaqueLiquid,
-    //groupMaterials being MarkSeveralMaterialGroups'.
+    //Makes OpaqueLiquid the volume groups whose surfaces are drawn with an opaque material, groupMaterials being
+    //MarkSeveralMaterialGroups', and the groups of opaque bodies only, whatever else keeps them from being volumes: thin
+    //faces lose nothing there. Water that lava keeps from being a volume has its own reason still.
     void MarkOpaqueGroups(const std::vector<std::uint32_t>& groupMaterials)
     {
-        auto& groups = m_Volumes.groups;
+        auto&             groups = m_Volumes.groups;
+        std::vector<bool> allOpaque(groups.size(), true);
 
         for (std::size_t model = 0; model < m_Sources.size(); ++model)
         {
             const auto& bodies          = m_Volumes.models[model].bodies;
             const auto& opaqueMaterials = m_Sources[model].opaqueMaterials;
+            const auto  faceMaterials   = MapFaceMaterials(m_Sources[model]);
 
             for (std::size_t body = 0; body < bodies.size(); ++body)
             {
-                auto&      group           = groups[bodies[body].group];
-                const bool bLava           = bodies[body].contents == BSPContentsLava;
-                const bool bOpaqueMaterial = opaqueMaterials.count(groupMaterials[bodies[body].group]) != 0;
+                const auto index = bodies[body].group;
+                auto&      group = groups[index];
 
-                if (group.block == BSPWaterVolumeBlock::None && (bLava || bOpaqueMaterial))
+                if (!IsOpaqueBody(m_Sources[model], bodies[body], faceMaterials))
+                    allOpaque[index] = false;
+
+                if (group.block == BSPWaterVolumeBlock::None && opaqueMaterials.count(groupMaterials[index]) != 0)
                     group = MakeGroup(BSPWaterVolumeBlock::OpaqueLiquid, model, body, group.bodyCount);
             }
+        }
+
+        for (std::size_t group = 0; group < groups.size(); ++group)
+        {
+            if (allOpaque[group])
+                groups[group].block = BSPWaterVolumeBlock::OpaqueLiquid;
         }
     }
 

@@ -99,7 +99,7 @@ constexpr float s_LiquidRoughness     = 0.02f;
 constexpr int   s_NodeNameIndexDigits = 4;
 
 //What lava emits of its texture, relative to the radiance the map's baseline exposure shows as 1. GoldSrc draws lava at
-//its texture's full brightness, whatever the light around it.
+//its texture's full brightness, whatever the light around it; the value matches that in game on q1_start.
 constexpr double s_LavaEmission = 1.25;
 
 //How far the faces of lava stand off their planes, in GoldSrc units (see OffsetLavaFaces).

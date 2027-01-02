@@ -55,7 +55,7 @@ static void AddExportedWaterFaces(const BSPConversionSource& source, const CBSPM
 
     for (const auto& primitive : geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)])
     {
-        //The faces are thin water still, which no medium names.
+        //No volume exists yet, so no medium gives a material its liquid: the texture's name does.
         if (IsLavaLiquid(GetMaterialLiquidType(source, registry.GetKeys()[primitive.material], {})))
             waterSource.opaqueMaterials.insert(primitive.material);
 
@@ -106,8 +106,7 @@ static BSPWaterVolumeBlock GetBrushWaterBlock(const BSPEntityInfo& info, std::ui
     return modelEntities > 1 ? BSPWaterVolumeBlock::SharedModel : BSPWaterVolumeBlock::None;
 }
 
-//A brush water entity's water: its model at the entity's origin, with its skin, and why its bodies cannot be volumes;
-//only water that may be a volume needs its faces.
+//A brush water entity's water: its model at the entity's origin, with its skin, and why its bodies cannot be volumes.
 static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const BSPModelGeometry& geometry, const BSPBrushWaterEntity& brush, BSPWaterVolumeBlock block)
 {
     const auto  model = source.reader.ReadModel(brush.model);
@@ -123,8 +122,7 @@ static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& sour
     waterSource.bMoves             = brush.bMoves;
     waterSource.block              = block;
 
-    if (block == BSPWaterVolumeBlock::None)
-        AddExportedWaterFaces(source, registry, geometry, waterSource);
+    AddExportedWaterFaces(source, registry, geometry, waterSource);
 
     return waterSource;
 }
@@ -278,11 +276,13 @@ static void ReportWaterPushFailures(const BSPMapWaterVolumes& water, CConversion
                 continue;
 
             const auto group = volume.group;
+            const auto block = water.volumes.groups[group].block;
 
-            if (water.volumes.groups[group].block == BSPWaterVolumeBlock::OpaqueLiquid)
+            //Opaque liquid is meant to stay thin: its failures degrade nothing.
+            if (block == BSPWaterVolumeBlock::OpaqueLiquid)
                 continue;
 
-            const auto status = water.volumes.groups[group].block == BSPWaterVolumeBlock::None ? "volume" : "thin water";
+            const auto status = block == BSPWaterVolumeBlock::None ? "volume" : "thin water";
             const auto prefix = "water group " + std::to_string(group) + " (" + status + "), body " + std::to_string(body) + " of " + DescribeWaterSource(water, model) + " closed but push failed: ";
             for (const auto& failure : volume.failures)
                 diagnostics.Report(DiagnosticSeverity::Info, DiagnosticCode::WaterVolumeDegraded, prefix + DescribePushFailure(failure));

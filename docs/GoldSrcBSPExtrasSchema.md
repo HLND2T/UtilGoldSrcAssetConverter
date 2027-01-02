@@ -128,8 +128,8 @@ no volume.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `id` | integer | the volume, the same in every model with bodies of it; the asset's volumes are numbered 0 to their count minus 1, within the asset, not across conversions |
-| `contents` | integer | the bodies' liquid contents: `-3` water (water currents included), `-4` slime, `-5` lava |
-| `liquidType` | string | `"water"`, `"slime"` or `"lava"` by `contents` |
+| `contents` | integer | the bodies' liquid contents: `-3` water (water currents included) or `-4` slime; before version 19 also `-5` lava, which is no volume since |
+| `liquidType` | string | `"water"` or `"slime"` by `contents`; before version 19 also `"lava"` |
 | `material` | integer | the glTF material of the volume's surface and shell |
 | `surfacePrimitive` | integer | the primitive of the model's water mesh holding the bodies' surface: the triangles on their water faces, with the faces' records and texture coordinates; `-1` when the bodies have none here |
 | `shellPrimitive` | integer | the primitive of the model's water mesh holding the rest of the bodies' boundary, pushed behind the solid (`waterVolumeShell`); `-1` when water faces cover all of it |
