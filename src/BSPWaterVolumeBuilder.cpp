@@ -182,6 +182,7 @@ public:
         AssignGroups(RelateWaterBodies(m_Placed));
 
         const auto groupMaterials = MarkSeveralMaterialGroups();
+        MarkOpaqueGroups(groupMaterials);
         MarkNoSurfaceGroups(groupMaterials);
         AssignGroupMaterials(groupMaterials);
         DropThinWaterMeshes();
@@ -385,6 +386,29 @@ private:
         }
 
         return groupMaterials;
+    }
+
+    //Makes the volume groups of lava, and those whose surfaces are drawn with an opaque material, OpaqueLiquid,
+    //groupMaterials being MarkSeveralMaterialGroups'.
+    void MarkOpaqueGroups(const std::vector<std::uint32_t>& groupMaterials)
+    {
+        auto& groups = m_Volumes.groups;
+
+        for (std::size_t model = 0; model < m_Sources.size(); ++model)
+        {
+            const auto& bodies          = m_Volumes.models[model].bodies;
+            const auto& opaqueMaterials = m_Sources[model].opaqueMaterials;
+
+            for (std::size_t body = 0; body < bodies.size(); ++body)
+            {
+                auto&      group           = groups[bodies[body].group];
+                const bool bLava           = bodies[body].contents == BSPContentsLava;
+                const bool bOpaqueMaterial = opaqueMaterials.count(groupMaterials[bodies[body].group]) != 0;
+
+                if (group.block == BSPWaterVolumeBlock::None && (bLava || bOpaqueMaterial))
+                    group = MakeGroup(BSPWaterVolumeBlock::OpaqueLiquid, model, body, group.bodyCount);
+            }
+        }
     }
 
     //Makes the volume groups without a surface NoSurface, groupMaterials being MarkSeveralMaterialGroups'.

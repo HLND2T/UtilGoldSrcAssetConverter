@@ -383,6 +383,25 @@ static void TestPoolOfTwoMaterials()
     Require(body.mesh.triangles.empty() && body.surface.empty(), "a body that stays thin water keeps no mesh");
 }
 
+//A pool of lava, or one whose surface is drawn with an opaque material, is no volume.
+static void TestOpaquePools()
+{
+    const auto lavaHull = MakeHull(BSPContentsLava);
+    const auto lava     = BuildWaterVolumes(lavaHull, {MakeWorldSource(lavaHull, s_WaterMaterial)});
+    Require(lava.groups.size() == 1 && lava.groups.front().block == BSPWaterVolumeBlock::OpaqueLiquid, "a pool of lava is no volume");
+
+    const auto hull        = MakeHull();
+    auto       source      = MakeWorldSource(hull, s_WaterMaterial);
+    source.opaqueMaterials = {s_OtherWaterMaterial};
+    Require(BuildWaterVolumes(hull, {source}).groups.front().block == BSPWaterVolumeBlock::None, "another opaque material leaves the pool a volume");
+
+    source.opaqueMaterials = {s_WaterMaterial};
+    const auto  opaque     = BuildWaterVolumes(hull, {source});
+    const auto& body       = opaque.models.front().bodies.front();
+    Require(opaque.groups.front().block == BSPWaterVolumeBlock::OpaqueLiquid, "a pool under an opaque surface is no volume");
+    Require(body.mesh.triangles.empty() && body.surface.empty(), "an opaque pool keeps no mesh");
+}
+
 //A pool without turbulent faces has no material to draw its volume with: it stays thin water.
 static void TestPoolWithoutSurface()
 {
@@ -699,6 +718,7 @@ int main()
     TestThinPoolKeepsPushFailures();
     TestPoolOfOneMaterialInTwoFaces();
     TestPoolOfTwoMaterials();
+    TestOpaquePools();
     TestPoolWithoutSurface();
     TestWithoutWater();
     TestOutOfBudget();

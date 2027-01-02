@@ -355,14 +355,16 @@ nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint3
     return extras;
 }
 
-//Liquid of a water texture by the compilers' naming convention (ZHLT's TextureContents): "!lava"/"*lava" is lava,
-//"!slime"/"*slime" slime, other turbulent textures water. The leaf contents are not read.
+//Liquid of a water texture by its name: lava when it holds "lava" in any case, as "!lava1", "!PRXLAVA" and "!mod_lava"
+//do, slime by the compilers' naming convention (ZHLT's TextureContents), "!slime"/"*slime", and water for other turbulent
+//textures. The compilers take only "!lava"/"*lava" for lava, but maps give their own textures lava by an entity's skin.
+//The leaf contents are not read.
 const char* GetLiquidType(const std::string& name)
 {
     constexpr char s_Lava[]  = "lava";
     constexpr char s_Slime[] = "slime";
 
-    if (name.size() > 1 && name.compare(1, sizeof(s_Lava) - 1, s_Lava) == 0)
+    if (ToLowerASCII(name).find(s_Lava) != std::string::npos)
         return "lava";
 
     if (name.size() > 1 && name.compare(1, sizeof(s_Slime) - 1, s_Slime) == 0)

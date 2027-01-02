@@ -250,6 +250,8 @@ glass of a model with other surfaces a mesh of its own (see "Glass"). ConverterV
 a data file, with the intensities maps were compiled with and entries for single maps, and makes up for the hue of
 their textures (see "Texture lights"). ConverterVersion 52 and extras schema 18 make slime murky: it lets a quarter of
 the light through, shows its texture as its base color and absorbs light in its volumes (see "Materials and textures").
+ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture, emits it and has no volumes (see
+"Materials and textures").
 
 ### Water of brush entities
 
@@ -745,13 +747,26 @@ of `_2`, `_3` and so on, as the shadow proxy names the world material its masked
 Sky materials are a sky-blue placeholder (`isGoldSrcSky: true`); the sky box itself is converted separately (see
 "Sky box"). Water materials are double sided and name their liquid, with `KHR_materials_transmission` and
 `KHR_materials_ior` so path tracers refract through them: water uses the `water*` options (transmission 1, IOR 1.333,
-roughness 0.02 by default), slime and lava use built-in defaults (slime transmission 0.25 and IOR 1.333, lava transmission 1 and IOR 1.5, both
-roughness 0.02). Transmission is tinted by the base color and GoldSrc liquid textures are dark, so transmissive water
-and lava keep the default white base color; their texture stays in the asset, as the material extras' `liquidTexture`,
+roughness 0.02 by default), slime built-in values (transmission 0.25, IOR 1.333, roughness 0.02), and lava neither
+extension. Transmission is tinted by the base color and GoldSrc liquid textures are dark, so transmissive water
+keeps the default white base color; its texture stays in the asset, as the material extras' `liquidTexture`,
 and a missing one still gives the magenta placeholder. Slime is murky instead (HLND2T/HLND2T-DiligentGraphics#3088):
 its texture is its base color, whose diffuse reflection is most of what it shows, as GoldSrc draws it nearly opaque,
 and which tints the little light it lets through. It looks the same whether its water is a volume or stays thin. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
-transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
+transmission, IOR or volume extensions and keeps the texture as the base color.
+
+Lava is opaque whatever the options (HLND2T/HLND2T-DiligentGraphics#3105): a diffuse surface with its texture as its base
+color, without ripples, that also emits the texture, as GoldSrc draws it at full brightness in the dark. The emission's
+strength is `1.25 * 2^-baselineExposureEV`, 1.25 times what the map's baseline exposure shows as 1, so that lava looks
+the same whatever units the map's lights are in (calibrated in game against GoldSrc's brightness on q1_start); an exposure written into the manifest by hand does not change it, and the map has
+to be converted again. A zero `emissiveScale` turns it off. Lava is no texture light: `area-lights.json` leaves it out,
+so Forward+ lights nothing by it, while a path tracer does, as by any emissive surface. Each face stands 1/32 GoldSrc unit
+off its plane, along its normal: the compile tools mirror most liquid faces, and of two coincident faces a path tracer
+may hit the back of the mirrored one, which emits nothing. What looks like lava is told by
+the texture's name alone, one that holds `lava` in any case (`!lava1`, `!PRXLAVA`, `!mod_lava`): a pool of lava contents
+under another texture looks like that texture's liquid, as maps give water and slime lava contents for the damage.
+
+The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes (see
 "Water volumes"): they are validated (color components in (0, 1], white meaning no absorption; distance finite and
 above 0) and part of the cache key, which `area-lights.json` records; the attenuation goes to the volumes' materials
@@ -759,7 +774,7 @@ and changes no thin water.
 ### Water ripples
 
 GoldSrc waves its water faces (`EmitWaterPolys`); the package keeps the faces flat and lets the renderer ripple them per
-pixel instead. Each transmissive liquid's material, a water volume's too, reads the converter's built-in water normal
+pixel instead. Each transmissive liquid's material (not lava's), a water volume's too, reads the converter's built-in water normal
 map as its `normalTexture`, on the faces' texture coordinates (`TEXCOORD_0`, the miptex's texels divided by its size)
 with a repeating sampler, scaled by `waterRippleStrength` (default 1). The material extras' `waterRipple` gives the
 scroll velocities of its four layers in texture coordinates per second, those of the water shader of MetaHookSv's
@@ -810,7 +825,9 @@ found:
 - welding a body's mesh leaves a water face of its surface without triangles, as a strip narrower than the weld's
   reach between two faces is: the volume would draw none of it;
 - the water faces of the group have more than one texture, or the group has none, so there is no one material to
-  draw it with.
+  draw it with;
+- the group is lava, by its contents or by its texture's name, which is opaque. This is no degradation: it is not
+  reported or counted as one.
 
 When uniform pushes fail even at 1/8 unit, a body without liquid boundary triangles can retry locally if its
 last wall triangle check found a flip, lost area or contact with its own water. The retry limits movement near

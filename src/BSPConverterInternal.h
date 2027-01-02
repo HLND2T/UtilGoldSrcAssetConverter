@@ -382,9 +382,9 @@ struct BSPMapWaterVolumes
 //Builds the volumes of the map's water (BSPWaterVolumeConverter.cpp), when the options export them, from the water
 //faces the geometry exports: the world's water and, when the options keep brush entities, each brush water entity's
 //(see BuildWaterVolumes), each entity's model placed as its node is. Each group that stays thin water is a
-//WaterVolumeDegraded diagnostic, and the bodies and groups are counted in the statistics. Empty when the options
-//export no volumes.
-BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
+//WaterVolumeDegraded diagnostic, and the bodies and groups are counted in the statistics; lava, which is opaque, is
+//neither a volume nor degraded. registry holds the materials of the models. Empty when the options export no volumes.
+BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics);
 
 //Takes the faces out of the thin water primitives and returns their records by face (BSPWaterVolumeConverter.cpp): the
 //other faces keep their order, their records and their vertices, renumbered, and a thin primitive left without faces is
@@ -547,9 +547,16 @@ struct BSPEmissiveFrame
 //show, which has no entity to change its state, or those of any state.
 std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& material, bool bWorld);
 
-//Liquid of a water texture by the compilers' naming convention (see BSPMetadataWriter.cpp): "lava" for lava,
-//"slime" for slime, "water" for other turbulent textures.
+//Liquid of a water texture by its name (see BSPMetadataWriter.cpp): "lava" for a name that holds it in any case, "slime"
+//for slime by the compilers' naming convention, "water" for other turbulent textures.
 const char* GetLiquidType(const std::string& name);
+
+//The liquid of a water material: a water volume's by the contents of its bodies, thin water's by its miptex name, water
+//without miptex.
+const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media);
+
+//Whether a liquid type is lava, the one liquid that is opaque and glows.
+bool IsLavaLiquid(const char* szLiquid);
 
 //Display name of a miptex slot, or "missing" without one.
 std::string GetMiptexName(const BSPConversionSource& source, std::uint32_t miptex);

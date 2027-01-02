@@ -46,14 +46,19 @@ static std::vector<std::uint32_t> CountModelEntities(const BSPConversionSource& 
     return counts;
 }
 
-//The water faces the geometry exports for a model, as the turbulent faces of its water, each with its material. The faces
-//a surface material list makes water bound no water of the map, and are left out.
-static void AddExportedWaterFaces(const CBSPFileReader& reader, const BSPModelGeometry& geometry, BSPWaterVolumeSource& waterSource)
+//The water faces the geometry exports for a model, as the turbulent faces of its water, each with its material, those of
+//lava being opaque. The faces a surface material list makes water bound no water of the map, and are left out.
+static void AddExportedWaterFaces(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const BSPModelGeometry& geometry, BSPWaterVolumeSource& waterSource)
 {
+    const auto&          reader = source.reader;
     std::vector<Vector3> polygon;
 
     for (const auto& primitive : geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)])
     {
+        //The faces are thin water still, which no medium names.
+        if (IsLavaLiquid(GetMaterialLiquidType(source, registry.GetKeys()[primitive.material], {})))
+            waterSource.opaqueMaterials.insert(primitive.material);
+
         for (const auto& record : primitive.faces)
         {
             if (record.sourceSurface == BSPNoSurface)
@@ -78,7 +83,7 @@ static void AddExportedWaterFaces(const CBSPFileReader& reader, const BSPModelGe
 }
 
 //The world's water: model 0 where it is, in its own bounds.
-static BSPWaterVolumeSource MakeWorldWaterSource(const BSPConversionSource& source, const BSPModelGeometry& geometry)
+static BSPWaterVolumeSource MakeWorldWaterSource(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const BSPModelGeometry& geometry)
 {
     const auto world = source.reader.ReadModel(BSPWorldModel);
 
@@ -87,7 +92,7 @@ static BSPWaterVolumeSource MakeWorldWaterSource(const BSPConversionSource& sour
     waterSource.placement.model  = BSPWorldModel;
     waterSource.placement.mins   = {world.mins.x, world.mins.y, world.mins.z};
     waterSource.placement.maxs   = {world.maxs.x, world.maxs.y, world.maxs.z};
-    AddExportedWaterFaces(source.reader, geometry, waterSource);
+    AddExportedWaterFaces(source, registry, geometry, waterSource);
 
     return waterSource;
 }
@@ -103,7 +108,7 @@ static BSPWaterVolumeBlock GetBrushWaterBlock(const BSPEntityInfo& info, std::ui
 
 //A brush water entity's water: its model at the entity's origin, with its skin, and why its bodies cannot be volumes;
 //only water that may be a volume needs its faces.
-static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& source, const BSPModelGeometry& geometry, const BSPBrushWaterEntity& brush, BSPWaterVolumeBlock block)
+static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const BSPModelGeometry& geometry, const BSPBrushWaterEntity& brush, BSPWaterVolumeBlock block)
 {
     const auto  model = source.reader.ReadModel(brush.model);
     const auto& info  = source.entityInfos[brush.entity];
@@ -119,19 +124,19 @@ static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& sour
     waterSource.block              = block;
 
     if (block == BSPWaterVolumeBlock::None)
-        AddExportedWaterFaces(source.reader, geometry, waterSource);
+        AddExportedWaterFaces(source, registry, geometry, waterSource);
 
     return waterSource;
 }
 
 //The water the map places, the world's then, when the options keep brush entities, each brush water entity's, and the
 //entity in the lump of each.
-static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, std::vector<std::uint32_t>& entities)
+static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPModelGeometry>& models, std::vector<std::uint32_t>& entities)
 {
     const auto modelEntities = CountModelEntities(source);
 
     std::vector<BSPWaterVolumeSource> waterSources;
-    waterSources.push_back(MakeWorldWaterSource(source, models[BSPWorldModel]));
+    waterSources.push_back(MakeWorldWaterSource(source, registry, models[BSPWorldModel]));
     entities.push_back(s_WorldWaterPlacementEntity);
 
     //The asset leaves out brush entities, so their water neither meets the world's nor joins its volumes.
@@ -141,7 +146,7 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
     for (const auto& brush : FindBrushWaterEntities(source.entities, source.entityInfos))
     {
         const auto block = GetBrushWaterBlock(source.entityInfos[brush.entity], modelEntities[brush.model]);
-        waterSources.push_back(MakeBrushWaterSource(source, models[brush.model], brush, block));
+        waterSources.push_back(MakeBrushWaterSource(source, registry, models[brush.model], brush, block));
         entities.push_back(brush.entity);
     }
 
@@ -181,6 +186,8 @@ static const char* DescribeWaterVolumeBlock(BSPWaterVolumeBlock block)
             return "the group has no water surface";
         case BSPWaterVolumeBlock::LostSurface:
             return "a water surface face is narrower than the mesh's welding";
+        case BSPWaterVolumeBlock::OpaqueLiquid:
+            return "the liquid is opaque";
         case BSPWaterVolumeBlock::None:
             break;
     }
@@ -270,7 +277,11 @@ static void ReportWaterPushFailures(const BSPMapWaterVolumes& water, CConversion
             if (volume.failures.empty())
                 continue;
 
-            const auto group  = volume.group;
+            const auto group = volume.group;
+
+            if (water.volumes.groups[group].block == BSPWaterVolumeBlock::OpaqueLiquid)
+                continue;
+
             const auto status = water.volumes.groups[group].block == BSPWaterVolumeBlock::None ? "volume" : "thin water";
             const auto prefix = "water group " + std::to_string(group) + " (" + status + "), body " + std::to_string(body) + " of " + DescribeWaterSource(water, model) + " closed but push failed: ";
             for (const auto& failure : volume.failures)
@@ -279,7 +290,8 @@ static void ReportWaterPushFailures(const BSPMapWaterVolumes& water, CConversion
     }
 }
 
-//Reports the groups that stay thin water, and the models whose water exceeded the budget before it had bodies.
+//Reports the groups that stay thin water, and the models whose water exceeded the budget before it had bodies. Lava,
+//which is opaque, loses nothing by having no volume.
 static void ReportDegradedWaterVolumes(const BSPMapWaterVolumes& water, CConversionDiagnostics& diagnostics)
 {
     const auto& volumes = water.volumes;
@@ -297,7 +309,7 @@ static void ReportDegradedWaterVolumes(const BSPMapWaterVolumes& water, CConvers
     {
         const auto& degraded = volumes.groups[group];
 
-        if (degraded.block == BSPWaterVolumeBlock::None)
+        if (degraded.block == BSPWaterVolumeBlock::None || degraded.block == BSPWaterVolumeBlock::OpaqueLiquid)
             continue;
 
         const auto bodies  = std::to_string(degraded.bodyCount) + (degraded.bodyCount == 1 ? " body" : " bodies");
@@ -307,7 +319,7 @@ static void ReportDegradedWaterVolumes(const BSPMapWaterVolumes& water, CConvers
     }
 }
 
-//The counts of the water bodies and groups.
+//The counts of the water bodies and groups. A group of lava is neither a volume nor degraded.
 static void CountWaterVolumes(const BSPWaterVolumes& volumes, ConversionStatistics& statistics)
 {
     for (const auto& model : volumes.models)
@@ -315,6 +327,9 @@ static void CountWaterVolumes(const BSPWaterVolumes& volumes, ConversionStatisti
 
     for (const auto& group : volumes.groups)
     {
+        if (group.block == BSPWaterVolumeBlock::OpaqueLiquid)
+            continue;
+
         if (group.block != BSPWaterVolumeBlock::None)
         {
             ++statistics.degradedWaterGroupCount;
@@ -326,7 +341,7 @@ static void CountWaterVolumes(const BSPWaterVolumes& volumes, ConversionStatisti
     }
 }
 
-BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics)
+BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPModelGeometry>& models, CConversionDiagnostics& diagnostics, ConversionStatistics& statistics)
 {
     BSPMapWaterVolumes water;
 
@@ -341,7 +356,7 @@ BSPMapWaterVolumes BuildBSPWaterVolumes(const BSPConversionSource& source, const
         return water;
     }
 
-    const auto waterSources = MakeWaterVolumeSources(source, models, water.entities);
+    const auto waterSources = MakeWaterVolumeSources(source, registry, models, water.entities);
 
     for (const auto& waterSource : waterSources)
         water.placements.push_back(waterSource.placement);

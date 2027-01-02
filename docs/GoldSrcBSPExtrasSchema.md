@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 18 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 19 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 19 leaves `liquidTexture` and `waterRipple` out of the materials of lava (HLND2T/HLND2T-DiligentGraphics#3105),
+which is opaque and has its texture as its base colour, and lava is in no `waterVolumes` (see "Material extras").
 
 Version 18 leaves `liquidTexture` out of the materials of transmissive slime (HLND2T/HLND2T-DiligentGraphics#3088), whose
 base colour is now that texture (see "Material extras").
@@ -324,13 +327,13 @@ Face record columns:
 | `surfaceType` | string | `"regular"`, `"sky"` or `"water"`; `"skybox"` for the `Sky_Box` faces (see below) |
 | `isGoldSrcSky` | boolean | sky material: the runtime draws the sky box there (the material is a placeholder colour) |
 | `placeholder` | boolean | the base colour is a placeholder, not the texture (sky) |
-| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the compilers' name convention (`!lava`, `*slime`, …); a water volume's by its bodies' contents |
+| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the texture's name: the compilers' convention (`*slime`, …), and since version 19 `"lava"` for any name that holds `lava`, in any case (`!PRXLAVA`); a water volume's by its bodies' contents |
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture; `false` for the faces a surface material list makes water (see `BSPConversion.md`, "Surface materials"), whose face records have no `sourceSurface` |
 | `mirror` | boolean | `true` for the faces a surface material list makes a mirror, a smooth metal; absent otherwise |
 | `waterSide` | boolean | `true` for the thin water faces of a brush model whose plane is not horizontal, which GoldSrc draws only with `gl_watersides` (see `BSPConversion.md`, "Water of brush entities"); absent otherwise |
 | `waterPlaneDistance` | number | the thin water faces of a brush model not shown only by static props: the distance of their plane as the file stores it, in GoldSrc units of the model's space; a renderer leaves them out of an entity whose bounds' bottom where it is drawn, plus a unit, is at least this (see `BSPConversion.md`, "Water of brush entities"); absent for other faces |
-| `liquidTexture` | integer | transmissive water and lava (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque, its texture is missing or, from version 18, it is slime, whose base colour is the texture |
+| `liquidTexture` | integer | transmissive water (a transmission extension): the glTF texture of the miptex, which the base colour leaves out because transmission is tinted by it; absent when the liquid is opaque, its texture is missing or, from version 18, it is slime, or from version 19 lava, whose base colour is the texture |
 | `waterRipple` | object | transmissive liquids (a transmission extension), unless the options turn ripples off: `{scrollVelocities: [[u, v], ...]}`, the velocity of each layer of the material's `normalTexture` (the built-in water normal map) in its texture coordinates per second; a renderer samples the normal map once per layer, each offset by its velocity times the scene time, and averages them (see `BSPConversion.md`, "Water ripples"); absent otherwise |
 | `occludesLights` | boolean | `false` for the faces of a model that holds a point light (see "Node extras: entities") and for glass: a renderer leaves them out of shadow rays, and the shadow proxy leaves them out of its casters; absent otherwise, when the faces shadow lights |
 | `glass` | boolean | `true` for the glass faces of a translucent brush model (see `BSPConversion.md`, "Glass"), a glass material of transmission and IOR extensions, thin or, with `KHR_materials_volume`, a volume (since ConverterVersion 44); absent otherwise |

@@ -87,18 +87,23 @@ constexpr char s_DefaultResourceName[]    = "map";
 constexpr char s_ExternalImageDirectory[] = "textures/";
 constexpr char s_UnlitExtension[]         = "KHR_materials_unlit";
 
-//Dielectric defaults of slime and lava; the water* options cover water only. Slime is murky: most of its light is its
+//Dielectric defaults of slime; the water* options cover water only. Slime is murky: most of its light is its
 //texture's diffuse reflection, and its medium takes the average color of its texture from light over
 //s_SlimeAttenuationDistance GoldSrc units. s_MinSlimeAttenuation keeps the absorption of black texels finite.
-constexpr float  s_LavaTransmission         = 1.0f;
 constexpr float  s_SlimeTransmission        = 0.25f;
 constexpr double s_SlimeAttenuationDistance = 256.0;
 constexpr double s_MinSlimeAttenuation      = 1e-4;
 
 constexpr float s_SlimeIOR            = 1.333f;
-constexpr float s_LavaIOR             = 1.5f;
 constexpr float s_LiquidRoughness     = 0.02f;
 constexpr int   s_NodeNameIndexDigits = 4;
+
+//What lava emits of its texture, relative to the radiance the map's baseline exposure shows as 1. GoldSrc draws lava at
+//its texture's full brightness, whatever the light around it.
+constexpr double s_LavaEmission = 1.25;
+
+//How far the faces of lava stand off their planes, in GoldSrc units (see OffsetLavaFaces).
+constexpr float s_LavaFaceOffset = 1.0f / 32;
 
 //The layers of a transmissive liquid's water normal map, and the components of a velocity in its texture coordinates.
 constexpr std::size_t s_WaterRippleLayers  = 4;
@@ -784,6 +789,7 @@ static std::string MakeUniqueMaterialName(const std::string& name, std::set<std:
 //The liquid type of water (GetLiquidType), which the water* options cover.
 constexpr char s_WaterLiquid[] = "water";
 constexpr char s_SlimeLiquid[] = "slime";
+constexpr char s_LavaLiquid[]  = "lava";
 
 static bool IsWaterLiquid(const char* szLiquid)
 {
@@ -795,8 +801,47 @@ static bool IsSlimeLiquid(const char* szLiquid)
     return std::strcmp(szLiquid, s_SlimeLiquid) == 0;
 }
 
-//Transmission, IOR and roughness of a liquid boundary. The water* options cover water only; slime and lava take the
-//defaults above (lava refracts more as the denser liquid). A zero waterTransmissionFactor keeps every liquid opaque.
+bool IsLavaLiquid(const char* szLiquid)
+{
+    return std::strcmp(szLiquid, s_LavaLiquid) == 0;
+}
+
+//The emission of lava through its texture. It follows the baseline exposure rather than the light multipliers, so that
+//lava looks the same on maps of every light unit; a zero emissiveScale turns it off with the texture lights.
+static std::array<double, RGBChannels> MakeLavaEmission(const BSPConversionOptions& options)
+{
+    const double strength = options.emissiveScale > 0 ? s_LavaEmission * std::exp2(-static_cast<double>(options.baselineExposureEV)) : 0;
+
+    return {strength, strength, strength};
+}
+
+//Moves the faces of lava off their planes, each along its normal. The compile tools mirror most liquid faces, and a path
+//tracer that hits one of two coincident faces at random sees the back of the mirrored one, which emits nothing: apart,
+//the face towards the viewer comes first from either side.
+static void OffsetLavaFaces(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPWaterVolumeMedium>& media, std::vector<BSPModelGeometry>& models)
+{
+    for (auto& model : models)
+    {
+        for (auto& primitive : model.primitives[static_cast<std::size_t>(BSPGeometryKind::Water)])
+        {
+            if (!IsLavaLiquid(GetMaterialLiquidType(source, registry.GetKeys()[primitive.material], media)))
+                continue;
+
+            for (std::size_t vertex = 0; vertex < primitive.positions.size(); ++vertex)
+            {
+                auto&       position = primitive.positions[vertex];
+                const auto& normal   = primitive.normals[vertex];
+
+                position.x += normal.x * s_LavaFaceOffset;
+                position.y += normal.y * s_LavaFaceOffset;
+                position.z += normal.z * s_LavaFaceOffset;
+            }
+        }
+    }
+}
+
+//Transmission, IOR and roughness of the boundary of water or slime. The water* options cover water only; slime takes
+//the defaults above. A zero waterTransmissionFactor keeps both opaque.
 static void GetLiquidDielectric(const BSPConversionOptions& options, const char* szLiquid, float& transmission, float& ior, float& roughness)
 {
     if (IsWaterLiquid(szLiquid))
@@ -807,19 +852,15 @@ static void GetLiquidDielectric(const BSPConversionOptions& options, const char*
         return;
     }
 
-    const bool bSlime = IsSlimeLiquid(szLiquid);
-
-    transmission = bSlime ? s_SlimeTransmission : s_LavaTransmission;
-    ior          = bSlime ? s_SlimeIOR : s_LavaIOR;
+    transmission = s_SlimeTransmission;
+    ior          = s_SlimeIOR;
     roughness    = s_LiquidRoughness;
 
     if (options.waterTransmissionFactor <= 0)
         transmission = 0;
 }
 
-//The liquid of a water material: a water volume's by the contents of its bodies, thin water's by its miptex name, water
-//without miptex.
-static const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media)
+const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media)
 {
     if (key.waterVolume != BSPNoWaterVolume)
         return GetLiquidContentsType(media[key.waterVolume].contents);
@@ -859,7 +900,7 @@ static std::array<double, RGBChannels> MakeSlimeAttenuationColor(const std::arra
 
 //KHR_materials_volume of a water volume's material: its medium's thickness in the mesh's units (GoldSrc units, which
 //the root node scales), and its attenuation: the options' for water, and for slime that of its texture, whose linear
-//average is *pAverage, null for a missing one. Slime without texture and lava absorb nothing.
+//average is *pAverage, null for a missing one. Slime without texture absorbs nothing.
 static tinygltf::Value MakeVolumeExtension(const BSPConversionOptions& options, const char* szLiquid, const BSPWaterVolumeMedium& medium, const std::array<double, RGBChannels>* pAverage)
 {
     tinygltf::Value::Object volume;
@@ -925,18 +966,22 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
         const auto slot = key.binding == MissingBinding ? NoMiptexIndex : source.bindingSlots[key.binding];
 
-        //Water, slime and lava are thin dielectric boundaries, and a water volume's material closes its medium. The
-        //water* options cover water only, and a zero transmission factor keeps every liquid opaque (the roughness
-        //below still applies).
+        //Water and slime are thin dielectric boundaries, and a water volume's material closes its medium. The water*
+        //options cover water only, and a zero transmission factor keeps both opaque (the roughness below still
+        //applies). Lava is opaque and glows, as diffuse as the surfaces around it.
         float       transmission{};
         float       ior{};
         float       roughness{};
         const char* szLiquid{};
+        bool        bLava{};
 
         if (key.kind == BSPGeometryKind::Water)
         {
             szLiquid = GetMaterialLiquidType(source, key, media);
-            GetLiquidDielectric(options, szLiquid, transmission, ior, roughness);
+            bLava    = IsLavaLiquid(szLiquid);
+
+            if (!bLava)
+                GetLiquidDielectric(options, szLiquid, transmission, ior, roughness);
         }
 
         //Glass faces are glass of their own (FindBSPGlassModels), thin or a volume (AddBSPGlassVolumes).
@@ -992,13 +1037,15 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
 
             if (key.kind == BSPGeometryKind::Surface)
                 AddTextureLight(material, GetMiptexEmission(source, slot, textures));
+            else if (bLava)
+                AddTextureLight(material, MakeLavaEmission(options));
 
             bEmissiveMaterial |= material.extensions.count(EmissiveStrengthExtension) != 0;
         }
 
-        const bool bTransmissive = key.kind == BSPGeometryKind::Water || key.glassAmount;
+        const bool bDielectricBoundary = (key.kind == BSPGeometryKind::Water && !bLava) || key.glassAmount;
 
-        if (bTransmissive)
+        if (bDielectricBoundary)
         {
             material.pbrMetallicRoughness.roughnessFactor = roughness;
 
@@ -1035,9 +1082,9 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
             material.pbrMetallicRoughness.roughnessFactor = s_MirrorRoughness;
         }
 
-        //Liquids, glass and mirrors shine; every other surface but the unlit sky reflects light as GoldSrc's do, diffusely
-        //alone.
-        const bool bDiffuse = !bTransmissive && !bMirror && key.kind != BSPGeometryKind::Sky;
+        //Water, slime, glass and mirrors shine; every other surface but the unlit sky reflects light as GoldSrc's do,
+        //diffusely alone.
+        const bool bDiffuse = !bDielectricBoundary && !bMirror && key.kind != BSPGeometryKind::Sky;
 
         if (bDiffuse)
         {
@@ -2262,11 +2309,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     CountFaces(models, statistics, diagnostics);
 
     //The volume groups replace their thin water faces with their surfaces and shells.
-    auto water = BuildBSPWaterVolumes(source, models, diagnostics, statistics);
+    auto water = BuildBSPWaterVolumes(source, materials, models, diagnostics, statistics);
     AddBSPWaterVolumeGeometry(source, water, materials, models);
 
     //The thin water of the brush models is sorted by its planes, for GoldSrc's rules of a brush entity's water.
     SeparateBrushWaterPlanes(source, renderFlags, materials, models, diagnostics);
+    OffsetLavaFaces(source, materials, water.media, models);
 
     const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
 
