@@ -253,7 +253,8 @@ the light through, shows its texture as its base color and absorbs light in its 
 ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture, emits it and has no volumes (see
 "Materials and textures"). ConverterVersion 54 and extras schema 20 find the lava whose texture's name does not tell it, by
 its contents and its texture's color (see "Materials and textures"). ConverterVersion 55 and extras schema 21 repeat the
-textures of liquids every 64 texels, as GoldSrc does (see "Materials and textures").
+textures of liquids every 64 texels, as GoldSrc does (see "Materials and textures"). ConverterVersion 56 and extras
+schema 22 make thin liquids slime by their contents, and blood by its name (see "Materials and textures").
 
 ### Water of brush entities
 
@@ -782,6 +783,11 @@ lava, as maps give blood, slime and water lava contents for the damage, nor does
   towards orange would still be taken for lava.
 - A texture that cannot be resolved has no color.
 
+Under a name that tells no liquid, slime contents make a face slime by themselves (HLND2T/HLND2T-DiligentGraphics#3116),
+found as lava contents are (a `skin` of -4): of the liquids on slime contents of the same 424 maps, such as `!radio`,
+`!toxicgrn` and `!NUKAGE`, none looks like clear water, and water volumes take their liquid from the contents too. A
+liquid whose name holds `blood`, in any case (`!BLOOD2`), is slime whatever its contents, which maps mix.
+
 Any other pool of lava contents looks like its texture's liquid. A face that a surface material list makes water is
 water, whatever its texture's name and color.
 
@@ -876,7 +882,8 @@ do not add to the number of degraded groups.
 The volumes are numbered from 0 in the asset (`id`), in the order of their groups; the groups that stay thin water
 have no number, and the numbers in `WaterVolumeDegraded` diagnostics are the groups', not volumes'. Each volume has a
 material of its own: its water faces' material, with the volume's `id` in the extras' `waterVolume`
-and its liquid by the contents of its bodies (`liquidType`, which then gives its transmission and IOR). It is
+and its liquid (`liquidType`, which then gives its transmission and IOR): slime when its water faces are, by their
+texture's name, and else by the contents of its bodies. It is
 single-sided, as `KHR_materials_volume` asks, and its `KHR_materials_volume` has `thicknessFactor` the volume's height
 from its surface down to its lowest point, the height of its surfaces and shells, in GoldSrc units like the mesh, and for water the options'
 `attenuationColor` and `attenuationDistance` (`waterAttenuationDistance` times `scaleFactor`, in the scene's units);

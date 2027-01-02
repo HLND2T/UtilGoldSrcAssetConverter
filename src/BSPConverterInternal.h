@@ -8,7 +8,7 @@
 #    include "GoldSrcAssetConverterCore.h"
 #    include "BSPEntityLumpParser.h"
 #    include "BSPFileReader.h"
-#    include "BSPLavaFaces.h"
+#    include "BSPContentsLiquids.h"
 #    include "BSPWaterTreeSplitter.h"
 #    include "BSPWaterVolumeBuilder.h"
 #    include "ConversionCommon.h"
@@ -89,8 +89,8 @@ using BSPSurfaceMaterials = std::map<BSPSurfaceMaterialTarget, BSPSurfaceMateria
 //lights (bOccludesLights), the plane of the thin water of a brush model (waterPlaneDistance), whether that plane is
 //not horizontal (bWaterSide, both see SeparateBrushWaterPlanes) and the amount of the glass they are (glassAmount, see
 //FindBSPGlassModels; 0 for no glass), with its thickness when it is a volume (glassThickness, see AddBSPGlassVolumes),
-//the material a surface material list gives them (surfaceMaterial, see FindBSPSurfaceMaterial), and whether they are
-//water on lava contents whose texture looks like lava (bLavaFace, see FindBSPLavaFaces). Glass faces shadow no light.
+//the material a surface material list gives them (surfaceMaterial, see FindBSPSurfaceMaterial), and the liquid
+//the contents of water make it (contentsLiquid, see FindBSPContentsLiquids). Glass faces shadow no light.
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -112,7 +112,7 @@ struct BSPMaterialKey
 
     BSPSurfaceMaterial surfaceMaterial{BSPSurfaceMaterial::None};
 
-    bool bLavaFace{}; //water whose name tells no liquid, lava by its contents and its texture's color (FindBSPLavaFaces)
+    BSPContentsLiquid contentsLiquid{}; //water whose name tells no liquid, lava or slime by its contents (FindBSPContentsLiquids)
 
     //The plane distance of thin water faces of a brush model, as the file stores it (SeparateBrushWaterPlanes); none
     //for other faces.
@@ -125,9 +125,9 @@ struct BSPMaterialKey
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, surfaceMaterial, waterPlaneDistance, bLavaFace) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, surfaceMaterial, waterPlaneDistance, contentsLiquid) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.surfaceMaterial, other.waterPlaneDistance, other.bLavaFace);
+                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.surfaceMaterial, other.waterPlaneDistance, other.contentsLiquid);
     }
 };
 
@@ -192,8 +192,8 @@ inline Vector3d ToVector3d(const Vector3& vector)
 //Only swaps triangle corners, keeping vertex attributes and face index ranges intact for surfaces, sky and water.
 void AlignPrimitiveWinding(BSPPrimitive& primitive);
 
-//The part of a water volume in a model: the volume (NumberWaterVolumes), its liquid (BSPWaterBody::contents), the
-//material it is drawn with, its surface and shell primitives among the model's water primitives (BSPNoWaterPrimitive
+//The part of a water volume in a model: the volume (NumberWaterVolumes), the contents of its bodies (BSPWaterBody::contents),
+//its liquid type (BSPWaterVolumeMedium::szLiquid), the material it is drawn with, its surface and shell primitives among the model's water primitives (BSPNoWaterPrimitive
 //for a part without one), the bounds of their vertices, the turbulent faces it replaces (CollectWaterVolumeFaces) that
 //its surface has no record of, which leave the asset: those facing into the water and those buried in its bodies'
 //faces of other kinds; and its bodies' cells, all in the model's coordinates.
@@ -201,6 +201,7 @@ struct BSPModelWaterVolume
 {
     std::uint32_t                   id{};
     std::int32_t                    contents{};
+    const char*                     szLiquid{};
     std::uint32_t                   material{};
     int                             surfacePrimitive{BSPNoWaterPrimitive};
     int                             shellPrimitive{BSPNoWaterPrimitive};
@@ -336,9 +337,9 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //toward the inside of their brush, so that faces sharing a corner still meet there. The drawn faces the source's surface
 //material list names take the list's material instead (BSPMaterialKey::surfaceMaterial): a mirror stays a surface, and
 //water becomes a thin water face, with the texture coordinates of its original texinfo (FindOriginalTexInfo) and no
-//source surface (BSPFaceRecord::sourceSurface), which tells it from the water of the map. The water faces of lavaFaces
-//(FindBSPLavaFaces) take lava materials (BSPMaterialKey::bLavaFace).
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, const BSPModelFaces& lavaFaces, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+//source surface (BSPFaceRecord::sourceSurface), which tells it from the water of the map. The water faces of
+//contentsLiquids (FindBSPContentsLiquids) take materials of their liquids (BSPMaterialKey::contentsLiquid).
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, const BSPContentsLiquids& contentsLiquids, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
 
 //Raw miptex index of a face, NoMiptexIndex in a file without texture lump.
 std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFace& face);
@@ -372,12 +373,12 @@ Vector2 MapFaceTexcoord(const BSPFaceTextureMapping& mapping, const Vector3& pos
 void ExtractBSPFace(const CBSPFileReader& reader, std::uint32_t face, const BSPFaceTextureMapping& mapping, BSPPrimitive& primitive);
 
 //The medium of a water volume group, which its material gives the light passing through: its liquid
-//(BSPWaterBody::contents) and its thickness, the height of its meshes in units, from its surface down to its lowest
+//type (GetWaterVolumeLiquidType) and its thickness, the height of its meshes in units, from its surface down to its lowest
 //point.
 struct BSPWaterVolumeMedium
 {
-    std::int32_t contents{};
-    double       thickness{};
+    const char* szLiquid{};
+    double      thickness{};
 };
 
 //The water volumes of a map: the placement of each model's water the generator took, the entity in the lump that
@@ -578,12 +579,16 @@ struct BSPEmissiveFrame
 std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& material, bool bWorld);
 
 //Liquid of a water texture by its name (see BSPMetadataWriter.cpp): "lava" for a name that holds it in any case, "slime"
-//for slime by the compilers' naming convention, "water" for other turbulent textures.
+//for slime by the compilers' naming convention and for blood, "water" for other turbulent textures.
 const char* GetLiquidType(const std::string& name);
 
-//The liquid of a water material: a water volume's by the contents of its bodies; thin water's is lava for a
-//face of FindBSPLavaFaces, and else by its miptex name; water without miptex.
+//The liquid of a water material: a water volume's is that of its medium; thin water's that of its contents
+//(BSPMaterialKey::contentsLiquid), and else by its miptex name; water without miptex.
 const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media);
+
+//The liquid of a water volume whose surface is drawn with thinKey, the key of a thin water material: slime when that
+//material is, and else by contents, those of its bodies.
+const char* GetWaterVolumeLiquidType(const BSPConversionSource& source, const BSPMaterialKey& thinKey, std::int32_t contents);
 
 //Whether a liquid type is water, which the water* options cover.
 bool IsWaterLiquid(const char* szLiquid);

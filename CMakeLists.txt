@@ -156,7 +156,7 @@ add_library(UtilGoldSrcAssetConverterCore STATIC
   src/BSPGlass.cpp
   src/BSPGlassVolume.cpp
   src/BSPGeometryConverter.cpp
-  src/BSPLavaFaces.cpp
+  src/BSPContentsLiquids.cpp
   src/BSPLightEnclosureConverter.cpp
   src/BSPLightEnclosures.cpp
   src/BSPLightmapConverter.cpp

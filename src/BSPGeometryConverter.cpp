@@ -173,7 +173,7 @@ reported as not exported. Primitives keep the faces in file order, each with its
 point light (BSPPointLightHolders::lightHoldingModels) takes materials of its own, which shadow no light.
 ====================
 */
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, const BSPModelFaces& lavaFaces, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, const BSPContentsLiquids& contentsLiquids, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto& world   = source.world;
     const auto& reader  = source.reader;
@@ -287,9 +287,13 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
             {
                 const auto& group = world.waterGroups[waterGroups[entry.waterSurface]];
 
-                key.kind      = BSPGeometryKind::Water;
-                key.binding   = group.binding;
-                key.bLavaFace = lavaFaces.count({model, face}) != 0;
+                key.kind    = BSPGeometryKind::Water;
+                key.binding = group.binding;
+
+                const auto contentsLiquid = contentsLiquids.find({model, face});
+
+                if (contentsLiquid != contentsLiquids.end())
+                    key.contentsLiquid = contentsLiquid->second;
 
                 pPrimitive = &FindPrimitive(geometry.primitives[static_cast<std::uint32_t>(key.kind)], primitiveIndices[static_cast<std::uint32_t>(key.kind)], materials.Register(key));
 

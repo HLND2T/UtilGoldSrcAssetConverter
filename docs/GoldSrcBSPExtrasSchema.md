@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 21 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 22 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 22 gives `liquidType` `"slime"` to thin water of slime contents under a name that tells no liquid, and to
+liquids whose name holds `blood`, in water volumes of water contents too (HLND2T/HLND2T-DiligentGraphics#3116).
 
 Version 21 divides the texture coordinates of the materials with `turbulent` `true` by 64 instead of `textureSize`
 (HLND2T/HLND2T-DiligentGraphics#3109).
@@ -135,7 +138,7 @@ no volume.
 | --- | --- | --- |
 | `id` | integer | the volume, the same in every model with bodies of it; the asset's volumes are numbered 0 to their count minus 1, within the asset, not across conversions |
 | `contents` | integer | the bodies' liquid contents: `-3` water (water currents included) or `-4` slime; before version 19 also `-5` lava, which is no volume since |
-| `liquidType` | string | `"water"` or `"slime"` by `contents`; before version 19 also `"lava"` |
+| `liquidType` | string | `"water"` or `"slime"` by `contents`, and since version 22 `"slime"` too when the name of its texture tells slime or blood; before version 19 also `"lava"` |
 | `material` | integer | the glTF material of the volume's surface and shell |
 | `surfacePrimitive` | integer | the primitive of the model's water mesh holding the bodies' surface: the triangles on their water faces, with the faces' records and texture coordinates; `-1` when the bodies have none here |
 | `shellPrimitive` | integer | the primitive of the model's water mesh holding the rest of the bodies' boundary, pushed behind the solid (`waterVolumeShell`); `-1` when water faces cover all of it |
@@ -333,7 +336,7 @@ Face record columns:
 | `surfaceType` | string | `"regular"`, `"sky"` or `"water"`; `"skybox"` for the `Sky_Box` faces (see below) |
 | `isGoldSrcSky` | boolean | sky material: the runtime draws the sky box there (the material is a placeholder colour) |
 | `placeholder` | boolean | the base colour is a placeholder, not the texture (sky) |
-| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"`. By the texture's name: the compilers' convention (`*slime`, …), and since version 19 `"lava"` for any name that holds `lava`, in any case (`!PRXLAVA`). Since version 20 also `"lava"` for water whose name tells no liquid, with lava contents and the colour of lava (see `BSPConversion.md`, "Materials and textures"), so that one texture may have materials of two liquids. A water volume's is by its bodies' contents |
+| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"`. By the texture's name: the compilers' convention (`*slime`, …), and since version 19 `"lava"` for any name that holds `lava`, in any case (`!PRXLAVA`). Since version 20 also `"lava"` for water whose name tells no liquid, with lava contents and the colour of lava (see `BSPConversion.md`, "Materials and textures"), so that one texture may have materials of two liquids. Since version 22 also `"slime"` for a name that holds `blood`, in any case, and for thin water whose name tells no liquid, with slime contents. A water volume's is the `liquidType` of its entry in `waterVolumes` |
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture; `false` for the faces a surface material list makes water (see `BSPConversion.md`, "Surface materials"), whose face records have no `sourceSurface` |
 | `mirror` | boolean | `true` for the faces a surface material list makes a mirror, a smooth metal; absent otherwise |

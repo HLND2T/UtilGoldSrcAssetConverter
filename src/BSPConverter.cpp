@@ -1,7 +1,7 @@
 #include "BSPConverterInternal.h"
 #include "BSPGlass.h"
 #include "BSPGlassVolume.h"
-#include "BSPLavaFaces.h"
+#include "BSPContentsLiquids.h"
 #include "BSPSurfaceMaterials.h"
 #include "CoordinateConverter.h"
 #include "PNGEncoder.h"
@@ -864,19 +864,28 @@ static void GetLiquidDielectric(const BSPConversionOptions& options, const char*
 const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media)
 {
     if (key.waterVolume != BSPNoWaterVolume)
-        return GetLiquidContentsType(media[key.waterVolume].contents);
+        return media[key.waterVolume].szLiquid;
 
     //The name of a surface material's texture follows no convention of liquids.
     if (key.surfaceMaterial == BSPSurfaceMaterial::Water)
         return s_WaterLiquid;
 
-    if (key.bLavaFace)
+    if (key.contentsLiquid == BSPContentsLiquid::Lava)
         return s_LavaLiquid;
+
+    if (key.contentsLiquid == BSPContentsLiquid::Slime)
+        return s_SlimeLiquid;
 
     const auto& miptexes = source.reader.GetMiptexes();
     const bool  bMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent;
 
     return bMiptex ? GetLiquidType(miptexes[key.miptex].name) : s_WaterLiquid;
+}
+
+const char* GetWaterVolumeLiquidType(const BSPConversionSource& source, const BSPMaterialKey& thinKey, std::int32_t contents)
+{
+    const bool bSlime = IsSlimeLiquid(GetMaterialLiquidType(source, thinKey, {}));
+    return bSlime ? s_SlimeLiquid : GetLiquidContentsType(contents);
 }
 
 //Adds to volume, a KHR_materials_volume, the color light keeps over distance GoldSrc units, in the scene's units.
@@ -1120,11 +1129,11 @@ static void AddMaterials(const BSPConversionSource& source, const CBSPMaterialRe
         if (bWaterRipples)
             extras["goldsrc"]["waterRipple"] = MakeWaterRippleExtras();
 
+        if (key.kind == BSPGeometryKind::Water)
+            extras["goldsrc"]["liquidType"] = szLiquid;
+
         if (key.waterVolume != BSPNoWaterVolume)
-        {
-            extras["goldsrc"]["liquidType"]  = szLiquid;
             extras["goldsrc"]["waterVolume"] = key.waterVolume;
-        }
 
         material.extras = ToGLTFValue(extras);
 
@@ -2021,7 +2030,7 @@ static nlohmann::json MakeWaterVolumeTable(const std::vector<BSPModelWaterVolume
         nlohmann::json entry;
         entry["id"]               = volume.id;
         entry["contents"]         = volume.contents;
-        entry["liquidType"]       = GetLiquidContentsType(volume.contents);
+        entry["liquidType"]       = volume.szLiquid;
         entry["material"]         = volume.material;
         entry["surfacePrimitive"] = volume.surfacePrimitive;
         entry["shellPrimitive"]   = volume.shellPrimitive;
@@ -2308,12 +2317,12 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     CGLTFDocumentBuilder document(request.options.bEmbedTextures, s_ExternalImageDirectory);
     CBSPTextureConverter textures(source, document, diagnostics);
 
-    //The water faces on lava contents whose textures have the color of lava take lava materials.
-    const auto lavaFaces = FindBSPLavaFaces(source, textures);
+    //The water faces whose contents make them lava or slime take the materials of these.
+    const auto contentsLiquids = FindBSPContentsLiquids(source, textures);
 
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
-    BuildBSPModelGeometry(source, atlas, lightHolders, glass, lavaFaces, materials, models);
+    BuildBSPModelGeometry(source, atlas, lightHolders, glass, contentsLiquids, materials, models);
     AddBSPGlassVolumes(source, glass, materials, models, diagnostics);
     SeparateMixedGlass(materials, models);
 

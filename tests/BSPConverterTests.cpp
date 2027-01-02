@@ -5230,6 +5230,14 @@ static void TestLiquidMaterials()
         const auto&   opaqueMaterial = FaceMaterial(opaque, ModelMesh(opaque, 0, "water"), TestBSPWaterFace);
         Require(!opaqueMaterial.contains("extensions") || opaqueMaterial["extensions"].empty(), "a zero water transmission factor keeps slime opaque");
     }
+
+    //Blood is slime by its name in a volume of water as well, which keeps its contents.
+    ConversionRun bloodRun;
+    const auto    blood         = ConvertAndParse(MakeBSPWithLiquid("!BLOOD", MakeBSPWithWorldPool()), {}, bloodRun);
+    const auto&   bloodVolume   = blood.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front();
+    const auto&   bloodMaterial = blood.gltf["materials"][bloodVolume["material"].get<std::size_t>()];
+    Require(bloodVolume["contents"] == BSPContentsWater && bloodVolume["liquidType"] == "slime", "a volume of blood keeps its contents and looks like slime");
+    Require(bloodMaterial["extras"]["goldsrc"]["liquidType"] == "slime", "blood's volume material names its liquid");
 }
 
 //The strength lava emits its texture with at the default baseline exposure.
@@ -5414,9 +5422,10 @@ static void TestAverageColor()
     Require(AverageColor({}) == std::array<double, 3>{}, "no texels average to black");
 }
 
-//A liquid whose name does not tell it is lava when both its contents and its texture's color say so; in the world, the
-//contents are those of the leaves beside its faces, whichever way they face.
-static void TestWorldLavaByColor()
+//A liquid whose name does not tell it is lava when both its contents and its texture's color say so, and slime by its
+//contents alone; in the world, the contents are those of the leaves beside its faces, whichever way they face. Blood is
+//as murky as slime by its name, whatever its contents.
+static void TestWorldLiquidsByContents()
 {
     struct PoolCase
     {
@@ -5431,6 +5440,10 @@ static void TestWorldLavaByColor()
         {"!magma", s_LavaColor, BSPContentsWater, "water"},
         {"!magma", s_BloodColor, BSPContentsLava, "water"},
         {"!magma", s_BlueColor, BSPContentsLava, "water"},
+        {"!magma", s_BlueColor, BSPContentsSlime, "slime"},
+        {"!magma", s_LavaColor, BSPContentsSlime, "slime"},
+        {"!BLOOD2", s_BloodColor, BSPContentsWater, "slime"},
+        {"!5_blood01", s_LavaColor, BSPContentsLava, "slime"},
         {"!slime", s_LavaColor, BSPContentsLava, "slime"},
         {"!lava", s_BlueColor, BSPContentsWater, "lava"},
     };
@@ -5443,10 +5456,12 @@ static void TestWorldLavaByColor()
         ConversionRun run;
         const auto    document = ConvertAndParse(MakeBSPWithWorldPool(test.contents, std::move(lumps)), {}, run);
         const auto&   material = FaceMaterial(document, ModelMesh(document, BSPWorldModel, "water"), TestBSPFloorFace);
-        Require(material["extras"]["goldsrc"]["liquidType"] == test.szLiquidType, "a liquid is lava by its name, or by both its contents and its color");
+        Require(material["extras"]["goldsrc"]["liquidType"] == test.szLiquidType, "a liquid is lava by its name, or by both its contents and its color, and slime by either its name or its contents");
 
         if (std::strcmp(test.szLiquidType, "lava") == 0)
             RequireLavaSurface(material, s_LavaEmission);
+        else if (std::strcmp(test.szLiquidType, "slime") == 0)
+            RequireSlimeSurface(material);
 
         Require(std::count(run.requested.begin(), run.requested.end(), test.szName) == 1, "reading a liquid's color does not request its image a second time");
     }
@@ -5478,23 +5493,27 @@ static void TestMirroredLavaByColor()
     }
 }
 
-//A brush model is lava when its entities' skins and its texture's color both say so; not when one entity has another
-//liquid's skin. Other faces with the same texture keep a material of their own.
-static void TestBrushLavaByColor()
+//A brush model is lava when its entities' skins and its texture's color both say so, and slime when their skins do; neither
+//when one entity has another liquid's skin. Other faces with the same texture keep a material of their own.
+static void TestBrushLiquidsByContents()
 {
     struct BrushCase
     {
         std::vector<const char*> skins;
         TestColor                color;
-        bool                     bLava;
+        const char*              szLiquidType;
     };
 
     const BrushCase s_Cases[] = {
-        {{"-5"}, s_LavaColor, true},
-        {{"-5", "-5"}, s_MoltenMetalColor, true},
-        {{"-5"}, s_DarkRedColor, false},
-        {{"-3"}, s_LavaColor, false},
-        {{"-5", "-3"}, s_LavaColor, false},
+        {{"-5"}, s_LavaColor, "lava"},
+        {{"-5", "-5"}, s_MoltenMetalColor, "lava"},
+        {{"-5"}, s_DarkRedColor, "water"},
+        {{"-3"}, s_LavaColor, "water"},
+        {{"-5", "-3"}, s_LavaColor, "water"},
+        {{"-4"}, s_ToxicColor, "slime"},
+        {{"-4", "-4"}, s_LavaColor, "slime"},
+        {{"-4", "-3"}, s_ToxicColor, "water"},
+        {{"-4", "-5"}, s_LavaColor, "water"},
     };
 
     for (const auto& test : s_Cases)
@@ -5514,11 +5533,13 @@ static void TestBrushLavaByColor()
         const auto&   brush    = FaceMaterial(document, ModelMesh(document, s_BrushLavaModel, "water"), TestBSPFloorFace);
         const auto&   world    = FaceMaterial(document, ModelMesh(document, BSPWorldModel, "water"), TestBSPFloorFace);
 
-        Require(brush["extras"]["goldsrc"]["liquidType"] == (test.bLava ? "lava" : "water"), "the skins of its entities and its color make a brush model lava");
-        Require(world["extras"]["goldsrc"]["liquidType"] == "water", "the same texture off lava stays water");
+        Require(brush["extras"]["goldsrc"]["liquidType"] == test.szLiquidType, "the skins of its entities make a brush model slime, and with its color lava");
+        Require(world["extras"]["goldsrc"]["liquidType"] == "water", "the same texture off these contents stays water");
 
-        if (test.bLava)
+        if (std::strcmp(test.szLiquidType, "lava") == 0)
             RequireLavaSurface(brush, s_LavaEmission);
+        else if (std::strcmp(test.szLiquidType, "slime") == 0)
+            RequireSlimeSurface(brush);
     }
 }
 
@@ -6210,9 +6231,9 @@ int main(int argc, char** argv)
     TestMirroredLavaFaces();
     TestLavaColors();
     TestAverageColor();
-    TestWorldLavaByColor();
+    TestWorldLiquidsByContents();
     TestMirroredLavaByColor();
-    TestBrushLavaByColor();
+    TestBrushLiquidsByContents();
     TestGlassMaterial();
     TestMixedGlassMesh();
     TestGlassLamp();
