@@ -1,23 +1,18 @@
 #include "StudioChrome.h"
 
 #include "ConversionCommon.h"
-#include "GoldSrcRenderAssetUtil.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace GoldSrcAssetConverter
 {
-constexpr std::size_t  s_ColorChannels = 3;
-constexpr std::size_t  s_AlphaChannel  = s_ColorChannels;
-constexpr std::uint8_t s_OpaqueAlpha   = 255;
-
-//A painted highlight fades to white: its texels have less than this share of the median saturation of the image.
-constexpr double s_HighlightSaturation = 0.9;
+//A painted highlight fades to white: its texels have less than this share, 9 / 10, of the median saturation of the texels.
+constexpr std::uint32_t s_HighlightSaturationNumerator   = 9;
+constexpr std::uint32_t s_HighlightSaturationDenominator = 10;
 
 constexpr double s_MedianRank = 0.5;
 
@@ -28,73 +23,98 @@ constexpr double s_ColorRank = 0.9;
 //What the name of a glove's texture contains, in lower case (see IsNamedAfterGlove).
 constexpr char s_GloveWord[] = "glove";
 
-//An opaque texel by its index, with the value and saturation of its color as HSV has them.
-struct ChromeTexel
+//A palette entry by its index, with its highest channel, the distance to its lowest one, and the number of texels that use it.
+//Its saturation, as HSV has it, is chroma / value, and 0 for black, whose value counts as 1.
+struct ChromeEntry
 {
-    std::uint8_t value{};
-    double       saturation{};
-    std::size_t  index{};
+    std::uint32_t value{};
+    std::uint32_t chroma{};
+    std::size_t   texels{};
+    std::uint8_t  index{};
 };
 
-static std::vector<ChromeTexel> CollectOpaqueTexels(const DecodedImage& image)
+//The entries of image's palette in selection that its texels use.
+static std::vector<ChromeEntry> CollectUsedEntries(const GoldSrcRender::MDLTextureImage& image, const PaletteSelection& selection)
 {
-    std::vector<ChromeTexel> texels;
+    std::array<std::size_t, GoldSrcRender::MDLPaletteColors> texels{};
 
-    for (std::size_t offset = 0; offset < image.texels.size(); offset += GoldSrcRender::RGBABytes)
+    for (const auto index : image.indices)
+        ++texels[index];
+
+    std::vector<ChromeEntry> entries;
+
+    for (std::size_t i = 0; i < texels.size(); ++i)
     {
-        const auto* pColor = image.texels.data() + offset;
-
-        if (pColor[s_AlphaChannel] != s_OpaqueAlpha)
+        if (!texels[i] || !selection[i])
             continue;
 
-        const auto [pLowest, pHighest] = std::minmax_element(pColor, pColor + s_ColorChannels);
+        const auto* pColor             = image.palette.data() + i * GoldSrcRender::MDLPaletteColorBytes;
+        const auto [pLowest, pHighest] = std::minmax_element(pColor, pColor + GoldSrcRender::MDLPaletteColorBytes);
 
-        ChromeTexel texel;
-        texel.value      = *pHighest;
-        texel.saturation = *pHighest ? static_cast<double>(*pHighest - *pLowest) / *pHighest : 0;
-        texel.index      = offset / GoldSrcRender::RGBABytes;
-        texels.push_back(texel);
+        ChromeEntry entry;
+        entry.value  = std::max<std::uint32_t>(*pHighest, 1);
+        entry.chroma = *pHighest - *pLowest;
+        entry.texels = texels[i];
+        entry.index  = static_cast<std::uint8_t>(i);
+        entries.push_back(entry);
     }
 
-    return texels;
+    return entries;
 }
 
-//The element of texels, which is not empty, at rank, from 0 for the first to 1 for the last, in the order of IsBefore.
+//The entry of the texel at rank, from 0 for the first to 1 for the last, of the texels of entries, which is not empty, in the
+//order of IsBefore. Entries that are equal in it keep the order of the palette.
 template <typename Compare>
-static const ChromeTexel& SelectRank(std::vector<ChromeTexel>& texels, double rank, Compare IsBefore)
+static ChromeEntry SelectRank(std::vector<ChromeEntry> entries, double rank, Compare IsBefore)
 {
-    const auto position = texels.begin() + std::lround(rank * static_cast<double>(texels.size() - 1));
-    std::nth_element(texels.begin(), position, texels.end(), IsBefore);
+    std::stable_sort(entries.begin(), entries.end(), IsBefore);
 
-    return *position;
+    std::size_t texels = 0;
+
+    for (const auto& entry : entries)
+        texels += entry.texels;
+
+    auto position = static_cast<std::size_t>(std::llround(rank * static_cast<double>(texels - 1)));
+    auto selected = entries.begin();
+
+    while (position >= selected->texels)
+    {
+        position -= selected->texels;
+        ++selected;
+    }
+
+    return *selected;
 }
 
-std::optional<std::size_t> FindChromeColorTexel(const DecodedImage& image)
+std::optional<std::size_t> FindChromeColorTexel(const GoldSrcRender::MDLTextureImage& image, const PaletteSelection& selection)
 {
-    auto texels = CollectOpaqueTexels(image);
+    auto entries = CollectUsedEntries(image, selection);
 
-    if (texels.empty())
+    if (entries.empty())
         return std::nullopt;
 
-    const auto IsLessSaturated = [](const ChromeTexel& a, const ChromeTexel& b) {
-        return a.saturation < b.saturation;
+    //Saturations are compared as products of integers, which are exact.
+    const auto IsLessSaturated = [](const ChromeEntry& a, const ChromeEntry& b) {
+        return a.chroma * b.value < b.chroma * a.value;
     };
 
-    const double leastSaturation = SelectRank(texels, s_MedianRank, IsLessSaturated).saturation * s_HighlightSaturation;
+    const auto median = SelectRank(entries, s_MedianRank, IsLessSaturated);
 
     //At least the more saturated half stays. An image in gray has no color to tell its highlights by, and keeps all.
-    const auto IsHighlight = [leastSaturation](const ChromeTexel& texel) {
-        return texel.saturation < leastSaturation;
+    const auto IsHighlight = [&median](const ChromeEntry& entry) {
+        return s_HighlightSaturationDenominator * entry.chroma * median.value < s_HighlightSaturationNumerator * median.chroma * entry.value;
     };
 
-    texels.erase(std::remove_if(texels.begin(), texels.end(), IsHighlight), texels.end());
+    entries.erase(std::remove_if(entries.begin(), entries.end(), IsHighlight), entries.end());
 
-    //The index tells texels of one value apart, so that the choice does not depend on the order nth_element leaves.
-    const auto IsDarker = [](const ChromeTexel& a, const ChromeTexel& b) {
-        return std::tie(a.value, a.index) < std::tie(b.value, b.index);
+    const auto IsDarker = [](const ChromeEntry& a, const ChromeEntry& b) {
+        return a.value < b.value;
     };
 
-    return SelectRank(texels, s_ColorRank, IsDarker).index;
+    const auto color = SelectRank(entries, s_ColorRank, IsDarker);
+    const auto texel = std::find(image.indices.begin(), image.indices.end(), color.index);
+
+    return static_cast<std::size_t>(texel - image.indices.begin());
 }
 
 bool IsNamedAfterGlove(std::string_view textureName)

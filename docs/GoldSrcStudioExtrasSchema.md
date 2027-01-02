@@ -232,7 +232,7 @@ tells that GoldSrc leaves the mesh out. `TEXCOORD_0` is normalized by the `texco
 drawing family draws: a family whose texture has another `texcoordSize` maps to a copy of its texture's material,
 named `<texture>@<width>x<height>`, whose base color and normal textures have `KHR_texture_transform` with the scale
 `(width / mapWidth, height / mapHeight)`, width and height being the normalizing size and mapWidth and mapHeight the
-extent of each map.
+extent of each map. The metal of a chrome texture (`chrome`) keeps its scale of 0, and its copy has no `texcoordScale`.
 
 ## Vertex attributes and conventions
 

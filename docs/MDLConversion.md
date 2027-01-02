@@ -265,12 +265,14 @@ scene instead:
 
 - Metallic 1 and roughness 0.1, without `KHR_materials_specular`.
 - One color, that of a single texel: the 90th percentile by brightness of the opaque texels that have at least 0.9 times the
-  median saturation of the image, which leaves out the highlights painted in white. An image in gray has no highlights to
-  tell apart, and keeps all its texels.
+  median saturation of them all, which leaves out the highlights painted in white. An image in gray has no highlights to
+  tell apart, and keeps all its texels. Of a texture a player's colors remap, only the texels they remap count, if any.
 - The base color texture is the texture's own image, sampled at that texel by every vertex: its `KHR_texture_transform` has
   a scale of 0 and the center of the texel as offset. A renderer that replaces the image, as for the colors of a player,
   finds the replaced color there. The metal takes one color: of a texture with a top and a bottom color, that of the texel.
-- No emission, even with `MDLTextureFullbright`, which would cover the reflection: such chrome is dark in the dark.
+- With `MDLTextureFullbright` it also emits 0.5 times its color, by the same image and transform, without
+  `KHR_materials_emissive_strength`: metal alone is as dark as its surroundings, while the full color would cover the
+  reflection.
 - The extras say `chrome: true`. Metal is black where a renderer has nothing for it to reflect, so that it may want to fall
   back to other light there.
 
@@ -448,7 +450,8 @@ its texture's material whose maps sample with `KHR_texture_transform`, scaled by
 sample at the texel coordinates divided by their own sizes, as GoldSrc does. One copy is made for each texture and
 scale, named `<texture>@<width>x<height>` after the size normalizing the coordinates; its `extras.goldsrc` holds
 `textureIndex` and `texcoordScale`. A `Packed_` texture's offsets are added after the scale, as the engine adds them to
-the coordinates normalized by the texture's size.
+the coordinates normalized by the texture's size. The metal of a chrome texture (see "Chrome") samples one texel whatever the
+coordinates are: its copy keeps the scale of 0 and has no `texcoordScale`.
 
 ## Output layout
 
