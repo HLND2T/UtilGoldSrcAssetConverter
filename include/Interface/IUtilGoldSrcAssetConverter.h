@@ -152,9 +152,11 @@ struct BSPConversionOptions
     float shadowProxyChunkSize{1024.0f};
 
     //Water surfaces are exported as thin dielectric boundaries (KHR_materials_transmission + KHR_materials_ior): a
-    //transmission strength, an index of refraction and a roughness; slime and lava take built-in values. Transmissive
-    //water and lava keep a white base color, since transmission is tinted by it (their texture is named by the
-    //material extras); slime, which is murky, lets little light through and shows its texture as its base color. waterTransmissionFactor is finite and in [0, 1]; 0 keeps every liquid opaque and textured, with
+    //transmission strength, an index of refraction and a roughness; slime takes built-in values. Transmissive water
+    //keeps a white base color, since transmission is tinted by it (its texture is named by the material extras); slime,
+    //which is murky, lets little light through and shows its texture as its base color. Lava is always opaque: it shows
+    //its texture and emits it, at a brightness that follows baselineExposureEV, unless emissiveScale is 0.
+    //waterTransmissionFactor is finite and in [0, 1]; 0 keeps every liquid opaque and textured, with
     //no transmission, IOR or volume extension (the roughness below still applies) and, once volume export lands, no
     //artificial shell either. waterIOR is finite and at least 1. waterRoughness is finite and in [0, 1]; RTXPT takes
     //values below 0.04 as delta transmission and loses thin-transmission samples above it, so the default stays low.
@@ -165,8 +167,8 @@ struct BSPConversionOptions
     //Volume attributes for the closed water volumes generated from the BSP contents. bExportWaterVolumes enables them:
     //the converter finds the volumes and exports each as a surface and a shell with a material of its own
     //(KHR_materials_volume), reports the water that stays thin (WaterVolumeDegraded) and counts both in the statistics.
-    //A zero waterTransmissionFactor exports no volumes. The attenuation applies to water; slime absorbs by the average
-    //color of its texture, over a built-in distance, and lava absorbs nothing yet.
+    //A zero waterTransmissionFactor exports no volumes, and lava, which is opaque, has none. The attenuation applies to
+    //water; slime absorbs by the average color of its texture, over a built-in distance.
     //waterAttenuationColor is the Beer-Lambert attenuation color, every component finite and in (0, 1]: white absorbs
     //nothing, and a zero component, which would absorb that channel entirely, is rejected.
     //waterAttenuationDistance is its distance in GoldSrc units, finite and above 0.
@@ -185,8 +187,8 @@ struct BSPConversionOptions
     //The display exposure, in EV, that shows the map at a renderer's manual exposure multiplier of 1 and no compensation,
     //written as the render manifest's baselineExposureEV (docs/BSPConversion.md, "Render manifest"); finite and in
     //[MinBaselineExposureEV, MaxBaselineExposureEV]. The renderer adds it to every view's exposure, so that lights in
-    //physical units, such as a sun of 100000 lux, need no exposure setting by hand. 0, the default, writes no key. It
-    //leaves the asset alone.
+    //physical units, such as a sun of 100000 lux, need no exposure setting by hand. 0, the default, writes no key. In the
+    //asset it only sets the emission of lava, which is as bright on screen at any exposure.
     float baselineExposureEV{0.0f};
 
     //The map's own auto exposure parameters, written as the render manifest's autoExposure. They leave the asset alone.
@@ -427,8 +429,8 @@ struct BSPConversionRequestView
 
 //Counts of the converted asset. Faces count face entries of models: a face listed by two models counts twice. The
 //water volume generator counts the connected bodies of the water of the world and of brush water entities, the groups
-//of bodies that are closed volumes and their bodies, and the groups that stay thin water faces; all are 0 when the
-//options export no volumes.
+//of bodies that are closed volumes and their bodies, and the groups that stay thin water faces, without those of lava,
+//which never is a volume; all are 0 when the options export no volumes.
 struct ConversionStatistics
 {
     std::uint32_t modelCount{};

@@ -42,7 +42,8 @@ enum class BSPWaterVolumeBlock : std::uint8_t
     NoPushedBody,      //its group has Exposed bodies only: closed, but none could be pushed behind what hides it
     SeveralMaterials,  //its group's water surfaces are drawn with more than one material
     NoSurface,         //its group has no water surface to take a material from
-    LostSurface        //welding its mesh left a turbulent face facing out of it without triangles
+    LostSurface,       //welding its mesh left a turbulent face facing out of it without triangles
+    OpaqueLiquid       //its group holds lava, or its water surfaces are drawn opaque: there is nothing to see into
 };
 
 //A body of a model as the map places it: its mesh's result and whether a Liquid triangle of it stays on the boundary

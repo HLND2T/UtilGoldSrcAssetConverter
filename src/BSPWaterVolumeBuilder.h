@@ -25,8 +25,8 @@ namespace GoldSrcAssetConverter
 //A model's water as the map places it: where (the world's placement of model 0, or a brush water entity's), whether it
 //may move (BSPBrushWaterEntity::bMoves), why none of its bodies can be a volume whatever they are (RotatedEntity,
 //SharedModel), None when there is no such reason, and the turbulent faces the converter exports as its water, each with
-//the material that draws it; a source with such a reason needs no faces. A rotated entity's water is not placed: the
-//other models' water does not meet it.
+//the material that draws it, and which of these materials are opaque; of a source with such a reason, the faces only
+//tell whether its water is opaque. A rotated entity's water is not placed: the other models' water does not meet it.
 struct BSPWaterVolumeSource
 {
     BSPWaterPlacement             placement{};
@@ -34,6 +34,7 @@ struct BSPWaterVolumeSource
     BSPWaterVolumeBlock           block{};
     std::vector<BSPTurbulentFace> faces{};
     std::vector<std::uint32_t>    materials{}; //materials[i] for faces[i]
+    std::set<std::uint32_t>       opaqueMaterials{};
 };
 
 //A convex cell of a body's water: its leaf in hull 0, and the planes of the nodes on the leaf's BSP path, each facing
@@ -105,9 +106,10 @@ std::set<std::uint32_t> CollectWaterVolumeFaces(const std::vector<const BSPWater
 //WeldWaterBodyMeshes and PushWaterBodyMeshes, among the placements of the other brush water sources. RelateWaterBodies
 //then joins the bodies of all the sources, and a group it makes a volume stays one when its surfaces are drawn with one
 //material: a group whose surfaces have several (SeveralMaterials), or none (NoSurface), would leave the volume without
-//the one material it is drawn with. A body whose mesh welding left a turbulent face of its surface facing out of it
-//without triangles, as a strip narrower than the weld's reach between two faces is, cannot be a volume (LostSurface):
-//the volume would draw none of the face. The sources' entities must differ, and only the world's may be 0.
+//the one material it is drawn with. A group of lava, or one drawn with opaque materials, is no volume either
+//(OpaqueLiquid, in place of any other reason). A body whose mesh welding left a turbulent face of its surface facing out
+//of it without triangles, as a strip narrower than the weld's reach between two faces is, cannot be a volume
+//(LostSurface): the volume would draw none of the face. The sources' entities must differ, and only the world's may be 0.
 BSPWaterVolumes BuildWaterVolumes(const BSPPointHull& hull, const std::vector<BSPWaterVolumeSource>& sources, const BSPWaterBudget& budget = {});
 } // namespace GoldSrcAssetConverter
 

@@ -250,6 +250,8 @@ glass of a model with other surfaces a mesh of its own (see "Glass"). ConverterV
 a data file, with the intensities maps were compiled with and entries for single maps, and makes up for the hue of
 their textures (see "Texture lights"). ConverterVersion 52 and extras schema 18 make slime murky: it lets a quarter of
 the light through, shows its texture as its base color and absorbs light in its volumes (see "Materials and textures").
+ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture, emits it and has no volumes (see
+"Materials and textures").
 
 ### Water of brush entities
 
@@ -458,8 +460,9 @@ The primitive's `extras.goldsrc.faces` maps each face to its index range and lig
 Ordinary surfaces use glTF metallic-roughness PBR (metallic 0, roughness 1), which Blender imports as Principled BSDF
 for relighting. Since ConverterVersion 47 (HLND2T/HLND2T-DiligentGraphics#2789) they also have `KHR_materials_specular`
 with a `specularFactor` of 0: a glTF nonmetal reflects 4% of the light specularly whatever its roughness, which veils
-dark textures in gray, while GoldSrc's surfaces reflect light diffusely alone. Water, slime, lava and glass keep their
-specular reflection. To make a surface shine, remove the extension or raise the factor in the converted material. Alpha-tested textures retain `alphaMode: MASK` and cutoff 0.5. Sky placeholders alone retain
+dark textures in gray, while GoldSrc's surfaces reflect light diffusely alone. Water, slime and glass keep their
+specular reflection, lava does not. To make a surface shine, remove the extension or raise the factor in the converted
+material. Alpha-tested textures retain `alphaMode: MASK` and cutoff 0.5. Sky placeholders alone retain
 `KHR_materials_unlit`. Every material has `extras.goldsrc` with the original GoldSrc surface semantics; `lightmapped`
 and `texSpecial` describe the source BSP, not the exported PBR material's response to scene lights.
 
@@ -745,13 +748,30 @@ of `_2`, `_3` and so on, as the shadow proxy names the world material its masked
 Sky materials are a sky-blue placeholder (`isGoldSrcSky: true`); the sky box itself is converted separately (see
 "Sky box"). Water materials are double sided and name their liquid, with `KHR_materials_transmission` and
 `KHR_materials_ior` so path tracers refract through them: water uses the `water*` options (transmission 1, IOR 1.333,
-roughness 0.02 by default), slime and lava use built-in defaults (slime transmission 0.25 and IOR 1.333, lava transmission 1 and IOR 1.5, both
-roughness 0.02). Transmission is tinted by the base color and GoldSrc liquid textures are dark, so transmissive water
-and lava keep the default white base color; their texture stays in the asset, as the material extras' `liquidTexture`,
+roughness 0.02 by default), slime built-in values (transmission 0.25, IOR 1.333, roughness 0.02), and lava neither
+extension. Transmission is tinted by the base color and GoldSrc liquid textures are dark, so transmissive water
+keeps the default white base color; its texture stays in the asset, as the material extras' `liquidTexture`,
 and a missing one still gives the magenta placeholder. Slime is murky instead (HLND2T/HLND2T-DiligentGraphics#3088):
 its texture is its base color, whose diffuse reflection is most of what it shows, as GoldSrc draws it nearly opaque,
 and which tints the little light it lets through. It looks the same whether its water is a volume or stays thin. A zero `waterTransmissionFactor` keeps every liquid opaque: it writes no
-transmission, IOR or volume extensions and keeps the texture as the base color. The volume options
+transmission, IOR or volume extensions and keeps the texture as the base color.
+
+Lava is opaque whatever the options (HLND2T/HLND2T-DiligentGraphics#3105): a diffuse surface with its texture as its base
+color, without ripples, that also emits the texture, as GoldSrc draws it at full brightness in the dark. The emission's
+strength is `1.25 * 2^-baselineExposureEV`, 1.25 times what the map's baseline exposure shows as 1, so that lava looks
+the same whatever units the map's lights are in (calibrated in game against GoldSrc's brightness on q1_start); an
+exposure written into the manifest by hand does not change it, and the map has to be converted again. A zero
+`emissiveScale` turns it off. Lava is no texture light: `area-lights.json` leaves it out, so Forward+ lights nothing by
+it, while a path tracer does, as by any emissive surface. Each face stands 1/32 GoldSrc unit off its plane, along its
+normal: the compile tools mirror most liquid faces, and of two coincident faces a path tracer may hit the back of the
+mirrored one, which emits nothing.
+
+Only the name of a liquid face's texture decides whether it looks like lava: any name that holds `lava`, in any case
+(`!lava1`, `!PRXLAVA`, `!mod_lava`). A pool of lava contents under another texture looks like that texture's liquid, as
+maps give water and slime lava contents for the damage. A face that a surface material list makes water is water,
+whatever its texture's name.
+
+The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes (see
 "Water volumes"): they are validated (color components in (0, 1], white meaning no absorption; distance finite and
 above 0) and part of the cache key, which `area-lights.json` records; the attenuation goes to the volumes' materials
@@ -765,16 +785,16 @@ with a repeating sampler, scaled by `waterRippleStrength` (default 1). The mater
 scroll velocities of its four layers in texture coordinates per second, those of the water shader of MetaHookSv's
 Renderer plugin: (0.2, 0.15), (-0.13, 0.11), (-0.14, -0.16) and (0.17, 0.15). A renderer that understands them samples
 the normal map once per layer at the texture coordinates plus the velocity times the scene time and averages the
-samples; one that does not shows the normal map still. Their primitives carry `TANGENT`, which glTF asks of a mesh
-whose material reads a normal map: the direction of increasing U of the face made orthogonal to its normal, with the
+samples; one that does not shows the normal map still. Their primitives carry `TANGENT`, which glTF asks of a mesh whose
+material reads a normal map: the direction of increasing U of the face made orthogonal to its normal, with the
 handedness that points the bitangent towards increasing V. The shell of a water volume shares the material, with zero
-texture coordinates; its tangents are perpendicular to its normals, along the axis the normal is least aligned with. The map is `data/WaterNormal.png`, MetaHookSv's `water_normalmap.dds` (MIT, see `NOTICE`) decoded
-to an RGB PNG, built into the converter by CMake. A request's `pWaterNormalMap` (`--water-normal-map <image>`), a PNG,
-TGA, BMP or JPEG file of at most `MaxWaterNormalMapBytes` bytes, replaces it; one that does not decode is
-`InvalidRequest`, even without ripples. Either is one texture of the asset, `water_normal`, re-encoded as an RGB PNG
-whichever liquids use it; it counts in `textureCount` and its texels go into the texture hash, and with it the cache
-key. `bExportWaterRipples` false (`--no-water-ripples`) or a zero
-`waterTransmissionFactor` writes neither; both options are part of the cache key.
+texture coordinates; its tangents are perpendicular to its normals, along the axis the normal is least aligned with. The
+map is `data/WaterNormal.png`, MetaHookSv's `water_normalmap.dds` (MIT, see `NOTICE`) decoded to an RGB PNG, built into
+the converter by CMake. A request's `pWaterNormalMap` (`--water-normal-map <image>`), a PNG, TGA, BMP or JPEG file of at
+most `MaxWaterNormalMapBytes` bytes, replaces it; one that does not decode is `InvalidRequest`, even without ripples.
+Either is one texture of the asset, `water_normal`, re-encoded as an RGB PNG whichever liquids use it; it counts in
+`textureCount` and its texels go into the texture hash, and with it the cache key. `bExportWaterRipples` false
+(`--no-water-ripples`) or a zero `waterTransmissionFactor` writes neither; both options are part of the cache key.
 
 Animated textures (`+0name`…), random tiling (`-0name`…), alternate sequences
 (`+aname`), scrolling textures and detail textures are described in the material's extras; the base color texture is
@@ -810,7 +830,9 @@ found:
 - welding a body's mesh leaves a water face of its surface without triangles, as a strip narrower than the weld's
   reach between two faces is: the volume would draw none of it;
 - the water faces of the group have more than one texture, or the group has none, so there is no one material to
-  draw it with.
+  draw it with;
+- the group is lava, by its contents or by its texture's name, which is opaque. This is no degradation: it is not
+  reported or counted as one, whatever other reason of these applies to the lava.
 
 When uniform pushes fail even at 1/8 unit, a body without liquid boundary triangles can retry locally if its
 last wall triangle check found a flip, lost area or contact with its own water. The retry limits movement near
@@ -840,7 +862,7 @@ single-sided, as `KHR_materials_volume` asks, and its `KHR_materials_volume` has
 from its surface down to its lowest point, the height of its surfaces and shells, in GoldSrc units like the mesh, and for water the options'
 `attenuationColor` and `attenuationDistance` (`waterAttenuationDistance` times `scaleFactor`, in the scene's units);
 slime absorbs by the linear average color of its texture over 256 GoldSrc units, chosen in game on 6doors to keep the
-walls of a pool visible from inside it, and lava absorbs nothing yet. A material whose faces all went to volumes stays in the asset unused.
+walls of a pool visible from inside it. A material whose faces all went to volumes stays in the asset unused.
 
 In each model with bodies of a volume, the water faces the volume replaces leave the thin water primitives: those of
 the bodies' surfaces, and those on no surface that lie on the bodies' boundary with solid, sky or other water, such
@@ -941,16 +963,16 @@ writes one model, the world:
 - `shadowProxy`, optional, names the map's shadow proxy, geometry that only casts shadows, with the digests that tell
   whether it is current. It is described in [ShadowProxy.md](ShadowProxy.md); the converter writes it with every proxy
   it generates.
-- `baselineExposureEV`, optional, is the display exposure in EV that shows the map at a manual exposure multiplier of
-  1 and no compensation: `BSPConversionOptions::baselineExposureEV` (`--baseline-exposure-ev`), a finite number in
+- `baselineExposureEV`, optional, is the display exposure in EV that shows the map at a manual exposure multiplier of 1
+  and no compensation: `BSPConversionOptions::baselineExposureEV` (`--baseline-exposure-ev`), a finite number in
   `[MinBaselineExposureEV, MaxBaselineExposureEV]`, -16 to 16, part of the cache key. The converter writes it only when
-  it is not 0, and a missing key means 0. A renderer adds it to every view of the map: it multiplies the manual
-  exposure by `2^baselineExposureEV`, and under auto exposure moves the limits by it as well, so that the player's
-  exposure settings stay relative to the map's. It suits lights in physical units: de_dust2, lit by a sun of about
-  100000 lux and a sky of radiance scale 14285.7, looks right at -14. Half the renderer's auto exposure range of
-  [-32, 32] EV, the range keeps its default limits of -16 and 16 EV, moved by the baseline, inside it. A reader warns
-  about a value that is not a number in that range and takes 0, loading the package as usual. The shadow proxy commands
-  keep the key, and a new conversion writes the one of its options.
+  it is not 0, and a missing key means 0. In the asset it only sets the emission of lava. A renderer adds it to every
+  view of the map: it multiplies the manual exposure by `2^baselineExposureEV`, and under auto exposure moves the limits
+  by it as well, so that the player's exposure settings stay relative to the map's. It suits lights in physical units:
+  de_dust2, lit by a sun of about 100000 lux and a sky of radiance scale 14285.7, looks right at -14. Half the
+  renderer's auto exposure range of [-32, 32] EV, the range keeps its default limits of -16 and 16 EV, moved by the
+  baseline, inside it. A reader warns about a value that is not a number in that range and takes 0, loading the package
+  as usual. The shadow proxy commands keep the key, and a new conversion writes the one of its options.
 - `autoExposure`, optional, sets the map's own auto exposure parameters, in place of the player's, while auto exposure
   is on: an object of any of `key` (the target of the metered mean luminance, a positive number), `minEV` and `maxEV`
   (the limits of the final exposure in stops, both or neither, the lower not above the upper), `brightenTimeSeconds`
@@ -1086,8 +1108,8 @@ manifest's environment light (default 2). The tool reads sky images through the 
 so only with `-basedir`: `gfx/env/<skyname><suffix>.tga`, then `.bmp`.
 
 `--baseline-exposure-ev` writes the manifest's `baselineExposureEV` (default 0, which writes nothing; range `[-16, 16]`;
-see "Render manifest"). For example, `GoldSrcAssetConverterCLI de_dust2 -basedir <game-directory> -game cstrike
---baseline-exposure-ev -14`.
+see "Render manifest") and sets how strongly lava emits (see "Materials and textures"). For example,
+`GoldSrcAssetConverterCLI de_dust2 -basedir <game-directory> -game cstrike --baseline-exposure-ev -14`.
 
 `--auto-exposure-key`, `--auto-exposure-min-ev` with `--auto-exposure-max-ev`, `--auto-exposure-brighten-time` and
 `--auto-exposure-darken-time` write the members of the manifest's `autoExposure` (none by default, which writes no
