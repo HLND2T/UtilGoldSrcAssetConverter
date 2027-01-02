@@ -55,7 +55,7 @@ static void AddExportedWaterFaces(const BSPConversionSource& source, const CBSPM
 
     for (const auto& primitive : geometry.primitives[static_cast<std::uint32_t>(BSPGeometryKind::Water)])
     {
-        //No volume exists yet, so no medium gives a material its liquid: the texture's name does.
+        //No volume exists yet, so no medium gives a material its liquid: its key does.
         if (IsLavaLiquid(GetMaterialLiquidType(source, registry.GetKeys()[primitive.material], {})))
             waterSource.opaqueMaterials.insert(primitive.material);
 

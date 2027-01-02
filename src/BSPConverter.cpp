@@ -1,6 +1,7 @@
 #include "BSPConverterInternal.h"
 #include "BSPGlass.h"
 #include "BSPGlassVolume.h"
+#include "BSPLavaFaces.h"
 #include "BSPSurfaceMaterials.h"
 #include "CoordinateConverter.h"
 #include "PNGEncoder.h"
@@ -791,7 +792,7 @@ constexpr char s_WaterLiquid[] = "water";
 constexpr char s_SlimeLiquid[] = "slime";
 constexpr char s_LavaLiquid[]  = "lava";
 
-static bool IsWaterLiquid(const char* szLiquid)
+bool IsWaterLiquid(const char* szLiquid)
 {
     return std::strcmp(szLiquid, s_WaterLiquid) == 0;
 }
@@ -868,6 +869,9 @@ const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMa
     //The name of a surface material's texture follows no convention of liquids.
     if (key.surfaceMaterial == BSPSurfaceMaterial::Water)
         return s_WaterLiquid;
+
+    if (key.bLavaFace)
+        return s_LavaLiquid;
 
     const auto& miptexes = source.reader.GetMiptexes();
     const bool  bMiptex  = key.miptex < miptexes.size() && miptexes[key.miptex].bPresent;
@@ -2299,9 +2303,17 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //The faces of translucent brush models that are on the glass texture list take glass materials.
     const auto glass = request.options.bExportGlass ? FindBSPGlassModels(source, diagnostics) : std::vector<BSPGlassModel>(source.world.submodels.size());
 
+    const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
+
+    CGLTFDocumentBuilder document(request.options.bEmbedTextures, s_ExternalImageDirectory);
+    CBSPTextureConverter textures(source, document, diagnostics);
+
+    //The water faces on lava contents whose textures have the color of lava take lava materials.
+    const auto lavaFaces = FindBSPLavaFaces(source, textures);
+
     CBSPMaterialRegistry          materials;
     std::vector<BSPModelGeometry> models;
-    BuildBSPModelGeometry(source, atlas, lightHolders, glass, materials, models);
+    BuildBSPModelGeometry(source, atlas, lightHolders, glass, lavaFaces, materials, models);
     AddBSPGlassVolumes(source, glass, materials, models, diagnostics);
     SeparateMixedGlass(materials, models);
 
@@ -2315,11 +2327,6 @@ static void ConvertBSPInternal(const BSPConversionRequestView& request, CConvers
     //The thin water of the brush models is sorted by its planes, for GoldSrc's rules of a brush entity's water.
     SeparateBrushWaterPlanes(source, renderFlags, materials, models, diagnostics);
     OffsetLavaFaces(source, materials, water.media, models);
-
-    const auto fileName = resourceName + (request.options.format == OutputFormat::GLB ? ".glb" : ".gltf");
-
-    CGLTFDocumentBuilder document(request.options.bEmbedTextures, s_ExternalImageDirectory);
-    CBSPTextureConverter textures(source, document, diagnostics);
 
     AddMaterials(source, materials, water.media, textures, document);
     textures.RetainEmissiveImages(document.GetModel());

@@ -251,7 +251,8 @@ a data file, with the intensities maps were compiled with and entries for single
 their textures (see "Texture lights"). ConverterVersion 52 and extras schema 18 make slime murky: it lets a quarter of
 the light through, shows its texture as its base color and absorbs light in its volumes (see "Materials and textures").
 ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture, emits it and has no volumes (see
-"Materials and textures").
+"Materials and textures"). ConverterVersion 54 and extras schema 20 find the lava whose texture's name does not tell it, by
+its contents and its texture's color (see "Materials and textures").
 
 ### Water of brush entities
 
@@ -766,10 +767,22 @@ it, while a path tracer does, as by any emissive surface. Each face stands 1/32 
 normal: the compile tools mirror most liquid faces, and of two coincident faces a path tracer may hit the back of the
 mirrored one, which emits nothing.
 
-Only the name of a liquid face's texture decides whether it looks like lava: any name that holds `lava`, in any case
-(`!lava1`, `!PRXLAVA`, `!mod_lava`). A pool of lava contents under another texture looks like that texture's liquid, as
-maps give water and slime lava contents for the damage. A face that a surface material list makes water is water,
-whatever its texture's name.
+A liquid face is lava when its texture's name holds `lava`, in any case (`!lava1`, `!PRXLAVA`, `!mod_lava`). Under a
+name that tells no liquid, neither lava nor slime, it is lava when it has both lava contents and the color of lava
+(HLND2T/HLND2T-DiligentGraphics#3108), as `!dmclva`, `!hotmetal` and `!tloz_5` have; the contents alone do not make it
+lava, as maps give blood, slime and water lava contents for the damage, nor does the color alone.
+
+- A face has lava contents when the world has lava on either side of its middle, or when every water entity that shows
+  its brush model has the lava `skin`, -5.
+- The color is the average of the texture's sRGB texels: its hue must be from 5 to 45 degrees, red orange to orange
+  yellow, its saturation at least 0.7 and its value (the largest component) at least 0.45. The bounds come from the
+  liquids on lava contents of 424 Sven Co-op maps: lava and molten metal have hues of 8 to 41 degrees and values of 0.58
+  and more, while blood has hue 0, and the dark red and brown liquids values up to 0.33. A bright blood that leans
+  towards orange would still be taken for lava.
+- A texture that cannot be resolved has no color.
+
+Any other pool of lava contents looks like its texture's liquid. A face that a surface material list makes water is
+water, whatever its texture's name and color.
 
 The volume options
 (`bExportWaterVolumes`, `waterAttenuationColor`, `waterAttenuationDistance`) describe the closed water volumes (see
@@ -831,7 +844,7 @@ found:
   reach between two faces is: the volume would draw none of it;
 - the water faces of the group have more than one texture, or the group has none, so there is no one material to
   draw it with;
-- the group is lava, by its contents or by its texture's name, which is opaque. This is no degradation: it is not
+- the group is lava, by its contents or by its texture, which is opaque. This is no degradation: it is not
   reported or counted as one, whatever other reason of these applies to the lava.
 
 When uniform pushes fail even at 1/8 unit, a body without liquid boundary triangles can retry locally if its

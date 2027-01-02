@@ -358,7 +358,7 @@ nlohmann::json MakePrimitiveExtras(const BSPConversionSource& source, std::uint3
 //Liquid of a water texture by its name: lava when it holds "lava" in any case, as "!lava1", "!PRXLAVA" and "!mod_lava"
 //do, slime by the compilers' naming convention (ZHLT's TextureContents), "!slime"/"*slime", and water for other turbulent
 //textures. The compilers take only "!lava"/"*lava" for lava, but maps give their own textures lava by an entity's skin.
-//The leaf contents are not read.
+//The contents are not read: FindBSPLavaFaces finds the lava other names hide.
 const char* GetLiquidType(const std::string& name)
 {
     constexpr char s_Lava[]  = "lava";
@@ -509,8 +509,14 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
             break;
 
         case BSPGeometryKind::Water:
+        {
+            const char* szLiquid = "water";
+
+            if (pMiptex && key.surfaceMaterial == BSPSurfaceMaterial::None)
+                szLiquid = key.bLavaFace ? "lava" : GetLiquidType(pMiptex->name);
+
             extras["surfaceType"] = "water";
-            extras["liquidType"]  = pMiptex && key.surfaceMaterial == BSPSurfaceMaterial::None ? GetLiquidType(pMiptex->name) : "water";
+            extras["liquidType"]  = szLiquid;
             extras["turbulent"]   = key.surfaceMaterial == BSPSurfaceMaterial::None;
 
             if (key.bWaterSide)
@@ -520,6 +526,7 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
                 extras["waterPlaneDistance"] = *key.waterPlaneDistance;
 
             break;
+        }
 
         case BSPGeometryKind::Glass:
         case BSPGeometryKind::Surface:

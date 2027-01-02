@@ -8,6 +8,7 @@
 #    include "GoldSrcAssetConverterCore.h"
 #    include "BSPEntityLumpParser.h"
 #    include "BSPFileReader.h"
+#    include "BSPLavaFaces.h"
 #    include "BSPWaterTreeSplitter.h"
 #    include "BSPWaterVolumeBuilder.h"
 #    include "ConversionCommon.h"
@@ -88,8 +89,8 @@ using BSPSurfaceMaterials = std::map<BSPSurfaceMaterialTarget, BSPSurfaceMateria
 //lights (bOccludesLights), the plane of the thin water of a brush model (waterPlaneDistance), whether that plane is
 //not horizontal (bWaterSide, both see SeparateBrushWaterPlanes) and the amount of the glass they are (glassAmount, see
 //FindBSPGlassModels; 0 for no glass), with its thickness when it is a volume (glassThickness, see AddBSPGlassVolumes),
-//and the material a surface material list gives them (surfaceMaterial, see FindBSPSurfaceMaterial). Glass faces shadow
-//no light.
+//the material a surface material list gives them (surfaceMaterial, see FindBSPSurfaceMaterial), and whether they are
+//water on lava contents whose texture looks like lava (bLavaFace, see FindBSPLavaFaces). Glass faces shadow no light.
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -111,6 +112,8 @@ struct BSPMaterialKey
 
     BSPSurfaceMaterial surfaceMaterial{BSPSurfaceMaterial::None};
 
+    bool bLavaFace{}; //water whose name tells no liquid, lava by its contents and its texture's color (FindBSPLavaFaces)
+
     //The plane distance of thin water faces of a brush model, as the file stores it (SeparateBrushWaterPlanes); none
     //for other faces.
     std::optional<float> waterPlaneDistance;
@@ -122,9 +125,9 @@ struct BSPMaterialKey
 
     bool operator<(const BSPMaterialKey& other) const
     {
-        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, surfaceMaterial, waterPlaneDistance) <
+        return std::tie(kind, miptex, binding, animationFirst, animationCount, alternateFirst, alternateCount, detailBinding, scrollWidth, bTexSpecial, bLightmapped, waterVolume, bOccludesLights, bWaterSide, glassAmount, glassThickness, surfaceMaterial, waterPlaneDistance, bLavaFace) <
             std::tie(other.kind, other.miptex, other.binding, other.animationFirst, other.animationCount, other.alternateFirst, other.alternateCount, other.detailBinding, other.scrollWidth, other.bTexSpecial, other.bLightmapped,
-                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.surfaceMaterial, other.waterPlaneDistance);
+                     other.waterVolume, other.bOccludesLights, other.bWaterSide, other.glassAmount, other.glassThickness, other.surfaceMaterial, other.waterPlaneDistance, other.bLavaFace);
     }
 };
 
@@ -333,8 +336,12 @@ bool IsZeroAreaTriangle(const Vector3& a, const Vector3& b, const Vector3& c);
 //toward the inside of their brush, so that faces sharing a corner still meet there. The drawn faces the source's surface
 //material list names take the list's material instead (BSPMaterialKey::surfaceMaterial): a mirror stays a surface, and
 //water becomes a thin water face, with the texture coordinates of its original texinfo (FindOriginalTexInfo) and no
-//source surface (BSPFaceRecord::sourceSurface), which tells it from the water of the map.
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+//source surface (BSPFaceRecord::sourceSurface), which tells it from the water of the map. The water faces of lavaFaces
+//(FindBSPLavaFaces) take lava materials (BSPMaterialKey::bLavaFace).
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, const BSPModelFaces& lavaFaces, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models);
+
+//Raw miptex index of a face, NoMiptexIndex in a file without texture lump.
+std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFace& face);
 
 //Appends the triangles of a sky face or a water surface, which BuildBSPWorld leaves out or subdivides, to primitive
 //(BSPFaceGeometryExtractor.cpp): its polygon as a fan in the file's winding, without the triangles that have no area,
@@ -435,6 +442,14 @@ struct BSPDecodedImage
     std::uint32_t             height{};
 };
 
+//The image of a miptex slot, or why it has none.
+struct BSPMiptexImage
+{
+    bool            bResolved{};
+    BSPDecodedImage image;
+    std::string     error;
+};
+
 //The images of the sky box faces of skyName, in the order rt, bk, lf, ft, up, dn: their glTF textures, -1 for a face
 //without image, and the decoded RGBA8 texels of the faces that have one (empty otherwise).
 struct BSPSkyboxImages
@@ -480,6 +495,10 @@ public:
     //a slot without image or not resolved yet.
     const std::array<double, 3>* GetMiptexLinearAverage(std::uint32_t slot) const;
 
+    //The average sRGB color of the image of a miptex slot, 0 to 1, none for a slot without image. It adds no texture to
+    //the document, and reports no missing one: GetMiptexTexture does.
+    std::optional<std::array<double, 3>> FindMiptexAverageColor(std::uint32_t slot);
+
     //Drops the decoded images but those a material of model or a frame of it (GetEmissiveFrames) emits light by.
     void RetainEmissiveImages(const tinygltf::Model& model);
 
@@ -503,15 +522,19 @@ public:
     std::string FinishHash();
 
 private:
-    int  AddImage(const std::string& name, const std::vector<std::uint8_t>& texels, std::uint32_t width, std::uint32_t height, bool bAlpha, int sampler);
-    int  GetRepeatSampler();
-    int  GetClampSampler();
+    int AddImage(const std::string& name, const std::vector<std::uint8_t>& texels, std::uint32_t width, std::uint32_t height, bool bAlpha, int sampler);
+    int GetRepeatSampler();
+    int GetClampSampler();
+    //Decodes the image of a present miptex slot once, and keeps it until GetMiptexTexture takes it.
+    BSPMiptexImage& LoadMiptexImage(std::uint32_t slot);
+
     bool Resolve(const TextureRequest& request, const BSPRawMiptex* pEmbedded, std::vector<std::uint8_t>& texels, std::uint32_t& width, std::uint32_t& height, std::string& error);
 
     const BSPConversionSource&                     m_Source;
     CGLTFDocumentBuilder&                          m_Document;
     CConversionDiagnostics&                        m_Diagnostics;
     std::map<std::uint32_t, int>                   m_MiptexTextures;
+    std::map<std::uint32_t, BSPMiptexImage>        m_MiptexImages;
     std::map<int, BSPDecodedImage>                 m_DecodedImages;
     std::map<std::uint32_t, bool>                  m_MiptexAlpha;
     std::map<std::uint32_t, std::array<double, 3>> m_MiptexLinearAverages;
@@ -551,9 +574,12 @@ std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& materi
 //for slime by the compilers' naming convention, "water" for other turbulent textures.
 const char* GetLiquidType(const std::string& name);
 
-//The liquid of a water material: a water volume's by the contents of its bodies, thin water's by its miptex name, water
-//without miptex.
+//The liquid of a water material: a water volume's by the contents of its bodies; thin water's is lava for a
+//face of FindBSPLavaFaces, and else by its miptex name; water without miptex.
 const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media);
+
+//Whether a liquid type is water, which the water* options cover.
+bool IsWaterLiquid(const char* szLiquid);
 
 //Whether a liquid type is lava, the one liquid that is opaque and glows.
 bool IsLavaLiquid(const char* szLiquid);

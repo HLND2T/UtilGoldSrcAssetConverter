@@ -52,6 +52,10 @@ constexpr std::size_t RGBChannels = 3;
 //The average linear RGB of RGBA8 texels (GoldSrcRender::RGBABytes each) in sRGB, alpha left out; black for no texels.
 std::array<double, RGBChannels> AverageLinearColor(const std::vector<std::uint8_t>& texels);
 
+//The average RGB of RGBA8 texels (GoldSrcRender::RGBABytes each) as they are stored, each component in [0, 1], alpha left
+//out; black for no texels.
+std::array<double, RGBChannels> AverageColor(const std::vector<std::uint8_t>& texels);
+
 //Counts the diagnostics of a conversion and forwards each to the request's sink, which may be null.
 class CConversionDiagnostics
 {

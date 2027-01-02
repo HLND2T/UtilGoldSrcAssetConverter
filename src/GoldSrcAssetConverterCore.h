@@ -14,10 +14,10 @@
 namespace GoldSrcAssetConverter
 {
 //Changes whenever the same input converts to different output; part of the cache key (see BSPConversionSummary).
-constexpr std::uint32_t ConverterVersion = 53;
+constexpr std::uint32_t ConverterVersion = 54;
 
 //Version of the extras.goldsrc schema (docs/GoldSrcBSPExtrasSchema.md).
-constexpr std::uint32_t ExtrasSchemaVersion = 19;
+constexpr std::uint32_t ExtrasSchemaVersion = 20;
 
 //Supported numerical domain of the optional point-light node metadata (GoldSrcBSPExtrasSchema.md). Keep in sync with
 //GoldSrcRender::MinForwardPlusPointCutoffLux / MaxForwardPlusPointCutoffLux of the renderer that reads it.

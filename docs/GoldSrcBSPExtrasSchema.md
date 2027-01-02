@@ -1,9 +1,12 @@
 # `extras.goldsrc` schema
 
-Version 19 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
+Version 20 (`BSPConversionSummary::extrasSchemaVersion`). Every object the converter annotates carries its GoldSrc data
 in `extras.goldsrc`, with a `schemaVersion` field. Readers must check `schemaVersion` and ignore fields they do not
 know; fields are only added within a version, never removed or reinterpreted. Changing a field's meaning raises the
 version, and with it the cache key (see `BSPConversionSummary::szCacheKey`).
+
+Version 20 gives `liquidType` `"lava"` to thin water whose contents and texture colour are those of lava, under a name
+that tells no liquid, neither lava nor slime (HLND2T/HLND2T-DiligentGraphics#3108).
 
 Version 19 leaves `liquidTexture` and `waterRipple` out of the materials of lava (HLND2T/HLND2T-DiligentGraphics#3105),
 which is opaque and has its texture as its base colour, and lava is in no `waterVolumes` (see "Material extras").
@@ -327,7 +330,7 @@ Face record columns:
 | `surfaceType` | string | `"regular"`, `"sky"` or `"water"`; `"skybox"` for the `Sky_Box` faces (see below) |
 | `isGoldSrcSky` | boolean | sky material: the runtime draws the sky box there (the material is a placeholder colour) |
 | `placeholder` | boolean | the base colour is a placeholder, not the texture (sky) |
-| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"` by the texture's name: the compilers' convention (`*slime`, …), and since version 19 `"lava"` for any name that holds `lava`, in any case (`!PRXLAVA`); a water volume's by its bodies' contents |
+| `liquidType` | string | water: `"water"`, `"slime"` or `"lava"`. By the texture's name: the compilers' convention (`*slime`, …), and since version 19 `"lava"` for any name that holds `lava`, in any case (`!PRXLAVA`). Since version 20 also `"lava"` for water whose name tells no liquid, with lava contents and the colour of lava (see `BSPConversion.md`, "Materials and textures"), so that one texture may have materials of two liquids. A water volume's is by its bodies' contents |
 | `waterVolume` | integer | a water volume's material: the volume's `id`; absent otherwise |
 | `turbulent` | boolean | water: GoldSrc warps the texture; `false` for the faces a surface material list makes water (see `BSPConversion.md`, "Surface materials"), whose face records have no `sourceSurface` |
 | `mirror` | boolean | `true` for the faces a surface material list makes a mirror, a smooth metal; absent otherwise |
