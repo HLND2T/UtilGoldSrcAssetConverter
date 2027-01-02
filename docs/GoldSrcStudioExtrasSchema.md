@@ -216,6 +216,7 @@ has no defined result in GoldSrc; a reader keeps it black.
 | `glass` | boolean | present and `true` on the material of a glass texture (see "Glass" in [MDLConversion.md](MDLConversion.md)): thin glass, `KHR_materials_transmission` and `KHR_materials_ior`, without maps |
 | `glassTexture` | integer | present on a glass material: the glTF texture of the texture's base color map, which the material does not sample |
 | `occludesLights` | boolean | present and `false` on a glass material: renderers leave it out of shadow rays |
+| `chrome` | boolean | present and `true` on the metal of a chrome texture (see "Chrome" in [MDLConversion.md](MDLConversion.md)), whose `KHR_texture_transform` has a scale of 0 |
 | `doubleSidedOcclusion` | boolean | present and `true` on a material that occludes light with both faces, though it shows only its front (see "Double-sided occlusion" in [MDLConversion.md](MDLConversion.md)) |
 
 The image of `textures[].image` is embedded even when the material draws another, such as a replacement; with no
