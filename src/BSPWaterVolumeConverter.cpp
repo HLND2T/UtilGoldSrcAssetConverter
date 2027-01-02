@@ -127,6 +127,25 @@ static BSPWaterVolumeSource MakeBrushWaterSource(const BSPConversionSource& sour
     return waterSource;
 }
 
+void MergeContentsSlimeMaterials(const CBSPMaterialRegistry& registry, std::vector<BSPWaterVolumeSource>& waterSources)
+{
+    //The first material of each key, its slime by contents left out.
+    std::map<BSPMaterialKey, std::uint32_t> merged;
+
+    for (auto& waterSource : waterSources)
+    {
+        for (auto& material : waterSource.materials)
+        {
+            auto key = registry.GetKeys()[material];
+
+            if (key.contentsLiquid == BSPContentsLiquid::Slime)
+                key.contentsLiquid = BSPContentsLiquid::None;
+
+            material = merged.emplace(key, material).first->second;
+        }
+    }
+}
+
 //The water the map places, the world's then, when the options keep brush entities, each brush water entity's, and the
 //entity in the lump of each.
 static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConversionSource& source, const CBSPMaterialRegistry& registry, const std::vector<BSPModelGeometry>& models, std::vector<std::uint32_t>& entities)
@@ -139,7 +158,10 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
 
     //The asset leaves out brush entities, so their water neither meets the world's nor joins its volumes.
     if (!source.pRequest->options.bPreserveBrushEntities)
+    {
+        MergeContentsSlimeMaterials(registry, waterSources);
         return waterSources;
+    }
 
     for (const auto& brush : FindBrushWaterEntities(source.entities, source.entityInfos))
     {
@@ -147,6 +169,8 @@ static std::vector<BSPWaterVolumeSource> MakeWaterVolumeSources(const BSPConvers
         waterSources.push_back(MakeBrushWaterSource(source, registry, models[brush.model], brush, block));
         entities.push_back(brush.entity);
     }
+
+    MergeContentsSlimeMaterials(registry, waterSources);
 
     return waterSources;
 }
@@ -591,15 +615,15 @@ static std::vector<std::uint32_t> FindOmittedFaces(const std::vector<const BSPWa
     return {faces.begin(), faces.end()};
 }
 
-//The medium of a volume group: its liquid, and the height of its bodies' meshes placed in the map, from the surface,
+//The medium of a volume group, whose surfaces are drawn with thinKey: its liquid, and the height of its bodies' meshes placed in the map, from the surface,
 //their top, down to their lowest vertex.
-static BSPWaterVolumeMedium MakeWaterVolumeMedium(const BSPMapWaterVolumes& water, std::uint32_t group)
+static BSPWaterVolumeMedium MakeWaterVolumeMedium(const BSPConversionSource& source, const BSPMapWaterVolumes& water, std::uint32_t group, const BSPMaterialKey& thinKey)
 {
     const auto& volumes = water.volumes;
     const auto& first   = volumes.groups[group];
 
     BSPWaterVolumeMedium medium;
-    medium.contents = volumes.models[first.model].bodies[first.body].contents;
+    medium.szLiquid = GetWaterVolumeLiquidType(source, thinKey, volumes.models[first.model].bodies[first.body].contents);
 
     double top    = std::numeric_limits<double>::lowest();
     double bottom = std::numeric_limits<double>::max();
@@ -656,7 +680,7 @@ std::vector<std::uint32_t> NumberWaterVolumes(const BSPWaterVolumes& volumes)
 
 //Registers each volume's material, its surfaces' with the volume, and makes its medium in water.media; returns the
 //materials by volume.
-static std::vector<std::uint32_t> RegisterWaterVolumeMaterials(BSPMapWaterVolumes& water, const std::vector<std::uint32_t>& ids, CBSPMaterialRegistry& materials)
+static std::vector<std::uint32_t> RegisterWaterVolumeMaterials(const BSPConversionSource& source, BSPMapWaterVolumes& water, const std::vector<std::uint32_t>& ids, CBSPMaterialRegistry& materials)
 {
     const auto& groups = water.volumes.groups;
 
@@ -667,10 +691,13 @@ static std::vector<std::uint32_t> RegisterWaterVolumeMaterials(BSPMapWaterVolume
         if (ids[group] == BSPNoWaterVolume)
             continue;
 
-        auto key        = materials.GetKeys()[groups[group].material];
+        //The bodies give the volume its liquid, not the contents beside one of its faces.
+        auto key           = materials.GetKeys()[groups[group].material];
+        key.contentsLiquid = BSPContentsLiquid::None;
+        water.media.push_back(MakeWaterVolumeMedium(source, water, group, key));
+
         key.waterVolume = ids[group];
         volumeMaterials.push_back(materials.Register(key));
-        water.media.push_back(MakeWaterVolumeMedium(water, group));
     }
 
     return volumeMaterials;
@@ -701,6 +728,7 @@ static void AddModelWaterVolumes(const BSPConversionSource& source, const BSPMap
 
         auto surface            = MakeWaterVolumeSurface(source.reader, bodies, records, id, material);
         auto volume             = MakeModelWaterVolume(bodies, id, material);
+        volume.szLiquid         = water.media[id].szLiquid;
         volume.omittedFaces     = FindOmittedFaces(bodies, surface);
         volume.surfacePrimitive = AppendWaterPrimitive(std::move(surface), primitives);
         volume.shellPrimitive   = AppendWaterPrimitive(MakeWaterVolumeShell(bodies, id, material), primitives);
@@ -711,7 +739,7 @@ static void AddModelWaterVolumes(const BSPConversionSource& source, const BSPMap
 void AddBSPWaterVolumeGeometry(const BSPConversionSource& source, BSPMapWaterVolumes& water, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto ids             = NumberWaterVolumes(water.volumes);
-    const auto volumeMaterials = RegisterWaterVolumeMaterials(water, ids, materials);
+    const auto volumeMaterials = RegisterWaterVolumeMaterials(source, water, ids, materials);
 
     for (std::size_t model = 0; model < water.volumes.models.size(); ++model)
         AddModelWaterVolumes(source, water, model, ids, volumeMaterials, models);
