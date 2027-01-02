@@ -7,7 +7,8 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
 
 ## Layout
 
-- `include/Interface/IUtilGoldSrcAssetConverter.h`: the only public header. `src/`: the converter (the static
+- `include/Interface/`: the public headers, `IUtilGoldSrcAssetConverter.h` and the output versions in
+  `GoldSrcAssetConverterVersions.h`. `src/`: the converter (the static
   `UtilGoldSrcAssetConverterCore`) and the DLL entry. `tools/`: `GoldSrcAssetConverterCLI`. `tests/`: BSP, MDL, DLL,
   glTF-Validator and DiligentTools loader tests; `tests/GLBTestReader.h` reads back the GLBs the tests write.
 - `thirdparty/ValveSDK`: the Valve SDK interface files, under their original terms. Keep them identical to the
@@ -26,10 +27,11 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
   unless an interface change is requested; a layout change needs a new interface version.
 - The interface is ABI stable across modules and build configurations: plain data only, views borrowed for the call,
   `noexcept` methods, `std::bad_alloc` turned into error codes.
-- A change of the converted output, other than how its PNG files are compressed, raises `ConverterVersion` (`src/GoldSrcAssetConverterCore.h`), which invalidates
+- A change of the converted output, other than how its PNG files are compressed, raises `ConverterVersion` (`include/Interface/GoldSrcAssetConverterVersions.h`), which invalidates
   cache keys; a change of `extras.goldsrc` raises `ExtrasSchemaVersion` and updates the schema document. Studio output
   has its own `StudioConverterVersion`, `StudioExtrasSchemaVersion` and `StudioManifestSchemaVersion`: a change of one
-  kind of output leaves the other's versions and cache keys alone.
+  kind of output leaves the other's versions and cache keys alone. HLND2T-DiligentGraphics keys its cached packages by
+  these versions alone, so a changed default, such as a built-in texture list, raises them too.
 - tinygltf stays pinned to the DiligentTools version and FreeImage to the one HLND2T-DiligentGraphics ships; updating
   them changes output bytes.
 
@@ -45,6 +47,6 @@ lightmaps, tests) and `docs/GoldSrcBSPExtrasSchema.md` (`extras.goldsrc`) for ma
 ## Verification
 
 Build and run CTest (`UtilGoldSrcAssetConverter.BSP`, `.MDL`, `.DLL`, and `.GLTFValidator` with
-`UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`) on x64, and x86 when the change can differ between them; run
-`format-check`. For output changes, also convert real maps or models locally and compare. Do not commit, push or publish without
+`UTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON`) on x64, the only
+architecture tested and released; run `format-check`. For output changes, also convert real maps or models locally and compare. Do not commit, push or publish without
 authorization.

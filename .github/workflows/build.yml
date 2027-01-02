@@ -20,7 +20,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [Win32, x64]
         config: [Debug, Release]
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +29,7 @@ jobs:
         with:
           node-version: '20'
       - name: Configure
-        run: cmake -S . -B build -A ${{ matrix.arch }} -DUTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON
+        run: cmake -S . -B build -A x64 -DUTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON
       - name: Build
         run: cmake --build build --config ${{ matrix.config }} --parallel
       - name: Test
@@ -44,7 +43,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86, x64]
         config: [Debug, Release]
     steps:
       - uses: actions/checkout@v4
@@ -53,13 +51,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Install the 32-bit toolchain
-        if: matrix.arch == 'x86'
-        run: sudo apt-get update && sudo apt-get install -y g++-multilib
       - name: Configure
-        run: >-
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DUTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON
-          ${{ matrix.arch == 'x86' && '-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32' || '' }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DUTILGOLDSRCASSETCONVERTER_VALIDATOR_TESTS=ON
       - name: Build
         run: cmake --build build --parallel
       - name: Test

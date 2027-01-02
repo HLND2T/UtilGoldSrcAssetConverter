@@ -7,8 +7,9 @@ and texture. Animations are not converted: the package's `animationSource` is th
 the skeleton by bone index. Every field of `extras.goldsrc` and of the manifest is described in
 [GoldSrcStudioExtrasSchema.md](GoldSrcStudioExtrasSchema.md).
 
-Studio output has its own versions, independent of BSP output: `StudioConverterVersion`, `StudioExtrasSchemaVersion`
-and `StudioManifestSchemaVersion` (`src/GoldSrcAssetConverterCore.h`). A change of studio output leaves BSP cache keys
+Studio output has its own versions, independent of BSP output: `StudioConverterVersion` and
+`StudioExtrasSchemaVersion` (`include/Interface/GoldSrcAssetConverterVersions.h`), and `StudioManifestSchemaVersion`
+(`src/GoldSrcAssetConverterCore.h`). A change of studio output leaves BSP cache keys
 valid, and the other way round.
 
 `StudioConverterVersion` 2 adds skin families as material variants, scaled materials for families whose textures

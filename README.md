@@ -15,8 +15,9 @@ glTF cannot express is kept in versioned `extras.goldsrc` schemas.
 - [docs/GoldSrcStudioExtrasSchema.md](docs/GoldSrcStudioExtrasSchema.md): the studio package's manifest and
   `extras.goldsrc` fields.
 
-The converter is a DLL (`UtilGoldSrcAssetConverter.dll`, C++17) with one public header,
-`include/Interface/IUtilGoldSrcAssetConverter.h`. Like `UtilAssetsIntegrity`, it publishes `IUtilGoldSrcAssetConverter`
+The converter is a DLL (`UtilGoldSrcAssetConverter.dll`, C++17) with the public header
+`include/Interface/IUtilGoldSrcAssetConverter.h`; `GoldSrcAssetConverterVersions.h` beside it holds the versions of its
+output, for callers that look up converted packages without the DLL. Like `UtilAssetsIntegrity`, it publishes `IUtilGoldSrcAssetConverter`
 only through `EXPOSE_SINGLE_INTERFACE`: callers load the module and resolve `UTIL_GOLDSRC_ASSET_CONVERTER_INTERFACE_VERSION`
 through `CreateInterface`, never linking its import library. The interface is ABI stable across modules and build
 configurations: requests and summaries are plain data, and the converted files, diagnostics and texture images go
@@ -81,10 +82,8 @@ does not name as generated, for instance after the manifest was deleted, stops t
 
 ## Building
 
-Requires CMake 3.20, Git and MSVC (Windows x86 or x64) or GCC (Linux x86 or x64, x86 with `g++-multilib` and
-`-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32`); continuous integration builds all four. On 32-bit x86 the
-project compiles with SSE2 math (`-msse2 -mfpmath=sse`) rather than x87, so that every build gives the same shadow
-proxy and `casterDigest` for a map. The first configuration
+Requires CMake 3.20, Git and MSVC (Windows x64) or GCC (Linux x64). 32-bit builds are neither tested by continuous
+integration nor released. The first configuration
 downloads the dependencies (see below) unless their source trees are given:
 
 ```bash
