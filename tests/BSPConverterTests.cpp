@@ -1413,13 +1413,13 @@ static std::vector<std::uint8_t> MakeBSPWithFloorTexture(const char* szName)
     return MakeBSPWithTextures({{TestBSPFloorSlot, szName}});
 }
 
-//The average linear color of the texture of the floor, whose pixels the test file embeds.
-static std::array<double, RGBChannels> FloorTextureAverage()
+//The average linear color of a test texture of texelCount texels (MakeConverterTestMiptex).
+static std::array<double, RGBChannels> TestTextureAverage(std::uint32_t texelCount)
 {
     constexpr std::uint8_t    s_OpaqueAlpha = 255;
     std::vector<std::uint8_t> texels;
 
-    for (std::uint32_t i = 0; i < TestBSPFloorWidth * TestBSPTextureSize; ++i)
+    for (std::uint32_t i = 0; i < texelCount; ++i)
     {
         const auto color = ConverterTestPaletteColor(ConverterTestTexel(i));
         texels.insert(texels.end(), color.begin(), color.begin() + RGBChannels);
@@ -1427,6 +1427,12 @@ static std::array<double, RGBChannels> FloorTextureAverage()
     }
 
     return AverageLinearColor(texels);
+}
+
+//The average linear color of the texture of the floor, whose pixels the test file embeds.
+static std::array<double, RGBChannels> FloorTextureAverage()
+{
+    return TestTextureAverage(TestBSPFloorWidth * TestBSPTextureSize);
 }
 
 //The emission the floor has with the texture light rawName of the built-in list, at the default multipliers.
@@ -4769,9 +4775,18 @@ static void TestWaterVolumeOfWorldPool()
     }
 }
 
+//Requires material to be murky slime: part of its light passes, the rest is its texture's diffuse reflection.
+static void RequireSlimeSurface(const json& material)
+{
+    const auto transmission = ExtensionProperty(material, "KHR_materials_transmission", "transmissionFactor");
+    Require(transmission > 0 && transmission < 1, "slime lets part of the light through");
+    Require(BaseColorTexture(material) != s_NoTexture, "slime shows its texture as its base color");
+    Require(!material["extras"]["goldsrc"].contains("liquidTexture"), "the extras name no texture the base color shows");
+}
+
 //The volume's material of a pool of slime under a !water face: its liquid comes from the leaf's contents, not the
-//texture's name, and slime absorbs nothing. Scaling the map scales the attenuation distance of water, in the scene's
-//units, but not the thickness, in the mesh's.
+//texture's name, and slime absorbs light by its texture's average color. Scaling the map scales the attenuation
+//distances, in the scene's units, but not the thickness, in the mesh's.
 static void TestWaterVolumeMaterials()
 {
     constexpr float s_Scale = 2.0f;
@@ -4783,11 +4798,36 @@ static void TestWaterVolumeMaterials()
 
     const auto& slimeMaterial = slime.gltf["materials"][volume["material"].get<std::size_t>()];
     const auto& slimeVolume   = slimeMaterial["extensions"][s_VolumeExtension];
-    Require(slimeMaterial["extras"]["goldsrc"]["liquidType"] == "slime" && !slimeVolume.contains("attenuationDistance") && !slimeVolume.contains("attenuationColor"),
-            "slime's volume material names its liquid and absorbs nothing");
+    Require(slimeMaterial["extras"]["goldsrc"]["liquidType"] == "slime", "slime's volume material names its liquid");
+    RequireSlimeSurface(slimeMaterial);
+
+    //The WAD holds the !water texture.
+    const auto average = TestTextureAverage(TestBSPTextureSize * TestBSPTextureSize);
+
+    for (std::size_t channel = 0; channel < RGBChannels; ++channel)
+        Require(std::fabs(slimeVolume["attenuationColor"][channel].get<double>() - average[channel]) < s_UnitTolerance, "slime absorbs by its texture's average color");
 
     BSPConversionOptions scaled;
     scaled.scaleFactor = s_Scale;
+
+    const auto  scaledSlime         = ConvertAndParse(MakeBSPWithWorldPool(BSPContentsSlime), scaled, run);
+    const auto& scaledVolume        = scaledSlime.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front();
+    const auto& scaledSlimeMaterial = scaledSlime.gltf["materials"][scaledVolume["material"].get<std::size_t>()];
+    Require(ExtensionProperty(slimeMaterial, s_VolumeExtension, "attenuationDistance") > 0, "slime absorbs over a distance");
+    Require(ExtensionProperty(scaledSlimeMaterial, s_VolumeExtension, "attenuationDistance") == ExtensionProperty(slimeMaterial, s_VolumeExtension, "attenuationDistance") * s_Scale,
+            "slime's attenuation distance scales with the map");
+
+    //Thin slime has no medium to absorb light, but its surface is murky all the same.
+    const auto thinSlime     = ConvertAndParse(MakeBSPWithFloorTexture("!slime"), {}, run);
+    const auto thinMaterials = thinSlime.gltf["materials"];
+    const auto pThinMaterial = std::find_if(thinMaterials.begin(), thinMaterials.end(), [](const json& material) { return material["extras"]["goldsrc"].value("liquidType", std::string{}) == "slime"; });
+    Require(pThinMaterial != thinMaterials.end() && !(*pThinMaterial)["extensions"].contains(s_VolumeExtension), "the floor is thin slime by its texture's name");
+    RequireSlimeSurface(*pThinMaterial);
+
+    //Lava absorbs nothing and keeps the white base color of a clear liquid.
+    const auto  lava         = ConvertAndParse(MakeBSPWithWorldPool(BSPContentsLava), {}, run);
+    const auto& lavaMaterial = lava.gltf["materials"][lava.Goldsrc()["models"][BSPWorldModel]["waterVolumes"].front()["material"].get<std::size_t>()];
+    Require(!lavaMaterial["extensions"][s_VolumeExtension].contains("attenuationDistance") && BaseColorTexture(lavaMaterial) == s_NoTexture, "lava stays clear");
 
     const auto  defaultPool = ConvertAndParse(MakeBSPWithWorldPool(), {}, run);
     const auto  scaledPool  = ConvertAndParse(MakeBSPWithWorldPool(), scaled, run);
@@ -5138,9 +5178,9 @@ static std::vector<std::uint8_t> MakeBSPWithLiquid(const char* szLiquid)
     return file;
 }
 
-//Slime and lava are thin dielectric boundaries with built-in values: fully transmissive whatever transmission water
-//takes, except that a zero waterTransmissionFactor turns them off as it does water. Their textures are missing here,
-//so they keep the magenta placeholder and name no texture.
+//Slime and lava are thin dielectric boundaries with built-in values, whatever transmission water takes: lava is fully
+//transmissive and slime partly. A zero waterTransmissionFactor turns them off as it does water. Their textures are
+//missing here, so they keep the magenta placeholder and name no texture.
 static void TestLiquidMaterials()
 {
     struct LiquidCase
@@ -5148,13 +5188,15 @@ static void TestLiquidMaterials()
         const char* szMiptex;
         const char* szLiquidType;
         double      ior;
+        double      transmission;
     };
 
-    constexpr double     s_FullTransmission         = 1;
+    constexpr double     s_LavaTransmission         = 1;
+    constexpr double     s_SlimeTransmission        = 0.25;
     constexpr float      s_PartialWaterTransmission = 0.5f;
     constexpr double     s_SlimeIOR                 = 1.333;
     constexpr double     s_LavaIOR                  = 1.5;
-    constexpr LiquidCase s_Liquids[]                = {{"!slime", "slime", s_SlimeIOR}, {"!lava", "lava", s_LavaIOR}};
+    constexpr LiquidCase s_Liquids[]                = {{"!slime", "slime", s_SlimeIOR, s_SlimeTransmission}, {"!lava", "lava", s_LavaIOR, s_LavaTransmission}};
 
     //The converter's magenta for a missing texture.
     const std::vector<double> placeholder{1, 0, 1, 1};
@@ -5173,9 +5215,9 @@ static void TestLiquidMaterials()
             const auto&   material     = FaceMaterial(transmissive, ModelMesh(transmissive, 0, "water"), TestBSPWaterFace);
             const auto&   goldsrc      = material["extras"]["goldsrc"];
             Require(goldsrc.value("liquidType", std::string{}) == liquid.szLiquidType && goldsrc.value("missingTexture", false) && !goldsrc.contains("liquidTexture"), "the renamed liquid is typed by its name and has no texture");
-            Require(std::fabs(ExtensionProperty(material, "KHR_materials_transmission", "transmissionFactor") - s_FullTransmission) < s_UnitTolerance &&
+            Require(std::fabs(ExtensionProperty(material, "KHR_materials_transmission", "transmissionFactor") - liquid.transmission) < s_UnitTolerance &&
                         std::fabs(ExtensionProperty(material, "KHR_materials_ior", "ior") - liquid.ior) < s_UnitTolerance,
-                    "slime and lava are fully transmissive with their built-in IOR, whatever transmission water takes");
+                    "slime and lava take their built-in transmission and IOR, whatever transmission water takes");
             Require(material["pbrMetallicRoughness"].value("baseColorFactor", std::vector<double>{}) == placeholder, "a transmissive liquid without texture keeps the placeholder");
         }
 
