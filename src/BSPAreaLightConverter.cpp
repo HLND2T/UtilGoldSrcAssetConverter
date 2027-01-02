@@ -89,6 +89,22 @@ static bool SharedEdge(const AreaTriangle& a, const AreaTriangle& b)
     return false;
 }
 
+//Whether the triangle of these corners, with the cross product of its edges, is no higher than s_PlaneTolerance over its
+//longest edge. It gives no light to speak of, and its barycentric coordinates may divide by a determinant that cancels to
+//zero.
+static bool IsSliver(const AreaTriangle& triangle, AreaVector cross)
+{
+    double longestSquared = 0;
+
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto edge = triangle.p[(i + 1) % 3] - triangle.p[i];
+        longestSquared  = std::max(longestSquared, Dot(edge, edge));
+    }
+
+    return Dot(cross, cross) <= s_PlaneTolerance * s_PlaneTolerance * longestSquared;
+}
+
 struct AreaPoint
 {
     double x{}, y{};
@@ -401,7 +417,7 @@ nlohmann::json FitBSPAreaLightPrimitive(const BSPPrimitive& primitive, const tin
                 t.uv[j]          = primitive.texcoords[index];
             }
             const auto n = Cross(t.p[1] - t.p[0], t.p[2] - t.p[0]);
-            if (Dot(n, n) <= s_AreaEpsilon) continue;
+            if (IsSliver(t, n)) continue;
             t.normal = Unit(n);
             t.face   = face.face;
             triangles.push_back(t);
