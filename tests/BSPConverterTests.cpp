@@ -1816,6 +1816,68 @@ static void TestAreaLightFitting()
     Require(fit(degenerate).empty(), "zero-area geometry is ignored");
 }
 
+//A triangle of a real map, 126 units long and 1e-7 high, whose corners double precision cannot tell from collinear ones
+//(HLND2T/HLND2T-DiligentGraphics#3118).
+static void TestAreaLightSlivers()
+{
+    constexpr double   s_FitTolerance = 0.01;
+    constexpr float    s_PlaneX       = 608;
+    constexpr float    s_PanelSize    = 64;
+    constexpr float    s_StripWidth   = 0.005f; //Below the tolerance that joins coplanar faces.
+    const Vector3      sliver[]       = {{s_PlaneX, -1767.9032f, -28.4096355f}, {s_PlaneX, -1686.16003f, 25.6760674f}, {s_PlaneX, -1663, 41}};
+    BSPDecodedImage    image{std::vector<std::uint8_t>(4, 255), 1, 1};
+    tinygltf::Material material;
+    material.emissiveFactor                                = {1, 1, 1};
+    material.extensions["KHR_materials_emissive_strength"] = ToGLTFValue({{"emissiveStrength", 1.0}});
+
+    const auto AddTriangle = [](BSPPrimitive& primitive, const Vector3& a, const Vector3& b, const Vector3& c) {
+        BSPFaceRecord face;
+        face.face       = static_cast<std::uint32_t>(primitive.faces.size());
+        face.firstIndex = static_cast<std::uint32_t>(primitive.indices.size());
+        face.indexCount = 3;
+        primitive.faces.push_back(face);
+
+        for (const auto& corner : {a, b, c})
+        {
+            primitive.indices.push_back(static_cast<std::uint32_t>(primitive.positions.size()));
+            primitive.positions.push_back(corner);
+            primitive.texcoords.push_back({0, 0});
+        }
+    };
+    //A rectangle in the sliver's plane, from y to y + width.
+    const auto AddPanel = [&](BSPPrimitive& primitive, float y, float width) {
+        const Vector3 corners[] = {{s_PlaneX, y, 0}, {s_PlaneX, y + width, 0}, {s_PlaneX, y + width, s_PanelSize}, {s_PlaneX, y, s_PanelSize}};
+        AddTriangle(primitive, corners[0], corners[1], corners[2]);
+        AddTriangle(primitive, corners[0], corners[2], corners[3]);
+    };
+    const auto Fit = [&](const BSPPrimitive& primitive, json& statistics) {
+        statistics = {{"emissiveFaceCount", 0}, {"groupCount", 0}, {"limitedGroups", json::array()}};
+        return FitBSPAreaLightPrimitive(primitive, material, image, BSPConversionOptions().maxAreaLightsPerGroup, statistics, 0);
+    };
+
+    json         statistics;
+    BSPPrimitive alone;
+    AddTriangle(alone, sliver[0], sliver[1], sliver[2]);
+    Require(Fit(alone, statistics).empty() && statistics["emissiveFaceCount"] == 0, "a sliver emits no area light");
+
+    BSPPrimitive panel;
+    AddPanel(panel, 0, s_PanelSize);
+    json       panelStatistics;
+    const auto expected = Fit(panel, panelStatistics);
+    Require(expected.size() == 1, "a panel is one area light");
+
+    AddTriangle(panel, sliver[0], sliver[1], sliver[2]);
+    Require(expected == Fit(panel, statistics) && panelStatistics == statistics, "a sliver changes none of the lights beside it");
+
+    BSPPrimitive joined;
+    AddPanel(joined, 0, s_PanelSize);
+    AddPanel(joined, s_PanelSize, s_StripWidth);
+    AddPanel(joined, s_PanelSize + s_StripWidth, s_PanelSize);
+    const auto lights = Fit(joined, statistics);
+    Require(lights.size() == 1 && statistics["groupCount"] == 1, "panels with a sliver between them stay one light");
+    Require(std::abs(lights[0]["radianceRGB"][0].get<double>() - 1) < s_FitTolerance, "the sliver between panels leaves no dark gap");
+}
+
 static void TestEmissiveScale()
 {
     constexpr float s_DefaultScale = 8;
@@ -6269,6 +6331,7 @@ int main(int argc, char** argv)
     TestAnimatedTextureLights();
     TestRandomTilingSequence();
     TestAreaLightFitting();
+    TestAreaLightSlivers();
     TestSpecialSurfaces();
     TestWaterOptions();
     TestWaterVolumeStatistics();

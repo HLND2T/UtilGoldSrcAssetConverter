@@ -255,7 +255,8 @@ ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture,
 its contents and its texture's color (see "Materials and textures"). ConverterVersion 55 and extras schema 21 repeat the
 textures of liquids every 64 texels, as GoldSrc does (see "Materials and textures"). ConverterVersion 56 and extras
 schema 22 make thin liquids slime by their contents, and blood and nukage by their names (see "Materials and textures").
-ConverterVersion 57 adds the lamps of 12 Sven Co-op community maps (see "Texture lights").
+ConverterVersion 57 adds the lamps of 12 Sven Co-op community maps (see "Texture lights"). ConverterVersion 58 leaves
+sliver triangles out of the area lights (see "Adjacent LTC area light descriptors").
 
 ### Water of brush entities
 
@@ -694,8 +695,10 @@ Existing SH files in that directory are neither deleted nor regenerated. A rejec
 the existing sink protocol does not provide rollback of previously accepted files.
 
 The extractor consumes the final material emission parameters, decoded miptex RGBA, corrected triangles, and
-exported scene transforms. Only ordinary resolved emissive surfaces participate; trigger, sky, water and zero-area
-triangles are omitted. Same-material coplanar triangles join across positive-length shared edges, including T
+exported scene transforms. Only ordinary resolved emissive surfaces participate; trigger, sky and water triangles are
+omitted, and so are slivers no higher than 0.01 GoldSrc units over their longest edge, which remain in the model. Before
+ConverterVersion 58 only triangles of almost no area were, and a long sliver could fail the conversion. Same-material
+coplanar triangles join across positive-length shared edges, including T
 junctions (plane tolerance 0.01 GoldSrc units, normal tolerance 0.1 degree). Unreferenced meshes are excluded;
 shared brush models are fitted once and instantiated per exported entity at its initial pose.
 
