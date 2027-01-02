@@ -13,6 +13,7 @@
 #include "GoldSrcRenderMDLVertexFrames.h"
 #include "MDLMaterialFile.h"
 #include "PNGEncoder.h"
+#include "StudioChrome.h"
 #include "StudioDoubleSidedOcclusion.h"
 
 #include <nlohmann/json.hpp>
@@ -116,6 +117,18 @@ constexpr std::uint8_t s_MaxChannelValue = 255;
 
 //Fullbright textures emit their linear color times this strength (KHR_materials_emissive_strength).
 constexpr double s_FullbrightEmissiveStrength = 4.0;
+
+//The metal of chrome textures (see MakeChromeMaterial): smooth, yet not a mirror, which would show how coarse the
+//reflections of a renderer are. HLND2T-DiligentGraphics traces rays for all of the reflection up to this roughness.
+constexpr double s_ChromeMetallic  = 1.0;
+constexpr double s_ChromeRoughness = 0.1;
+
+//The share of its color the metal of a fullbright chrome texture emits: about as bright as GoldSrc shows it in a dark place, and
+//dim enough for its reflections to stand out.
+constexpr double s_ChromeFullbrightEmission = 0.5;
+
+//The offset of a texel's center from its corner, in texels.
+constexpr float s_TexelCenter = 0.5f;
 
 //Name suffixes of the image an additive texture derives and of the texture its packed normal column samples (see
 //AddTextureMaps).
@@ -292,10 +305,10 @@ static void MarkRemapEntries(std::int32_t first, std::int32_t last, std::uint8_t
         entries[static_cast<std::size_t>(i)] = value;
 }
 
-//The remap mask of a texture a player's colors remap: for every texel, row by row from the top row as the texture, the
-//color that remaps its palette entry: s_RemapTop for entries low to mid, s_RemapBottom for entries mid + 1 to high
-//unless high is 0, s_RemapNone for the others (see GoldSrcRender::MDLRemapTexture).
-static std::vector<std::uint8_t> MakeRemapMask(const GoldSrcRender::MDLTextureImage& image, const GoldSrcRender::MDLRemapTexture& remap)
+//The color that remaps each palette entry of a texture a player's colors remap: s_RemapTop for entries low to mid,
+//s_RemapBottom for entries mid + 1 to high unless high is 0, s_RemapNone for the others (see
+//GoldSrcRender::MDLRemapTexture).
+static RemapEntries MakeRemapEntries(const GoldSrcRender::MDLRemapTexture& remap)
 {
     RemapEntries entries;
     entries.fill(s_RemapNone);
@@ -306,6 +319,15 @@ static std::vector<std::uint8_t> MakeRemapMask(const GoldSrcRender::MDLTextureIm
 
     if (bBottomColor)
         MarkRemapEntries(remap.mid + 1, remap.high, s_RemapBottom, entries);
+
+    return entries;
+}
+
+//The remap mask of a texture a player's colors remap: for every texel, row by row from the top row as the texture, the
+//color that remaps its palette entry (see MakeRemapEntries).
+static std::vector<std::uint8_t> MakeRemapMask(const GoldSrcRender::MDLTextureImage& image, const GoldSrcRender::MDLRemapTexture& remap)
+{
+    const auto entries = MakeRemapEntries(remap);
 
     std::vector<std::uint8_t> mask;
     mask.reserve(image.indices.size());
@@ -354,6 +376,8 @@ struct StudioMap
 //specular when the material file sets one. The primitives that draw it with its own material have TEXCOORD_0 normalized
 //by the size of its base color map; every other map is sampled at those coordinates scaled to its own size. A glass
 //texture (see IsStudioGlassTexture) has the base color factor its transmission tints light by (see MakeGlassMaterial).
+//A chrome texture (see IsChromeMetalTexture) has the texture coordinates of the one texel whose color its metal takes (see
+//MakeChromeMaterial).
 //sheets counts the triangles that any skin family draws it on, once for each mesh (see CountSheetTriangles).
 struct StudioTextureMaterial
 {
@@ -365,6 +389,7 @@ struct StudioTextureMaterial
     bool                                           bBaseSpecular{};
     Vector2                                        baseSpecular;
     std::optional<std::array<double, RGBChannels>> glassTint;
+    std::optional<Vector2>                         chromeTexcoord;
     int                                            material{-1};
     StudioSheetCount                               sheets;
 };
@@ -1011,12 +1036,48 @@ static tinygltf::Material MakeGlassMaterial(std::uint32_t texture, const StudioT
     return material;
 }
 
+//The material of a chrome texture (see IsChromeMetalTexture): smooth metal of one color, which also emits a part of
+//it where the texture is fullbright, as its surroundings may be dark. GoldSrc looks such a texture up by the normal, so the texture coordinates of its meshes mean nothing
+//and the image holds a painted reflection, which takes the place of the scene's. Every vertex samples the texel at
+//textureMaterial.chromeTexcoord instead, by a texture transform of scale 0. A renderer that replaces the image, as for the
+//colors of a player, thus finds the replaced color there. Its extras tell renderers that it is chrome.
+static tinygltf::Material MakeChromeMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const std::string& name, tinygltf::Model& gltf)
+{
+    tinygltf::Material material;
+    material.name                                        = name;
+    material.pbrMetallicRoughness.baseColorTexture.index = textureMaterial.baseColor.texture;
+    material.pbrMetallicRoughness.metallicFactor         = s_ChromeMetallic;
+    material.pbrMetallicRoughness.roughnessFactor        = s_ChromeRoughness;
+    material.doubleSided                                 = textureMaterial.flags & GoldSrcRender::MDLTextureDoubleFace;
+
+    SetTextureTransform({0, 0}, *textureMaterial.chromeTexcoord, material.pbrMetallicRoughness.baseColorTexture.extensions, gltf);
+
+    if (textureMaterial.flags & GoldSrcRender::MDLTextureFullbright)
+    {
+        material.emissiveTexture = material.pbrMetallicRoughness.baseColorTexture;
+        material.emissiveFactor  = {s_ChromeFullbrightEmission, s_ChromeFullbrightEmission, s_ChromeFullbrightEmission};
+    }
+
+    nlohmann::json extras;
+    auto&          goldsrc  = extras["goldsrc"];
+    goldsrc["textureIndex"] = texture;
+    goldsrc["flags"]        = textureMaterial.flags;
+    goldsrc["chrome"]       = true;
+
+    material.extras = ToGLTFValue(extras);
+
+    return material;
+}
+
 //The material of texture, drawn at texture coordinates normalized by texcoordSize: glass for a glass texture (see
-//MakeGlassMaterial), else its maps (see MakeTexturedMaterial).
+//MakeGlassMaterial), metal for a chrome texture (see MakeChromeMaterial), else its maps (see MakeTexturedMaterial).
 static tinygltf::Material MakeMaterial(std::uint32_t texture, const StudioTextureMaterial& textureMaterial, const Vector2& texcoordSize, const std::string& name, tinygltf::Model& gltf)
 {
     if (textureMaterial.glassTint)
         return MakeGlassMaterial(texture, textureMaterial, name, gltf);
+
+    if (textureMaterial.chromeTexcoord)
+        return MakeChromeMaterial(texture, textureMaterial, name, gltf);
 
     return MakeTexturedMaterial(texture, textureMaterial, texcoordSize, name, gltf);
 }
@@ -1059,6 +1120,64 @@ static std::array<double, RGBChannels> MakeStudioGlassTint(const std::vector<std
     const auto average = AverageLinearColor(texels);
 
     return MakeGlassTint(&average, MaxRenderAmount);
+}
+
+//Whether the texture of sources, drawn with flags, becomes metal: chrome that is neither blended, masked nor cel shaded, all
+//of which need the texture's own look, and for which the material file gives neither an image nor a specular reflection, by
+//which its author says what it looks like. A "Packed_" texture holds such images itself. The chrome of a glove is no metal (see
+//IsNamedAfterGlove).
+static bool IsChromeMetalTexture(const StudioTextureSources& sources, std::uint32_t flags)
+{
+    constexpr std::uint32_t s_OtherLooks = GoldSrcRender::MDLTextureAdditive | GoldSrcRender::MDLTextureAlpha | GoldSrcRender::MDLTextureMasked | GoldSrcRender::MDLTextureCelshade;
+
+    const auto IsLoaded = [](int image) {
+        return image >= 0;
+    };
+
+    const bool bChrome     = (flags & GoldSrcRender::MDLTextureChrome) && !(flags & s_OtherLooks);
+    const bool bFileImages = std::any_of(sources.fileImages.begin(), sources.fileImages.end(), IsLoaded);
+    const bool bPacked     = GoldSrcRender::ParseMDLPackedTextureName(sources.pTexture->name).count != 0;
+
+    return bChrome && !bFileImages && !sources.pFile->bBaseSpecular && !bPacked && !IsNamedAfterGlove(sources.pTexture->name);
+}
+
+//The texel of image, that of texture, whose color the metal of a chrome texture takes (see FindChromeColorTexel): of those a
+//player's colors remap when there are any, so that the metal shows these colors, else of the opaque ones. None for an image
+//without either.
+static std::optional<std::size_t> FindChromeTexel(const GoldSrcRender::MDLTexture& texture, const GoldSrcRender::MDLTextureImage& image)
+{
+    GoldSrcRender::MDLRemapTexture remap;
+
+    if (GoldSrcRender::ResolveMDLRemapTexture(texture.name, remap))
+    {
+        const auto entries = MakeRemapEntries(remap);
+
+        PaletteSelection remapped{};
+        std::transform(entries.begin(), entries.end(), remapped.begin(), [](std::uint8_t color) { return color != s_RemapNone; });
+
+        if (const auto texel = FindChromeColorTexel(image, remapped))
+            return texel;
+    }
+
+    PaletteSelection opaque;
+    opaque.fill(true);
+    opaque[s_MaskedIndex] = !(texture.flags & GoldSrcRender::MDLTextureMasked);
+
+    return FindChromeColorTexel(image, opaque);
+}
+
+//The texture coordinates of the center of that texel.
+static std::optional<Vector2> FindChromeTexcoord(const GoldSrcRender::MDLTexture& texture, const GoldSrcRender::MDLTextureImage& image)
+{
+    const auto texel = FindChromeTexel(texture, image);
+
+    if (!texel)
+        return std::nullopt;
+
+    const auto column = static_cast<float>(*texel % image.width);
+    const auto row    = static_cast<float>(*texel / image.width);
+
+    return Vector2{(column + s_TexelCenter) / static_cast<float>(image.width), (row + s_TexelCenter) / static_cast<float>(image.height)};
 }
 
 //A material per texture (see AddTextureMaps and MakeMaterial), drawn at texture coordinates normalized by the size of
@@ -1110,6 +1229,10 @@ static void AddMaterials(const GoldSrcRender::MDLAssetView& asset, const MDLMode
         {
             textureMaterial.glassTint = MakeStudioGlassTint(GetBaseTexels(sources).texels, textureMaterial.flags);
             materialName += GlassMaterialSuffix;
+        }
+        else if (IsChromeMetalTexture(sources, textureMaterial.flags))
+        {
+            textureMaterial.chromeTexcoord = FindChromeTexcoord(texture, image);
         }
 
         AddTextureMaps(sources, document, diagnostics, materials, textureMaterial, record);

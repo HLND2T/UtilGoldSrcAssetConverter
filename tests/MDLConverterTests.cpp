@@ -291,11 +291,13 @@ static void PatchTextureName(TestMDLFile& file, std::uint32_t texture, const std
     std::copy(name.begin(), name.end(), file.bytes.begin() + record);
 }
 
-//The test model with textures of one image each, so that both normalize texture coordinates by the same size.
+//The test model with textures of one image each, so that both normalize texture coordinates by the same size, the second flat
+//shaded instead of chrome, which becomes metal (see TestChromeMaterials).
 static TestMDLFile MakePlainTestMDL()
 {
     auto file = MakeTestMDL();
     PatchTextureName(file, 1, s_PlainTextureName);
+    PatchUInt32(file.bytes, file.textures + TestMDLTextureBytes + s_TextureFlagsOffset, MDLTextureFlatShade);
 
     return file;
 }
@@ -976,38 +978,38 @@ static void TestMaterials()
     constexpr std::uint8_t                                    s_TestIndex = 1;
     constexpr std::array<std::uint8_t, s_TestPaletteChannels> s_TestColor{10, 20, 30};
 
-    const auto pixels      = TestMDLTextureSize * TestMDLTextureSize;
-    const auto palette     = file.textureData + pixels;
-    const auto chromeData  = file.textureData + pixels + TestMDLPaletteBytes;
-    const auto chromeColor = chromeData + pixels + s_TestMaskedIndex * s_TestPaletteChannels;
+    const auto pixels     = TestMDLTextureSize * TestMDLTextureSize;
+    const auto palette    = file.textureData + pixels;
+    const auto plainData  = file.textureData + pixels + TestMDLPaletteBytes;
+    const auto plainColor = plainData + pixels + s_TestMaskedIndex * s_TestPaletteChannels;
 
     file.bytes[file.textureData]     = s_TestIndex;
     file.bytes[file.textureData + 1] = s_TestMaskedIndex;
-    file.bytes[chromeData]           = s_TestMaskedIndex;
+    file.bytes[plainData]            = s_TestMaskedIndex;
     std::copy(s_TestColor.begin(), s_TestColor.end(), file.bytes.begin() + palette + s_TestIndex * s_TestPaletteChannels);
-    std::copy(s_TestColor.begin(), s_TestColor.end(), file.bytes.begin() + chromeColor);
+    std::copy(s_TestColor.begin(), s_TestColor.end(), file.bytes.begin() + plainColor);
     PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, MDLTextureMasked | MDLTextureDoubleFace | MDLTextureNoMips);
 
     const auto  package  = ReadPackage(ConvertModel(file.bytes), "mdl_materials.glb");
     const auto& gltf     = package.document.gltf;
     const auto& textures = package.Goldsrc()["textures"];
 
-    Require(textures.size() == TestMDLTextureCount && textures[0]["name"] == "skin_a" && textures[1]["name"] == s_PlainTextureName && textures[1]["flags"] == MDLTextureChrome, "texture records");
+    Require(textures.size() == TestMDLTextureCount && textures[0]["name"] == "skin_a" && textures[1]["name"] == s_PlainTextureName && textures[1]["flags"] == MDLTextureFlatShade, "texture records");
     Require(textures[0]["width"] == TestMDLTextureSize && textures[0]["height"] == TestMDLTextureSize, "texture sizes");
     Require(package.Goldsrc()["skinFamilies"] == json::array({json::array({0, 1}), json::array({1, 0})}), "skin families as stored");
 
     const auto& masked = gltf["materials"][textures[0]["material"].get<int>()];
-    const auto& chrome = gltf["materials"][textures[1]["material"].get<int>()];
+    const auto& plain  = gltf["materials"][textures[1]["material"].get<int>()];
 
     Require(masked["alphaMode"] == "MASK" && masked.value("alphaCutoff", s_TestAlphaCutoff) == s_TestAlphaCutoff && masked["doubleSided"] == true, "masked, double sided material");
-    Require(!chrome.contains("alphaMode") && !chrome.contains("doubleSided"), "opaque, single sided material");
+    Require(!plain.contains("alphaMode") && !plain.contains("doubleSided"), "opaque, single sided material");
     //glTF's defaults, 0.5 for the cutoff and 1 for the roughness, may be left out.
-    Require(chrome["pbrMetallicRoughness"]["metallicFactor"] == 0 && chrome["pbrMetallicRoughness"].value("roughnessFactor", 1.0) == 1 && chrome["extras"]["goldsrc"]["textureIndex"] == 1, "material values");
+    Require(plain["pbrMetallicRoughness"]["metallicFactor"] == 0 && plain["pbrMetallicRoughness"].value("roughnessFactor", 1.0) == 1 && plain["extras"]["goldsrc"]["textureIndex"] == 1, "material values");
 
     const auto& maskedTexture = gltf["textures"][masked["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>()];
-    const auto& chromeTexture = gltf["textures"][chrome["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>()];
+    const auto& plainTexture  = gltf["textures"][plain["pbrMetallicRoughness"]["baseColorTexture"]["index"].get<int>()];
     const auto& unmipmapped   = gltf["samplers"][maskedTexture["sampler"].get<int>()];
-    const auto& mipmapped     = gltf["samplers"][chromeTexture["sampler"].get<int>()];
+    const auto& mipmapped     = gltf["samplers"][plainTexture["sampler"].get<int>()];
 
     Require(unmipmapped["minFilter"] == s_FilterLinear && mipmapped["minFilter"] == s_FilterLinearMipmaps && mipmapped["wrapS"] == s_WrapRepeat && mipmapped["wrapT"] == s_WrapRepeat, "samplers");
 
@@ -1019,8 +1021,8 @@ static void TestMaterials()
     Require(std::equal(s_TestColor.begin(), s_TestColor.end(), texels.begin()) && texels[s_TestPaletteChannels] == std::numeric_limits<std::uint8_t>::max(), "palette color, opaque");
     Require(std::all_of(texels.begin() + GoldSrcRender::RGBABytes, texels.begin() + 2 * GoldSrcRender::RGBABytes, [](std::uint8_t value) { return value == 0; }), "index 255 of a masked texture is transparent black");
 
-    const auto chromeTexels = DecodeBaseColor(package.document, chrome, width, height);
-    Require(std::equal(s_TestColor.begin(), s_TestColor.end(), chromeTexels.begin()) && chromeTexels[s_TestPaletteChannels] == std::numeric_limits<std::uint8_t>::max(), "index 255 of a texture that is not masked is its opaque palette color");
+    const auto plainTexels = DecodeBaseColor(package.document, plain, width, height);
+    Require(std::equal(s_TestColor.begin(), s_TestColor.end(), plainTexels.begin()) && plainTexels[s_TestPaletteChannels] == std::numeric_limits<std::uint8_t>::max(), "index 255 of a texture that is not masked is its opaque palette color");
 
     //The main submodel's strip draws texture 0, its fan texture 1; texture coordinates are divided by their size.
     const auto& main      = package.Goldsrc()["bodyParts"][0]["submodels"][0];
@@ -1261,6 +1263,110 @@ static void TestRemapTextures()
 
     const auto plain = ReadPackage(ConvertModel(MakeTestMDL().bytes), "mdl_remap_none.glb");
     Require(!plain.Goldsrc()["textures"][0].contains("remap") && !plain.Goldsrc()["textures"][1].contains("remap"), "other textures have no remap");
+}
+
+using ChromeTexels = std::array<std::uint8_t, TestMDLTextureSize * TestMDLTextureSize>;
+
+//Converts the plain test model whose first texture has flags and the texels indices, its palette in colors from entry 0, with
+//the material file pMaterialFile and the reader of its images, null for none.
+template <std::size_t Colors>
+static Package ConvertChromeModel(std::uint32_t flags, const ChromeTexels& indices, const std::array<std::array<std::uint8_t, s_TestPaletteChannels>, Colors>& colors, const char* szTextureName = nullptr, const std::string* pMaterialFile = nullptr, IConversionFileReader* pFileReader = nullptr)
+{
+    auto file = MakePlainTestMDL();
+    PatchUInt32(file.bytes, file.textures + s_TextureFlagsOffset, flags);
+    std::copy(indices.begin(), indices.end(), file.bytes.begin() + file.textureData);
+
+    for (std::size_t i = 0; i < colors.size(); ++i)
+        std::copy(colors[i].begin(), colors[i].end(), file.bytes.begin() + file.textureData + indices.size() + i * s_TestPaletteChannels);
+
+    if (szTextureName)
+        PatchTextureName(file, 0, szTextureName);
+
+    TestRequest request;
+    request.pModel        = &file.bytes;
+    request.pMaterialFile = pMaterialFile;
+    request.pFileReader   = pFileReader;
+
+    return ReadPackage(ConvertModel(request), "mdl_chrome.glb");
+}
+
+//#3087: a chrome texture becomes metal of its bright color that no highlight washes out, whose one texel every vertex samples,
+//which emits half of it where it is fullbright. Textures with a look of their own, and gloves, keep their maps.
+static void TestChromeMaterials()
+{
+    using Color = std::array<std::uint8_t, s_TestPaletteChannels>;
+
+    //A dark gold, a bright one and the painted highlight.
+    constexpr std::array<Color, 3> s_Gold{Color{39, 30, 9}, Color{207, 161, 46}, Color{245, 235, 210}};
+    constexpr ChromeTexels         s_Texels{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2};
+    constexpr double               s_ChromeRoughness = 0.1;
+    constexpr double               s_ChromeEmission  = 0.5;
+    constexpr auto                 s_ChromeFlags     = MDLTextureChrome | MDLTextureFullbright;
+
+    //The center of the first bright gold texel.
+    const auto expectedOffset = json::array({0.625, 0.625});
+
+    const auto GetMaterial = [](const Package& package) {
+        return package.document.gltf.at("materials").at(0);
+    };
+    const auto IsChrome = [&](const Package& package) {
+        return GetMaterial(package).at("extras").at("goldsrc").contains("chrome");
+    };
+
+    const auto  package  = ConvertChromeModel(s_ChromeFlags, s_Texels, s_Gold);
+    const auto  material = GetMaterial(package);
+    const auto& pbr      = material.at("pbrMetallicRoughness");
+    const auto& goldsrc  = material.at("extras").at("goldsrc");
+
+    //glTF's defaults, 1 for the metallic factor and white for the color, may be left out.
+    Require(pbr.value("metallicFactor", 1.0) == 1 && pbr.at("roughnessFactor") == s_ChromeRoughness && !pbr.contains("baseColorFactor"), "chrome is smooth metal in the color of its texture");
+    Require(material.at("emissiveTexture") == pbr.at("baseColorTexture") && material.at("emissiveFactor") == json::array({s_ChromeEmission, s_ChromeEmission, s_ChromeEmission}), "fullbright chrome emits half of its color");
+    Require(goldsrc.at("chrome") == true && goldsrc.at("flags") == s_ChromeFlags, "the extras mark chrome and keep its flags");
+
+    const auto GetTransform = [&](const Package& converted) {
+        return GetMaterial(converted).at("pbrMetallicRoughness").at("baseColorTexture").at("extensions").at("KHR_texture_transform");
+    };
+
+    const auto transform = GetTransform(package);
+    Require(transform.at("scale") == json::array({0, 0}) && transform.at("offset") == expectedOffset, "every vertex samples the bright texel without highlight");
+
+    const auto lit = GetMaterial(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold));
+    Require(!lit.contains("emissiveTexture") && !lit.contains("emissiveFactor"), "other chrome emits nothing");
+
+    //An image in gray has no color to tell highlights by: its brighter texels give the color, and black chrome has one too.
+    constexpr std::array<Color, 3> s_Gray{Color{20, 20, 20}, Color{200, 200, 200}, Color{90, 90, 90}};
+    Require(GetTransform(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gray)).at("offset") == expectedOffset, "gray chrome is metal of its brighter color");
+    constexpr std::array<Color, 1> s_Black{};
+    Require(IsChrome(ConvertChromeModel(MDLTextureChrome, ChromeTexels{}, s_Black)), "black chrome is metal");
+
+    //A saturation of exactly 0.9 times the median is no highlight: 0.72 of the brighter color, the last 7 texels, to 0.8.
+    constexpr std::array<Color, 2> s_Threshold{Color{100, 20, 20}, Color{200, 56, 56}};
+    constexpr ChromeTexels         s_ThresholdTexels{0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1};
+    Require(GetTransform(ConvertChromeModel(MDLTextureChrome, s_ThresholdTexels, s_Threshold)).at("offset") == json::array({0.375, 0.625}), "the threshold of highlights is exact");
+
+    //A player's colors remap entry 1 alone, neither the brightest nor the most common one. Entries that no texel uses do not count.
+    constexpr std::array<Color, 3> s_Remapped{Color{60, 10, 10}, Color{90, 15, 15}, Color{240, 40, 40}};
+    Require(GetTransform(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Remapped, "remapc_001_001.bmp")).at("offset") == expectedOffset, "the metal takes a color that a player's colors remap");
+    Require(GetTransform(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold, "remapc_100_110.bmp")).at("offset") == expectedOffset, "without remapped texels the others count");
+
+    for (const auto other : {MDLTextureAdditive, MDLTextureAlpha, MDLTextureMasked, MDLTextureCelshade})
+        Require(!IsChrome(ConvertChromeModel(MDLTextureChrome | other, s_Texels, s_Gold)), "blended, masked and cel shaded chrome keeps its maps");
+
+    Require(!IsChrome(ConvertChromeModel(MDLTextureFullbright, s_Texels, s_Gold)), "other textures are no chrome");
+    Require(!IsChrome(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold, "Packed_D0_N1")), "a packed texture holds maps of its own");
+    Require(!IsChrome(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold, "RubbergloveCHROME.bmp")), "the chrome of a glove is no metal");
+
+    //A material file that only names the texture leaves it chrome; its base specular tells how it reflects, and clearing the
+    //flag makes it an ordinary texture.
+    const std::string entity   = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n";
+    const std::string named    = entity + "\"flags\" \"STUDIO_NF_DOUBLE_FACE\"\n}\n";
+    const std::string specular = entity + "\"base_specular\" \"1 2\"\n}\n";
+    const std::string cleared  = entity + "\"flags\" \"-STUDIO_NF_CHROME\"\n}\n";
+
+    const auto doubleSided = ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold, nullptr, &named);
+    Require(IsChrome(doubleSided) && GetMaterial(doubleSided).at("doubleSided") == true, "chrome takes the sides the material file gives it");
+    Require(!IsChrome(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold, nullptr, &specular)), "a base specular keeps the maps");
+    Require(!IsChrome(ConvertChromeModel(MDLTextureChrome, s_Texels, s_Gold, nullptr, &cleared)), "clearing the flag makes an ordinary texture");
 }
 
 //A main model without textures takes its T.mdl's; without one it is converted untextured, which is reported.
@@ -3303,6 +3409,29 @@ static void TestPackedTextures()
     Require(oddGoldsrc["parallaxMap"]["texcoordOffset"] == json(s_OddSecondOffset) && oddGoldsrc["specularMap"]["texcoordOffset"] == json(s_OddThirdOffset), "the parallax and specular columns");
 }
 
+//An image of any kind that the material file gives a chrome texture tells what it looks like, so that it is no metal. One that is
+//missing does not.
+static void TestChromeMaterialImages()
+{
+    constexpr std::array<std::array<std::uint8_t, s_TestPaletteChannels>, 1> s_Color{{{200, 40, 40}}};
+
+    CTestFileReader reader;
+    reader.m_Files["models/test/image.tga"] = EncodeTestTGA(MakeTestTexels(s_ReplaceWidth, s_ReplaceHeight, s_ReplaceFirstByte), s_ReplaceWidth, s_ReplaceHeight);
+
+    const auto IsChrome = [&](const std::string& key, const std::string& path) {
+        const auto text    = "{\n\"classname\" \"studio_texture\"\n\"basetexture\" \"skin_a\"\n\"" + key + "\" \"" + path + "\"\n}\n";
+        const auto package = ConvertChromeModel(MDLTextureChrome, ChromeTexels{}, s_Color, nullptr, &text, &reader);
+
+        return package.document.gltf.at("materials").at(0).at("extras").at("goldsrc").contains("chrome");
+    };
+
+    for (const auto* szKey : {"replacetexture", "normaltexture", "parallaxtexture", "speculartexture"})
+    {
+        Require(!IsChrome(szKey, "models/test/image"), "chrome with an image of its material file keeps its maps");
+        Require(IsChrome(szKey, "models/test/missing"), "chrome whose image is missing is metal");
+    }
+}
+
 //Edges of the images of a material file: a path that is not UTF-8 is stored decoded as Latin-1 and marked, a truncated
 //TGA file does not decode, and a replace scale that leaves texture coordinates no finite value is reported and spans
 //the texture's size.
@@ -3536,11 +3665,13 @@ int main(int argc, char** argv)
     TestBlendedMaterials();
     TestFullbrightMaterials();
     TestAdditiveMaterials();
+    TestChromeMaterials();
     TestGlassMaterials();
     TestGlassReflectionTextures();
     TestInvalidMaterialFile();
     TestCacheKeyWithoutConversion();
     TestPackedTextures();
+    TestChromeMaterialImages();
     TestMaterialImageEdges();
     TestTextureModel();
     TestDiagnostics();

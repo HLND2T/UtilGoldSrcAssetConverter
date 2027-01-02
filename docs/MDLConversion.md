@@ -71,6 +71,9 @@ schema versions stay: a DDS image is named and listed as a copied one is, but se
 extras schema stays 3: `doubleSidedOcclusion` is a new field, whose absence means what it did. Convert the models of
 players and of the weapons they carry again to pick it up.
 
+`StudioConverterVersion` 16 exports chrome textures as metal (see "Chrome"). The extras schema stays 3: `chrome` is a new
+field of the material.
+
 ## Pipeline
 
 1. **Request.** The options (`scaleFactor` finite and above 0), the files, the output sink and the source model path
@@ -212,7 +215,7 @@ A material per texture of the texture header, in texture order, including textur
   have it.
 - Images keep their size. GoldSrc resamples textures to powers of two when uploading them; glTF does not need it, and
   glTF-Validator reports the sizes as `IMAGE_NPOT_DIMENSIONS` infos.
-- The converter preserves other flags (chrome, flat shade and renderer extensions) in `extras.goldsrc.textures[].flags`
+- The converter preserves other flags (chrome that is no metal, flat shade and renderer extensions) in `extras.goldsrc.textures[].flags`
   for the source texture and `extras.goldsrc.flags` for the effective material.
 
 Primitives use the material of skin family 0; the other families are material variants (see "Skin families").
@@ -252,6 +255,32 @@ The glass material, the texture's name with `_glass` appended, takes the place o
 
 A renderer draws a part's glass whatever render mode the entity has, while it leaves the part's other materials to its
 render mode (see the renderer's documentation).
+
+### Chrome
+
+GoldSrc looks a texture with `MDLTextureChrome` (`STUDIO_NF_CHROME`) up by the normal and the view instead of the texture
+coordinates of the mesh, which may all be the same. Its image is a painted reflection, with highlights, of surroundings
+that are not there (HLND2T/HLND2T-DiligentGraphics#3087). The converter exports such a texture as metal, which reflects the
+scene instead:
+
+- Metallic 1 and roughness 0.1, without `KHR_materials_specular`.
+- One color, that of a single texel: the 90th percentile by brightness of the opaque texels that have at least 0.9 times the
+  median saturation of them all, which leaves out the highlights painted in white. An image in gray has no highlights to
+  tell apart, and keeps all its texels. Of a texture a player's colors remap, only the texels they remap count, if any.
+- The base color texture is the texture's own image, sampled at that texel by every vertex: its `KHR_texture_transform` has
+  a scale of 0 and the center of the texel as offset. A renderer that replaces the image, as for the colors of a player,
+  finds the replaced color there. The metal takes one color: of a texture with a top and a bottom color, that of the texel.
+- With `MDLTextureFullbright` it also emits 0.5 times its color, by the same image and transform, without
+  `KHR_materials_emissive_strength`: metal alone is as dark as its surroundings, while the full color would cover the
+  reflection.
+- The extras say `chrome: true`. Metal is black where a renderer has nothing for it to reflect, so that it may want to fall
+  back to other light there.
+
+A texture keeps the material its other flags give it when its flags after the material file have `MDLTextureAdditive`,
+`MDLTextureAlpha`, `MDLTextureMasked` or `MDLTextureCelshade`, when it is glass, when it is a `Packed_` texture, when its name contains
+`glove` in any case (the `rubbergloveCHROME.bmp` of Half-Life's first person weapons is the sheen of rubber), or when the
+material file gives it an image or a `base_specular`. To keep a single texture from becoming metal, name it in the material
+file with one of these, or clear its flag with `-STUDIO_NF_CHROME`, which also takes the chrome from GoldSrc's own renderer.
 
 ### Double-sided occlusion
 
@@ -421,7 +450,8 @@ its texture's material whose maps sample with `KHR_texture_transform`, scaled by
 sample at the texel coordinates divided by their own sizes, as GoldSrc does. One copy is made for each texture and
 scale, named `<texture>@<width>x<height>` after the size normalizing the coordinates; its `extras.goldsrc` holds
 `textureIndex` and `texcoordScale`. A `Packed_` texture's offsets are added after the scale, as the engine adds them to
-the coordinates normalized by the texture's size.
+the coordinates normalized by the texture's size. The metal of a chrome texture (see "Chrome") samples one texel whatever the
+coordinates are: its copy keeps the scale of 0 and has no `texcoordScale`.
 
 ## Output layout
 

@@ -216,6 +216,7 @@ has no defined result in GoldSrc; a reader keeps it black.
 | `glass` | boolean | present and `true` on the material of a glass texture (see "Glass" in [MDLConversion.md](MDLConversion.md)): thin glass, `KHR_materials_transmission` and `KHR_materials_ior`, without maps |
 | `glassTexture` | integer | present on a glass material: the glTF texture of the texture's base color map, which the material does not sample |
 | `occludesLights` | boolean | present and `false` on a glass material: renderers leave it out of shadow rays |
+| `chrome` | boolean | present and `true` on the metal of a chrome texture (see "Chrome" in [MDLConversion.md](MDLConversion.md)), whose `KHR_texture_transform` has a scale of 0 |
 | `doubleSidedOcclusion` | boolean | present and `true` on a material that occludes light with both faces, though it shows only its front (see "Double-sided occlusion" in [MDLConversion.md](MDLConversion.md)) |
 
 The image of `textures[].image` is embedded even when the material draws another, such as a replacement; with no
@@ -231,7 +232,7 @@ tells that GoldSrc leaves the mesh out. `TEXCOORD_0` is normalized by the `texco
 drawing family draws: a family whose texture has another `texcoordSize` maps to a copy of its texture's material,
 named `<texture>@<width>x<height>`, whose base color and normal textures have `KHR_texture_transform` with the scale
 `(width / mapWidth, height / mapHeight)`, width and height being the normalizing size and mapWidth and mapHeight the
-extent of each map.
+extent of each map. The metal of a chrome texture (`chrome`) keeps its scale of 0, and its copy has no `texcoordScale`.
 
 ## Vertex attributes and conventions
 
