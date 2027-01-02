@@ -767,10 +767,10 @@ it, while a path tracer does, as by any emissive surface. Each face stands 1/32 
 normal: the compile tools mirror most liquid faces, and of two coincident faces a path tracer may hit the back of the
 mirrored one, which emits nothing.
 
-A liquid face is lava when its texture's name holds `lava`, in any case (`!lava1`, `!PRXLAVA`, `!mod_lava`). Under
-another name it is lava when it has both lava contents and the color of lava (HLND2T/HLND2T-DiligentGraphics#3108), as
-`!dmclva`, `!hotmetal` and `!tloz_5` have; the contents alone do not make it lava, as maps give blood, slime and water
-lava contents for the damage, nor does the color alone.
+A liquid face is lava when its texture's name holds `lava`, in any case (`!lava1`, `!PRXLAVA`, `!mod_lava`). Under a
+name that tells no liquid, neither lava nor slime, it is lava when it has both lava contents and the color of lava
+(HLND2T/HLND2T-DiligentGraphics#3108), as `!dmclva`, `!hotmetal` and `!tloz_5` have; the contents alone do not make it
+lava, as maps give blood, slime and water lava contents for the damage, nor does the color alone.
 
 - A face has lava contents when the world has lava on either side of its middle, or when every water entity that shows
   its brush model has the lava `skin`, -5.
@@ -779,7 +779,7 @@ lava contents for the damage, nor does the color alone.
   liquids on lava contents of 424 Sven Co-op maps: lava and molten metal have hues of 8 to 41 degrees and values of 0.58
   and more, while blood has hue 0, and the dark red and brown liquids values up to 0.33. A bright blood that leans
   towards orange would still be taken for lava.
-- A texture that cannot be resolved has no color, and one named `!slime` stays slime.
+- A texture that cannot be resolved has no color.
 
 Any other pool of lava contents looks like its texture's liquid. A face that a surface material list makes water is
 water, whatever its texture's name and color.

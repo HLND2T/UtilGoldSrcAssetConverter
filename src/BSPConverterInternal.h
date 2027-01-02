@@ -90,7 +90,7 @@ using BSPSurfaceMaterials = std::map<BSPSurfaceMaterialTarget, BSPSurfaceMateria
 //not horizontal (bWaterSide, both see SeparateBrushWaterPlanes) and the amount of the glass they are (glassAmount, see
 //FindBSPGlassModels; 0 for no glass), with its thickness when it is a volume (glassThickness, see AddBSPGlassVolumes),
 //the material a surface material list gives them (surfaceMaterial, see FindBSPSurfaceMaterial), and whether they are
-//water that looks like lava on lava contents (bLavaFace, see FindBSPLavaFaces). Glass faces shadow no light.
+//water on lava contents whose texture looks like lava (bLavaFace, see FindBSPLavaFaces). Glass faces shadow no light.
 struct BSPMaterialKey
 {
     BSPGeometryKind kind{BSPGeometryKind::Surface};
@@ -112,7 +112,7 @@ struct BSPMaterialKey
 
     BSPSurfaceMaterial surfaceMaterial{BSPSurfaceMaterial::None};
 
-    bool bLavaFace{}; //water whose contents and texture's color make it lava, whatever its name (FindBSPLavaFaces)
+    bool bLavaFace{}; //water whose name tells no liquid, lava by its contents and its texture's color (FindBSPLavaFaces)
 
     //The plane distance of thin water faces of a brush model, as the file stores it (SeparateBrushWaterPlanes); none
     //for other faces.
@@ -574,8 +574,8 @@ std::vector<BSPEmissiveFrame> GetEmissiveFrames(const tinygltf::Material& materi
 //for slime by the compilers' naming convention, "water" for other turbulent textures.
 const char* GetLiquidType(const std::string& name);
 
-//The liquid of a water material: a water volume's by the contents of its bodies, thin water's lava for a face of
-//FindBSPLavaFaces and else by its miptex name, water without miptex.
+//The liquid of a water material: a water volume's by the contents of its bodies; thin water's is lava for a
+//face of FindBSPLavaFaces, and else by its miptex name; water without miptex.
 const char* GetMaterialLiquidType(const BSPConversionSource& source, const BSPMaterialKey& key, const std::vector<BSPWaterVolumeMedium>& media);
 
 //Whether a liquid type is water, which the water* options cover.

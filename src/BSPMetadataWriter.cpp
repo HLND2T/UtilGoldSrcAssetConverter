@@ -509,8 +509,14 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
             break;
 
         case BSPGeometryKind::Water:
+        {
+            const char* szLiquid = "water";
+
+            if (pMiptex && key.surfaceMaterial == BSPSurfaceMaterial::None)
+                szLiquid = key.bLavaFace ? "lava" : GetLiquidType(pMiptex->name);
+
             extras["surfaceType"] = "water";
-            extras["liquidType"]  = pMiptex && key.surfaceMaterial == BSPSurfaceMaterial::None ? (key.bLavaFace ? "lava" : GetLiquidType(pMiptex->name)) : "water";
+            extras["liquidType"]  = szLiquid;
             extras["turbulent"]   = key.surfaceMaterial == BSPSurfaceMaterial::None;
 
             if (key.bWaterSide)
@@ -520,6 +526,7 @@ nlohmann::json MakeMaterialExtras(const BSPConversionSource& source, const BSPMa
                 extras["waterPlaneDistance"] = *key.waterPlaneDistance;
 
             break;
+        }
 
         case BSPGeometryKind::Glass:
         case BSPGeometryKind::Surface:

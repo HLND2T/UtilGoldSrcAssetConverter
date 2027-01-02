@@ -4232,7 +4232,7 @@ static std::vector<std::uint8_t> MakeBSPWithWorldWater()
 //The test BSP whose world holds a pool under its floor: the quad of the faces, [0, 64]^2 on z = 0, is the pool's
 //surface, its water down to s_PoolDepth below, and solid around it. Node 1's back child, the solid below the floor,
 //becomes a chain of nodes on new planes that leaves the pool in a new leaf of poolContents; the !water face covers the
-//pool. lumps are the test BSP's, changed in other ways or not.
+//pool. lumps are the test BSP's, which the caller may have changed.
 static std::vector<std::uint8_t> MakeBSPWithWorldPool(std::int32_t poolContents = BSPContentsWater, BSPTestLumps lumps = MakeConverterTestLumps())
 {
     constexpr float         s_PoolDepth          = -64.0f;
@@ -5230,6 +5230,9 @@ static void TestLiquidMaterials()
     }
 }
 
+//The strength lava emits its texture with at the default baseline exposure.
+constexpr double s_LavaEmission = 1.25;
+
 //Requires material to be opaque, rough lava that emits its texture with strength, or nothing when it is 0.
 static void RequireLavaSurface(const json& material, double strength)
 {
@@ -5260,9 +5263,8 @@ static void RequireLavaSurface(const json& material, double strength)
 //light, and its pools are no volumes, whether their contents or their texture is lava.
 static void TestLavaMaterials()
 {
-    constexpr float  s_BaselineEV   = -13.0f;
-    constexpr double s_LavaEmission = 1.25;
-    constexpr double s_FaceOffset   = 1.0 / 32;
+    constexpr float  s_BaselineEV = -13.0f;
+    constexpr double s_FaceOffset = 1.0 / 32;
 
     const auto file = MakeBSPWithFloorTexture("!lava");
 
@@ -5363,11 +5365,11 @@ constexpr TestColor s_BlueColor{30, 41, 78};
 //Lava is a bright, saturated orange.
 static void TestLavaColors()
 {
-    const double        s_ChannelMax = 255.0;
-    constexpr TestColor s_PaleColor{199, 180, 112};
-    constexpr TestColor s_BlackColor{0, 0, 0};
+    static constexpr double s_ChannelMax = 255.0;
+    constexpr TestColor     s_PaleColor{199, 180, 112};
+    constexpr TestColor     s_BlackColor{0, 0, 0};
 
-    const auto IsLava = [s_ChannelMax](const TestColor& color) {
+    const auto IsLava = [](const TestColor& color) {
         return IsLavaColor({color[0] / s_ChannelMax, color[1] / s_ChannelMax, color[2] / s_ChannelMax});
     };
 
@@ -5381,13 +5383,11 @@ static void TestLavaColors()
 //Gives every texel of the floor's embedded miptex color, and the miptex the name of a liquid.
 static void PaintFloorLiquid(BSPTestLumps& lumps, const char* szName, const TestColor& color)
 {
-    constexpr std::size_t s_MipCount = 4;
-
     RenameMiptex(lumps, TestBSPFloorSlot, szName);
 
     std::size_t texels = 0;
 
-    for (std::size_t mip = 0; mip < s_MipCount; ++mip)
+    for (std::size_t mip = 0; mip < ConverterTestMiptexMips; ++mip)
         texels += static_cast<std::size_t>(TestBSPFloorWidth >> mip) * (TestBSPFloorHeight >> mip);
 
     auto&      lump    = lumps[BSPTextureLump];
@@ -5397,12 +5397,25 @@ static void PaintFloorLiquid(BSPTestLumps& lumps, const char* szName, const Test
         std::copy(color.begin(), color.end(), lump.begin() + static_cast<std::ptrdiff_t>(palette + i * color.size()));
 }
 
-//A liquid whose name does not tell lava is lava when both its contents and its texture's color are: in the world by the
-//leaves beside its faces.
+//The color of a texture averages its texels as they are stored, alpha left out: in linear color, half black and half
+//orange would be brighter.
+static void TestAverageColor()
+{
+    constexpr double                s_ChannelMax = 255.0;
+    const std::vector<std::uint8_t> texels{200, 80, 0, 255, 0, 0, 0, 0};
+    const std::array<double, 3>     expected{100 / s_ChannelMax, 40 / s_ChannelMax, 0};
+    const auto                      average = AverageColor(texels);
+
+    for (std::size_t channel = 0; channel < expected.size(); ++channel)
+        Require(std::fabs(average[channel] - expected[channel]) < s_UnitTolerance, "the average color is that of the stored texels");
+
+    Require(AverageColor({}) == std::array<double, 3>{}, "no texels average to black");
+}
+
+//A liquid whose name does not tell it is lava when both its contents and its texture's color say so; in the world, the
+//contents are those of the leaves beside its faces, whichever way they face.
 static void TestWorldLavaByColor()
 {
-    constexpr double s_LavaEmission = 1.25;
-
     struct PoolCase
     {
         const char*  szName;
@@ -5433,16 +5446,40 @@ static void TestWorldLavaByColor()
         if (std::strcmp(test.szLiquidType, "lava") == 0)
             RequireLavaSurface(material, s_LavaEmission);
 
-        Require(std::count(run.requested.begin(), run.requested.end(), test.szName) == 1, "the color of a liquid takes no second request of its image");
+        Require(std::count(run.requested.begin(), run.requested.end(), test.szName) == 1, "reading a liquid's color does not request its image a second time");
     }
 }
 
-//A brush model is lava by its entities' skin, and its color: not when one of them has another liquid's. Other faces with
-//the same texture keep a material of their own.
+//Both faces of a mirrored pair over lava are lava, which lies behind one and before the other, and stand off their plane
+//along their own normal.
+static void TestMirroredLavaByColor()
+{
+    constexpr double      s_FaceOffset     = 1.0 / 32;
+    constexpr std::size_t s_FaceSideOffset = sizeof(std::uint16_t); //after the plane
+
+    for (const bool bMirrored : {false, true})
+    {
+        auto lumps = MakeConverterTestLumps();
+        PaintFloorLiquid(lumps, "!magma", s_LavaColor);
+        PatchUInt16(lumps[BSPFaceLump], TestBSPFloorFace * TestBSPFaceBytes + s_FaceSideOffset, bMirrored ? 1 : 0);
+
+        ConversionRun run;
+        const auto    document = ConvertAndParse(MakeBSPWithWorldPool(BSPContentsLava, std::move(lumps)), {}, run);
+        const auto    mesh     = ModelMesh(document, BSPWorldModel, "water");
+        RequireLavaSurface(FaceMaterial(document, mesh, TestBSPFloorFace), s_LavaEmission);
+
+        const auto primitive = MeshFaces(document, mesh).find(TestBSPFloorFace)->second.primitive;
+        const auto vertices  = MapPrimitiveTexcoords(document, document.gltf["meshes"][mesh]["primitives"][primitive]);
+
+        for (const auto& vertex : vertices)
+            Require(std::fabs(std::get<s_Z>(vertex.first) - (bMirrored ? -s_FaceOffset : s_FaceOffset)) < s_UnitTolerance, "the faces of a mirrored pair of lava move to opposite sides");
+    }
+}
+
+//A brush model is lava when its entities' skins and its texture's color both say so; not when one entity has another
+//liquid's skin. Other faces with the same texture keep a material of their own.
 static void TestBrushLavaByColor()
 {
-    constexpr double s_LavaEmission = 1.25;
-
     struct BrushCase
     {
         std::vector<const char*> skins;
@@ -6155,7 +6192,9 @@ int main(int argc, char** argv)
     TestLavaMaterials();
     TestMirroredLavaFaces();
     TestLavaColors();
+    TestAverageColor();
     TestWorldLavaByColor();
+    TestMirroredLavaByColor();
     TestBrushLavaByColor();
     TestGlassMaterial();
     TestMixedGlassMesh();

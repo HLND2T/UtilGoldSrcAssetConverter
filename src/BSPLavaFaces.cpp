@@ -6,11 +6,12 @@
 #include "BSPWaterVolume.h"
 #include "Vector3d.h"
 
+#include <map>
 #include <vector>
 
 namespace GoldSrcAssetConverter
 {
-//The color of lava, chosen over the liquids on lava contents of 424 Sven Co-op maps (HLND2T/HLND2T-DiligentGraphics#3108):
+//The color of lava, chosen from the liquids on lava contents of 424 Sven Co-op maps (HLND2T/HLND2T-DiligentGraphics#3108):
 //lava and molten metal have hues of 8 to 41 degrees and values of 0.58 and more; blood has hue 0, and the dark red and
 //brown liquids values up to 0.33.
 constexpr double s_MinLavaHue        = 5.0;
@@ -80,7 +81,7 @@ static bool TouchesWorldLava(const CBSPFileReader& reader, const BSPPointHull& h
     center = center * (1.0 / static_cast<double>(polygon.size()));
 
     const auto normal = reader.ReadFaceNormal(face);
-    const auto offset = Vector3d{normal.x, normal.y, normal.z} * s_FaceSideDistance;
+    const auto offset = MakeUnitVector({normal.x, normal.y, normal.z}) * s_FaceSideDistance;
 
     for (const auto& point : {center + offset, center - offset})
     {
@@ -114,14 +115,19 @@ BSPModelFaces FindBSPLavaFaces(const BSPConversionSource& source, CBSPTextureCon
     BSPModelFaces faces;
     BSPPointHull  hull;
 
+    //Whether each miptex the liquids on lava show has the color of lava: many faces share one, whose texels are averaged
+    //once.
+    std::map<std::uint32_t, bool> lavaColored;
+
     const bool bWorldHull = ReadPointHullFromBSP(reader, hull);
     const auto lavaModels = FindLavaModels(source);
 
     for (std::uint32_t model = 0; model < world.submodels.size(); ++model)
     {
-        const bool bWorld = model == BSPWorldModel;
+        const bool bWorld       = model == BSPWorldModel;
+        const bool bMayHoldLava = bWorld ? bWorldHull : lavaModels.count(model) != 0;
 
-        if (bWorld ? !bWorldHull : lavaModels.count(model) == 0)
+        if (!bMayHoldLava)
             continue;
 
         const auto& submodel = world.submodels[model];
@@ -131,15 +137,20 @@ BSPModelFaces FindBSPLavaFaces(const BSPConversionSource& source, CBSPTextureCon
             if (world.faces[submodel.firstFaceEntry + i].waterSurface == BSPNoSurface)
                 continue;
 
-            const auto index = submodel.firstFace + i;
-            const auto face  = reader.ReadFace(index);
+            const auto face = submodel.firstFace + i;
+            const auto data = reader.ReadFace(face);
 
-            if (bWorld && !TouchesWorldLava(reader, hull, face))
+            if (bWorld && !TouchesWorldLava(reader, hull, data))
                 continue;
 
-            //The image is resolved only for the liquids on lava.
-            if (IsLavaColoredMiptex(source, GetFaceMiptex(reader, face), textures))
-                faces.emplace(model, index);
+            const auto slot  = GetFaceMiptex(reader, data);
+            auto       found = lavaColored.find(slot);
+
+            if (found == lavaColored.end())
+                found = lavaColored.emplace(slot, IsLavaColoredMiptex(source, slot, textures)).first;
+
+            if (found->second)
+                faces.emplace(model, face);
         }
     }
 
