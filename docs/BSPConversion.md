@@ -255,6 +255,7 @@ ConverterVersion 53 and extras schema 19 make lava opaque: it shows its texture,
 its contents and its texture's color (see "Materials and textures"). ConverterVersion 55 and extras schema 21 repeat the
 textures of liquids every 64 texels, as GoldSrc does (see "Materials and textures"). ConverterVersion 56 and extras
 schema 22 make thin liquids slime by their contents, and blood and nukage by their names (see "Materials and textures").
+ConverterVersion 57 adds the lamps of 12 Sven Co-op community maps (see "Texture lights").
 
 ### Water of brush entities
 
@@ -518,7 +519,15 @@ Where the values come from (HLND2T/HLND2T-DiligentGraphics#3028):
   With the lights of known intensity as the scale, the lamps of the Half-Life and Counter-Strike maps mostly come
   out within a factor of two of `lights.rad`.
 - A light that could not be measured keeps the 2000 of `hl_lights.rad`.
-- `maps` holds the official maps that differ: lamps whose lightmap shows that they do not shine there, have another color, or
+- Sven Co-op community maps use lamps of their own, and give the same name another color: `~light3f` is orange in
+  commap1 and yellow in of2a2_mv2. They are listed under their maps alone
+  (HLND2T/HLND2T-DiligentGraphics#3120). The emission keeps the luminance of the texture, which for the
+  common lamps is about 0.33 in the median; a lamp with a darker texture, 0.035 for `~light11` of classic, would
+  light its room that much less than it did in the light compiler. The intensities of these maps are therefore the measured ones
+  multiplied by 0.33 over the luminance of the texture, where that is above 1. Only lamps whose lightmaps around them
+  follow their form factors (a correlation of at least 0.8 over at least 30 samples) are listed,
+  with the sister lamps of classic and `~light3dan` of extension, which measures as it does in extended.
+- `maps` also holds the official maps that differ: lamps whose lightmap shows that they do not shine there, have another color, or
   have an intensity further off than a factor of two. Textures only some maps use as a light are listed there alone.
 
 Measure a new light the same way before adding it. A bright lightmap alone does not show that a texture emits: the sun or a
