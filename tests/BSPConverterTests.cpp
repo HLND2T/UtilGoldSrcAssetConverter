@@ -1391,19 +1391,29 @@ static void TestPBRMaterials()
             "a map with water but no sky or texture lights needs only the specular, water dielectric and punctual light extensions");
 }
 
+//The offset of the record of a miptex slot in a texture lump.
+static std::uint32_t GetMiptexRecord(const std::vector<std::uint8_t>& lump, std::uint32_t slot)
+{
+    constexpr std::size_t s_MiptexTable = sizeof(std::int32_t);
+
+    return ReadUInt32(lump, s_MiptexTable + slot * sizeof(std::int32_t));
+}
+
+//Renames the miptex of a slot, which keeps its embedded pixels.
+static void RenameMiptex(BSPTestLumps& lumps, std::uint32_t slot, const char* szName)
+{
+    auto&      lump   = lumps[BSPTextureLump];
+    const auto record = GetMiptexRecord(lump, slot);
+
+    std::fill(lump.begin() + record, lump.begin() + record + TestBSPMiptexNameBytes, std::uint8_t{0});
+    std::copy(szName, szName + std::strlen(szName), lump.begin() + record);
+}
+
 //The converter test file with the miptexes of slots renamed; those of the floor and the grate keep their embedded pixels.
 static std::vector<std::uint8_t> MakeBSPWithTextures(std::initializer_list<std::pair<std::uint32_t, const char*>> names, BSPTestLumps lumps = MakeConverterTestLumps())
 {
-    constexpr std::size_t s_NameBytes   = 16;
-    constexpr std::size_t s_MiptexTable = sizeof(std::int32_t);
-    auto&                 lump          = lumps[BSPTextureLump];
-
     for (const auto& [slot, szName] : names)
-    {
-        const auto record = ReadUInt32(lump, s_MiptexTable + slot * sizeof(std::int32_t));
-        std::fill(lump.begin() + record, lump.begin() + record + s_NameBytes, std::uint8_t{0});
-        std::copy(szName, szName + std::strlen(szName), lump.begin() + record);
-    }
+        RenameMiptex(lumps, slot, szName);
 
     return AssembleTestBSP(lumps);
 }
@@ -4222,8 +4232,8 @@ static std::vector<std::uint8_t> MakeBSPWithWorldWater()
 //The test BSP whose world holds a pool under its floor: the quad of the faces, [0, 64]^2 on z = 0, is the pool's
 //surface, its water down to s_PoolDepth below, and solid around it. Node 1's back child, the solid below the floor,
 //becomes a chain of nodes on new planes that leaves the pool in a new leaf of poolContents; the !water face covers the
-//pool.
-static std::vector<std::uint8_t> MakeBSPWithWorldPool(std::int32_t poolContents = BSPContentsWater)
+//pool. lumps are the test BSP's, changed in other ways or not.
+static std::vector<std::uint8_t> MakeBSPWithWorldPool(std::int32_t poolContents = BSPContentsWater, BSPTestLumps lumps = MakeConverterTestLumps())
 {
     constexpr float         s_PoolDepth          = -64.0f;
     constexpr float         s_PoolSide           = static_cast<float>(TestBSPQuadSize);
@@ -4237,8 +4247,6 @@ static std::vector<std::uint8_t> MakeBSPWithWorldPool(std::int32_t poolContents 
     constexpr std::int32_t  s_NoVisibility       = -1;
     constexpr std::uint32_t s_LeafBoundsAndMarks = 2 * BSPAxes + 2; //mins, maxs, first mark surface, mark surface count
     constexpr std::uint32_t s_AmbientLevels      = 4;
-
-    auto lumps = MakeConverterTestLumps();
 
     //The planes x = 0, x = 64, y = 0, y = 64 and z = s_PoolDepth, after the file's two.
     struct PoolPlane
@@ -5339,6 +5347,142 @@ static void TestMirroredLavaFaces()
     }
 }
 
+using TestColor = std::array<std::uint8_t, RGBChannels>;
+
+//The average colors of liquids maps put on lava contents, rounded: of !tloz_5, !dmclva and !hotmetal, which are lava
+//or molten metal, and of !BLOOD2, !watersilo2, !fluid2b, !toxicgrn and !PRXWATER1A, which are not.
+constexpr TestColor s_RedLavaColor{149, 28, 11};
+constexpr TestColor s_LavaColor{177, 63, 1};
+constexpr TestColor s_MoltenMetalColor{254, 182, 25};
+constexpr TestColor s_BloodColor{120, 0, 0};
+constexpr TestColor s_DarkRedColor{68, 17, 14};
+constexpr TestColor s_BrownColor{84, 42, 0};
+constexpr TestColor s_ToxicColor{73, 130, 47};
+constexpr TestColor s_BlueColor{30, 41, 78};
+
+//Lava is a bright, saturated orange.
+static void TestLavaColors()
+{
+    const double        s_ChannelMax = 255.0;
+    constexpr TestColor s_PaleColor{199, 180, 112};
+    constexpr TestColor s_BlackColor{0, 0, 0};
+
+    const auto IsLava = [s_ChannelMax](const TestColor& color) {
+        return IsLavaColor({color[0] / s_ChannelMax, color[1] / s_ChannelMax, color[2] / s_ChannelMax});
+    };
+
+    for (const auto& color : {s_RedLavaColor, s_LavaColor, s_MoltenMetalColor})
+        Require(IsLava(color), "lava and molten metal have the color of lava");
+
+    for (const auto& color : {s_BloodColor, s_DarkRedColor, s_BrownColor, s_ToxicColor, s_BlueColor, s_PaleColor, s_BlackColor})
+        Require(!IsLava(color), "blood, murky, toxic and clear liquids do not have the color of lava");
+}
+
+//Gives every texel of the floor's embedded miptex color, and the miptex the name of a liquid.
+static void PaintFloorLiquid(BSPTestLumps& lumps, const char* szName, const TestColor& color)
+{
+    constexpr std::size_t s_MipCount = 4;
+
+    RenameMiptex(lumps, TestBSPFloorSlot, szName);
+
+    std::size_t texels = 0;
+
+    for (std::size_t mip = 0; mip < s_MipCount; ++mip)
+        texels += static_cast<std::size_t>(TestBSPFloorWidth >> mip) * (TestBSPFloorHeight >> mip);
+
+    auto&      lump    = lumps[BSPTextureLump];
+    const auto palette = GetMiptexRecord(lump, TestBSPFloorSlot) + TestBSPMiptexBytes + texels + sizeof(std::uint16_t);
+
+    for (std::size_t i = 0; i < ConverterTestPaletteColors; ++i)
+        std::copy(color.begin(), color.end(), lump.begin() + static_cast<std::ptrdiff_t>(palette + i * color.size()));
+}
+
+//A liquid whose name does not tell lava is lava when both its contents and its texture's color are: in the world by the
+//leaves beside its faces.
+static void TestWorldLavaByColor()
+{
+    constexpr double s_LavaEmission = 1.25;
+
+    struct PoolCase
+    {
+        const char*  szName;
+        TestColor    color;
+        std::int32_t contents;
+        const char*  szLiquidType;
+    };
+
+    const PoolCase s_Cases[] = {
+        {"!magma", s_LavaColor, BSPContentsLava, "lava"},
+        {"!magma", s_LavaColor, BSPContentsWater, "water"},
+        {"!magma", s_BloodColor, BSPContentsLava, "water"},
+        {"!magma", s_BlueColor, BSPContentsLava, "water"},
+        {"!slime", s_LavaColor, BSPContentsLava, "slime"},
+        {"!lava", s_BlueColor, BSPContentsWater, "lava"},
+    };
+
+    for (const auto& test : s_Cases)
+    {
+        auto lumps = MakeConverterTestLumps();
+        PaintFloorLiquid(lumps, test.szName, test.color);
+
+        ConversionRun run;
+        const auto    document = ConvertAndParse(MakeBSPWithWorldPool(test.contents, std::move(lumps)), {}, run);
+        const auto&   material = FaceMaterial(document, ModelMesh(document, BSPWorldModel, "water"), TestBSPFloorFace);
+        Require(material["extras"]["goldsrc"]["liquidType"] == test.szLiquidType, "a liquid is lava by its name, or by both its contents and its color");
+
+        if (std::strcmp(test.szLiquidType, "lava") == 0)
+            RequireLavaSurface(material, s_LavaEmission);
+
+        Require(std::count(run.requested.begin(), run.requested.end(), test.szName) == 1, "the color of a liquid takes no second request of its image");
+    }
+}
+
+//A brush model is lava by its entities' skin, and its color: not when one of them has another liquid's. Other faces with
+//the same texture keep a material of their own.
+static void TestBrushLavaByColor()
+{
+    constexpr double s_LavaEmission = 1.25;
+
+    struct BrushCase
+    {
+        std::vector<const char*> skins;
+        TestColor                color;
+        bool                     bLava;
+    };
+
+    const BrushCase s_Cases[] = {
+        {{"-5"}, s_LavaColor, true},
+        {{"-5", "-5"}, s_MoltenMetalColor, true},
+        {{"-5"}, s_DarkRedColor, false},
+        {{"-3"}, s_LavaColor, false},
+        {{"-5", "-3"}, s_LavaColor, false},
+    };
+
+    for (const auto& test : s_Cases)
+    {
+        std::string entities = "{\n\"classname\" \"worldspawn\"\n}\n";
+
+        for (const auto* szSkin : test.skins)
+            entities += std::string("{\n\"classname\" \"func_water\"\n\"model\" \"*2\"\n\"skin\" \"") + szSkin + "\"\n}\n";
+
+        auto lumps = MakeConverterTestLumps(entities.c_str());
+        PaintFloorLiquid(lumps, "!magma", test.color);
+
+        constexpr std::uint32_t s_BrushLavaModel = 2;
+
+        ConversionRun run;
+        const auto    document = ConvertAndParse(AssembleTestBSP(lumps), {}, run);
+        const auto&   brush    = FaceMaterial(document, ModelMesh(document, s_BrushLavaModel, "water"), TestBSPFloorFace);
+        const auto&   world    = FaceMaterial(document, ModelMesh(document, BSPWorldModel, "water"), TestBSPFloorFace);
+
+        Require(brush["extras"]["goldsrc"]["liquidType"] == (test.bLava ? "lava" : "water"), "the skins of its entities and its color make a brush model lava");
+        Require(world["extras"]["goldsrc"]["liquidType"] == "water", "the same texture off lava stays water");
+
+        if (test.bLava)
+            RequireLavaSurface(brush, s_LavaEmission);
+    }
+}
+
 //Glass tests (docs/BSPConversion.md, "Glass"). The test map with entities after its worldspawn.
 static std::vector<std::uint8_t> MakeBSPWithGlassEntities(const std::string& entities)
 {
@@ -6010,6 +6154,9 @@ int main(int argc, char** argv)
     TestLiquidMaterials();
     TestLavaMaterials();
     TestMirroredLavaFaces();
+    TestLavaColors();
+    TestWorldLavaByColor();
+    TestBrushLavaByColor();
     TestGlassMaterial();
     TestMixedGlassMesh();
     TestGlassLamp();

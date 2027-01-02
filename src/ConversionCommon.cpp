@@ -136,6 +136,25 @@ std::array<double, RGBChannels> AverageLinearColor(const std::vector<std::uint8_
     return sum;
 }
 
+std::array<double, RGBChannels> AverageColor(const std::vector<std::uint8_t>& texels)
+{
+    constexpr double s_ChannelMax = 255.0;
+
+    std::array<double, RGBChannels> sum{};
+    const auto                      count = texels.size() / GoldSrcRender::RGBABytes;
+
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        for (std::size_t channel = 0; channel < RGBChannels; ++channel)
+            sum[channel] += texels[i * GoldSrcRender::RGBABytes + channel];
+    }
+
+    for (auto& channel : sum)
+        channel = count ? channel / (s_ChannelMax * static_cast<double>(count)) : 0.0;
+
+    return sum;
+}
+
 bool ValidRequestString(const char* szString, std::uint32_t maxLength)
 {
     if (!szString)

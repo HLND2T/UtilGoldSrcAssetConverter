@@ -319,22 +319,14 @@ int CBSPTextureConverter::AddImage(const std::string& name, const std::vector<st
     return m_Document.AddTexture(image, sampler, name);
 }
 
-int CBSPTextureConverter::GetMiptexTexture(std::uint32_t slot)
+BSPMiptexImage& CBSPTextureConverter::LoadMiptexImage(std::uint32_t slot)
 {
-    const auto it = m_MiptexTextures.find(slot);
+    const auto it = m_MiptexImages.find(slot);
 
-    if (it != m_MiptexTextures.end())
+    if (it != m_MiptexImages.end())
         return it->second;
 
-    const auto& miptexes = m_Source.reader.GetMiptexes();
-
-    if (slot >= miptexes.size() || !miptexes[slot].bPresent)
-    {
-        m_MiptexTextures.emplace(slot, -1);
-        return -1;
-    }
-
-    const auto& miptex = miptexes[slot];
+    const auto& miptex = m_Source.reader.GetMiptexes()[slot];
 
     //The engine looks the miptex up in the WADs by its stored name (TEX_LoadLump) and blanks the third character of
     //names containing '~' only afterwards.
@@ -354,23 +346,62 @@ int CBSPTextureConverter::GetMiptexTexture(std::uint32_t slot)
             request.assetId = asset.pTextures[i].texture;
     }
 
-    std::vector<std::uint8_t> texels;
-    std::uint32_t             width{};
-    std::uint32_t             height{};
-    std::string               error;
+    auto& loaded     = m_MiptexImages[slot];
+    auto& image      = loaded.image;
+    loaded.bResolved = Resolve(request, &miptex, image.texels, image.width, image.height, loaded.error);
+
+    return loaded;
+}
+
+std::optional<std::array<double, 3>> CBSPTextureConverter::FindMiptexAverageColor(std::uint32_t slot)
+{
+    const auto& miptexes = m_Source.reader.GetMiptexes();
+
+    if (slot >= miptexes.size() || !miptexes[slot].bPresent)
+        return std::nullopt;
+
+    const auto& loaded = LoadMiptexImage(slot);
+
+    if (!loaded.bResolved)
+        return std::nullopt;
+
+    return AverageColor(loaded.image.texels);
+}
+
+int CBSPTextureConverter::GetMiptexTexture(std::uint32_t slot)
+{
+    const auto it = m_MiptexTextures.find(slot);
+
+    if (it != m_MiptexTextures.end())
+        return it->second;
+
+    const auto& miptexes = m_Source.reader.GetMiptexes();
+
+    if (slot >= miptexes.size() || !miptexes[slot].bPresent)
+    {
+        m_MiptexTextures.emplace(slot, -1);
+        return -1;
+    }
+
+    const auto& miptex = miptexes[slot];
 
     bool       bLatin1{};
-    const auto name = MakeJSONString(miptex.name, bLatin1);
+    const auto name   = MakeJSONString(miptex.name, bLatin1);
+    auto       loaded = std::move(LoadMiptexImage(slot));
+    m_MiptexImages.erase(slot);
 
-    if (!Resolve(request, &miptex, texels, width, height, error))
+    if (!loaded.bResolved)
     {
         ++m_MissingCount;
-        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::MissingTexture, "miptex " + std::to_string(slot) + " \"" + name + "\": " + error + "; its faces keep their geometry and use a placeholder material");
+        m_Diagnostics.Report(DiagnosticSeverity::Warning, DiagnosticCode::MissingTexture, "miptex " + std::to_string(slot) + " \"" + name + "\": " + loaded.error + "; its faces keep their geometry and use a placeholder material");
         m_MiptexTextures.emplace(slot, -1);
         return -1;
     }
 
     //The engine alpha tests only '{' textures (TEX_TYPE_ALPHA); their transparent texels are kept.
+    auto&      texels  = loaded.image.texels;
+    const auto width   = loaded.image.width;
+    const auto height  = loaded.image.height;
     const bool bAlpha  = miptex.name[0] == BSPMaskedTexturePrefix;
     const auto texture = AddImage(name, texels, width, height, bAlpha, GetRepeatSampler());
 

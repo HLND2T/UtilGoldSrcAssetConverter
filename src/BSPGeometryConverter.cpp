@@ -25,8 +25,7 @@ static BSPPrimitive& FindPrimitive(std::vector<BSPPrimitive>& primitives, std::m
     return primitives.back();
 }
 
-//Raw miptex index of a face, NoMiptexIndex in a file without texture lump.
-static std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFace& face)
+std::uint32_t GetFaceMiptex(const CBSPFileReader& reader, const BSPRawFace& face)
 {
     if (reader.GetMiptexes().empty())
         return NoMiptexIndex;
@@ -183,7 +182,7 @@ reported as not exported. Primitives keep the faces in file order, each with its
 point light (BSPPointLightHolders::lightHoldingModels) takes materials of its own, which shadow no light.
 ====================
 */
-void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
+void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapAtlasLayout& atlas, const BSPPointLightHolders& lightHolders, const std::vector<BSPGlassModel>& glass, const BSPModelFaces& lavaFaces, CBSPMaterialRegistry& materials, std::vector<BSPModelGeometry>& models)
 {
     const auto& world   = source.world;
     const auto& reader  = source.reader;
@@ -297,8 +296,9 @@ void BuildBSPModelGeometry(const BSPConversionSource& source, const BSPLightmapA
             {
                 const auto& group = world.waterGroups[waterGroups[entry.waterSurface]];
 
-                key.kind    = BSPGeometryKind::Water;
-                key.binding = group.binding;
+                key.kind      = BSPGeometryKind::Water;
+                key.binding   = group.binding;
+                key.bLavaFace = lavaFaces.count({model, face}) != 0;
 
                 pPrimitive = &FindPrimitive(geometry.primitives[static_cast<std::uint32_t>(key.kind)], primitiveIndices[static_cast<std::uint32_t>(key.kind)], materials.Register(key));
 
